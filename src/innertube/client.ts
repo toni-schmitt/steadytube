@@ -1,10 +1,44 @@
-import { Innertube, Log } from "youtubei.js";
+import { Innertube, Log, Parser, YTNodes } from "youtubei.js";
 import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
 import { ipv4Fetch, type FetchLike } from "../net/ipv4-fetch.ts";
 
 // Keep daemon logs clean from benign youtubei.js JIT parser notices
 Log.setLevel(Log.Level.ERROR);
+
+// YouTube's LockupView search cards use `decoratedAvatarViewModel` in `contentImage`
+// for channels, which youtubei.js v18.3.0's LockupView drops as null. Preserve it.
+class ChannelAwareLockupView extends YTNodes.LockupView {
+  static override type = "LockupView";
+  constructor(data: any) {
+    const rawContentImage = data?.contentImage;
+    const isAvatarContentImage =
+      Boolean(rawContentImage) &&
+      typeof rawContentImage === "object" &&
+      !("thumbnailViewModel" in rawContentImage) &&
+      !("collectionThumbnailViewModel" in rawContentImage);
+    super(isAvatarContentImage ? { ...data, contentImage: undefined } : data);
+    if (isAvatarContentImage) {
+      this.content_image = Parser.parseItem(rawContentImage, [
+        YTNodes.DecoratedAvatarView,
+        YTNodes.AvatarStackView,
+      ]) as any;
+    }
+  }
+}
+
+Parser.addRuntimeParser("LockupView", ChannelAwareLockupView as any);
+
+// youtubei.js v18.3.0's ShortsLockupView unconditionally dereferences `data.overlayMetadata`,
+// dropping Shorts cards that omit it even when `onTap` and `accessibilityText` are present.
+class SafeShortsLockupView extends YTNodes.ShortsLockupView {
+  static override type = "ShortsLockupView";
+  constructor(data: any) {
+    super(data && !data.overlayMetadata ? { ...data, overlayMetadata: {} } : data);
+  }
+}
+
+Parser.addRuntimeParser("ShortsLockupView", SafeShortsLockupView as any);
 
 const INNERTUBE_HEADER_TIMEOUT_MS = 15_000;
 const INNERTUBE_TOTAL_TIMEOUT_MS = 20_000;

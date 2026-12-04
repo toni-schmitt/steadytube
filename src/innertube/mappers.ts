@@ -25,6 +25,7 @@ export interface InvidiousVideoCard {
   liveNow: boolean;
   premium: boolean;
   isUpcoming: boolean;
+  premiereTimestamp?: number;
 }
 
 export interface InvidiousChannelCard {
@@ -119,14 +120,25 @@ export function textOf(node: unknown): string {
   if (typeof node === "number") return String(node);
   if (typeof node === "object") {
     const obj = node as Record<string, unknown>;
+    if (typeof obj.isEmpty === "function" && obj.isEmpty()) return "";
     if (typeof obj.text === "string") return obj.text;
+    if (typeof obj.simpleText === "string") return obj.simpleText;
+    if (typeof obj.content === "string") return obj.content;
     if (typeof obj.toString === "function" && obj.toString !== Object.prototype.toString) {
       const s = obj.toString();
-      if (s && s !== "[object Object]") return s;
+      if (s && s !== "[object Object]" && s !== "N/A") return s;
     }
     if (Array.isArray(obj.runs)) {
       return obj.runs.map((r) => (typeof r?.text === "string" ? r.text : "")).join("");
     }
+  }
+  return "";
+}
+
+function firstDisplayText(...candidates: unknown[]): string {
+  for (const c of candidates) {
+    const s = textOf(c).trim();
+    if (s && s !== "N/A") return s;
   }
   return "";
 }
@@ -288,9 +300,10 @@ export function parseRelativeTimeToUnixSec(input: unknown, nowMs = Date.now()): 
     return Math.max(0, Math.floor(nowMs / 1000) - 86400);
   }
 
-  // Try ISO / absolute date first (e.g. "Jan 15, 2024" or "2024-01-15")
+  // Try ISO / absolute date first (e.g. "Jan 15, 2024", "15 Aug 2025", "Premiered 15 Aug 2025", or "2024-01-15")
   if (!/\bago\b/i.test(str) && /\d{4}/.test(str)) {
-    const parsed = Date.parse(str.replace(/^(Premiered|Streamed|Joined)\s+/i, ""));
+    const stripped = str.replace(/^(?:Premiered|Streamed|Joined)\s+(?:live\s+)?(?:on\s+)?/i, "").trim();
+    const parsed = Date.parse(stripped);
     if (!Number.isNaN(parsed)) {
       return Math.floor(parsed / 1000);
     }
@@ -316,6 +329,124 @@ export function parseRelativeTimeToUnixSec(input: unknown, nowMs = Date.now()): 
   return Math.max(0, Math.floor(nowMs / 1000) - amount * unitSeconds);
 }
 
+export function parseScheduledTimeToUnixSec(input: unknown, nowMs = Date.now()): number | null {
+  if (input instanceof Date) {
+    const ms = input.getTime();
+    return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : null;
+  }
+  if (typeof input === "number" && Number.isFinite(input) && input > 0) {
+    return input > 1e12 ? Math.floor(input / 1000) : Math.floor(input);
+  }
+  const str = textOf(input).trim();
+  if (!str) return null;
+
+  const cleaned = str.replace(/^(?:Scheduled\s+for|Premieres)\s+/i, "").trim();
+  if (!cleaned) return null;
+
+  const rel = /^in\s+(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w|months?|mos?|mo|years?|yrs?|y)$/i.exec(
+    cleaned,
+  );
+  if (rel) {
+    const amount = Number(rel[1]);
+    const rawUnit = rel[2]!.toLowerCase();
+    let unitSeconds = 0;
+    if (rawUnit === "s" || rawUnit.startsWith("sec")) unitSeconds = 1;
+    else if (rawUnit === "mo" || rawUnit.startsWith("mon") || rawUnit === "mos") unitSeconds = 30 * 86400;
+    else if (rawUnit === "m" || rawUnit.startsWith("min")) unitSeconds = 60;
+    else if (rawUnit === "h" || rawUnit.startsWith("h")) unitSeconds = 3600;
+    else if (rawUnit === "d" || rawUnit.startsWith("day")) unitSeconds = 86400;
+    else if (rawUnit === "w" || rawUnit.startsWith("w")) unitSeconds = 7 * 86400;
+    else if (rawUnit === "y" || rawUnit.startsWith("y")) unitSeconds = 365 * 86400;
+    return Math.floor(nowMs / 1000) + amount * unitSeconds;
+  }
+
+  // Explicit timezone-free ISO-8601 timestamps (e.g. "2026-12-05T15:00:00") must be parsed as UTC,
+  // not host local time (JS Date.parse treats timezone-less ISO-with-T as local time and rejects "+ UTC").
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(cleaned)) {
+    const isoUtc = Date.parse(`${cleaned}Z`);
+    if (!Number.isNaN(isoUtc) && isoUtc > 0) {
+      return Math.floor(isoUtc / 1000);
+    }
+  }
+
+  // Regional numeric dates: e.g. "14/08/2025, 13:00" (DD/MM/YYYY 24h) or "12/5/26, 3:00 PM" (MM/DD/YY 12h)
+  const numDate =
+    /^(\d{1,2})([/.])(\d{1,2})\2(\d{2,4})(?:[\s,]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?$/i.exec(
+      cleaned,
+    );
+  if (numDate) {
+    const a = Number(numDate[1]);
+    const sep = numDate[2]!;
+    const b = Number(numDate[3]);
+    const rawYear = numDate[4]!;
+    const year = rawYear.length === 2 ? 2000 + Number(rawYear) : Number(rawYear);
+    let hour = numDate[5] !== undefined ? Number(numDate[5]) : 0;
+    const minute = numDate[6] !== undefined ? Number(numDate[6]) : 0;
+    const second = numDate[7] !== undefined ? Number(numDate[7]) : 0;
+    const meridiem = numDate[8]?.toUpperCase();
+
+    let day: number;
+    let month: number;
+    if (a > 12 && b <= 12) {
+      day = a;
+      month = b;
+    } else if (b > 12 && a <= 12) {
+      month = a;
+      day = b;
+    } else if (sep === ".") {
+      // Dot-separated numeric dates (e.g. 05.12.2026) are day-first
+      day = a;
+      month = b;
+    } else {
+      // Slash-separated ambiguous dates default to US en locale (MM/DD/YYYY) matching InnerTube `lang: "en"`
+      month = a;
+      day = b;
+    }
+
+    if (meridiem === "AM") {
+      if (hour === 12) hour = 0;
+    } else if (meridiem === "PM") {
+      if (hour < 12) hour += 12;
+    }
+
+    if (
+      month >= 1 &&
+      month <= 12 &&
+      day >= 1 &&
+      day <= 31 &&
+      hour >= 0 &&
+      hour <= 23 &&
+      minute >= 0 &&
+      minute <= 59 &&
+      second >= 0 &&
+      second <= 59
+    ) {
+      const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);
+      const check = new Date(utcMs);
+      if (
+        check.getUTCFullYear() === year &&
+        check.getUTCMonth() === month - 1 &&
+        check.getUTCDate() === day
+      ) {
+        return Math.floor(utcMs / 1000);
+      }
+    }
+    return null;
+  }
+
+  // Our InnerTube session requests UTC, so treat timezone-less scheduled dates as UTC
+  const hasExplicitTz = /(?:Z|[+-]\d{2}:?\d{2}|\b(?:UTC|GMT|[A-Z]{2,4}T)\b)$/i.test(cleaned);
+  const parsed = Date.parse(hasExplicitTz ? cleaned : `${cleaned} UTC`);
+  if (!Number.isNaN(parsed) && parsed > 0) {
+    return Math.floor(parsed / 1000);
+  }
+  const fallback = Date.parse(cleaned);
+  if (!Number.isNaN(fallback) && fallback > 0) {
+    return Math.floor(fallback / 1000);
+  }
+  return null;
+}
+
 export function parseUploadDateToUnixSec(uploadDate?: string, timestamp?: number): number {
   if (typeof timestamp === "number" && Number.isFinite(timestamp) && timestamp > 0) {
     return timestamp > 1e12 ? Math.floor(timestamp / 1000) : Math.floor(timestamp);
@@ -330,9 +461,58 @@ export function parseUploadDateToUnixSec(uploadDate?: string, timestamp?: number
   return Math.floor(Date.now() / 1000);
 }
 
+function extractBrowseId(node: any): string {
+  if (!node || typeof node !== "object") return "";
+  const runBrowseId = Array.isArray(node.runs)
+    ? node.runs.find((r: any) => r?.endpoint?.payload?.browseId)?.endpoint?.payload?.browseId
+    : undefined;
+  return String(
+    node.payload?.browseId ||
+      node.endpoint?.payload?.browseId ||
+      runBrowseId ||
+      node.innertubeCommand?.browseEndpoint?.browseId ||
+      node.browseEndpoint?.browseId ||
+      node.renderer_context?.command_context?.on_tap?.payload?.browseId ||
+      node.renderer_context?.command_context?.on_tap?.innertubeCommand?.browseEndpoint?.browseId ||
+      "",
+  );
+}
+
+function hasVerifiedAttachment(textNode: any): boolean {
+  const runs: any[] = Array.isArray(textNode?.runs) ? textNode.runs : [];
+  for (const run of runs) {
+    const sources: any[] = run?.attachment?.element?.type?.imageType?.image?.sources || [];
+    for (const src of sources) {
+      const name = String(src?.clientResource?.imageName || "");
+      if (/CHECK_CIRCLE|VERIFIED|MUSIC_FILLED|OFFICIAL_ARTIST/i.test(name)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function parseAccessibilityDurationSeconds(label: string): number {
+  if (!label) return 0;
+  let total = 0;
+  let matched = false;
+  const re = /\b(\d+)\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)\b(?!\s+ago\b)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(label)) !== null) {
+    const val = Number(m[1]);
+    const unit = m[2]!.toLowerCase();
+    if (!Number.isFinite(val)) continue;
+    if (unit.startsWith("h")) total += val * 3600;
+    else if (unit.startsWith("m")) total += val * 60;
+    else if (unit.startsWith("s")) total += val;
+    matched = true;
+  }
+  return matched ? total : 0;
+}
+
 /**
  * Extract video card data from any youtubei.js video-like node
- * (Video, CompactVideo, GridVideo, PlaylistVideo, LockupView).
+ * (Video, CompactVideo, GridVideo, PlaylistVideo, LockupView, ShortsLockupView, ReelItem, Movie).
  */
 export function mapYoutubeiVideoNode(
   rawNode: unknown,
@@ -343,15 +523,29 @@ export function mapYoutubeiVideoNode(
   const node = rawNode as Record<string, any>;
   const nodeType = String(node.type || "");
 
-  // Handle modern ShortsLockupView nodes (channel Shorts tab / playlists)
+  // Handle modern ShortsLockupView nodes (channel Shorts tab / search shelves / playlists)
   if (nodeType === "ShortsLockupView") {
     const videoId = String(
       node.on_tap_endpoint?.payload?.videoId ||
       (typeof node.entity_id === "string" ? node.entity_id.replace(/^shorts-shelf-item-/, "") : ""),
     );
     if (!videoId || videoId.length < 6) return null;
-    const title = textOf(node.overlay_metadata?.primary_text || node.accessibility_text);
-    const viewText = textOf(node.overlay_metadata?.secondary_text);
+    let title = textOf(node.overlay_metadata?.primary_text).trim();
+    let viewText = textOf(node.overlay_metadata?.secondary_text).trim();
+
+    // Recover title and view count from accessibility_text when overlayMetadata is absent
+    const a11y = textOf(node.accessibility_text).trim();
+    if (a11y && (!title || !viewText)) {
+      const stripped = a11y.replace(/\s*[-–—]\s*play\s+Short$/i, "").trim();
+      const viewMatch = /,\s*((?:no|\d[\d,.]*\s*[KMBT]?)\s+views?)$/i.exec(stripped);
+      if (viewMatch) {
+        if (!viewText) viewText = viewMatch[1]!.trim();
+        if (!title) title = stripped.slice(0, viewMatch.index).trim();
+      } else if (!title) {
+        title = stripped;
+      }
+    }
+
     return {
       type: "video",
       title,
@@ -364,7 +558,7 @@ export function mapYoutubeiVideoNode(
       descriptionHtml: "",
       viewCount: parseCompactNumber(viewText),
       viewCountText: viewText,
-      published: Math.floor(Date.now() / 1000),
+      published: 0,
       publishedText: "",
       lengthSeconds: 0,
       liveNow: false,
@@ -373,74 +567,302 @@ export function mapYoutubeiVideoNode(
     };
   }
 
+  // Handle ReelItem nodes (Shorts in ReelShelf)
+  if (nodeType === "ReelItem") {
+    const videoId = String(node.id || node.video_id || node.endpoint?.payload?.videoId || "");
+    if (!videoId || videoId.length < 6) return null;
+    const title = textOf(node.title);
+    const viewText = textOf(node.views) || textOf(node.view_count) || "";
+    const header =
+      node.endpoint?.payload?.overlay?.reelPlayerOverlayRenderer
+        ?.reelPlayerHeaderSupportedRenderers?.reelPlayerHeaderRenderer;
+    const author =
+      firstDisplayText(header?.channelTitleText, node.author?.name, node.author) ||
+      fallbackChannel?.author ||
+      "";
+    const authorId = String(
+      header?.channelNavigationEndpoint?.browseEndpoint?.browseId ||
+        node.author?.id ||
+        node.author?.endpoint?.payload?.browseId ||
+        fallbackChannel?.authorId ||
+        "",
+    );
+    const publishedText = firstDisplayText(
+      header?.timestampText,
+      node.published,
+      node.published_time,
+    );
+    const published = publishedText ? parseRelativeTimeToUnixSec(publishedText) : 0;
+    const a11yLabel = textOf(node.label || node.accessibility?.accessibility_data?.label);
+    const lengthSeconds = parseAccessibilityDurationSeconds(a11yLabel);
+    return {
+      type: "video",
+      title,
+      videoId,
+      author,
+      authorId,
+      authorUrl: authorId ? `/channel/${authorId}` : "",
+      videoThumbnails: buildVideoThumbnails(videoId, origin),
+      description: "",
+      descriptionHtml: "",
+      viewCount: parseCompactNumber(viewText),
+      viewCountText: viewText,
+      published,
+      publishedText,
+      lengthSeconds,
+      liveNow: false,
+      premium: false,
+      isUpcoming: false,
+    };
+  }
+
   // Handle newer LockupView nodes (youtubei.js v14+)
   if (nodeType === "LockupView") {
-    if (node.content_type && node.content_type !== "VIDEO") return null;
+    const contentType = String(node.content_type || "");
+    if (contentType && !["VIDEO", "MOVIE", "SHORT", "STATION"].includes(contentType)) {
+      return null;
+    }
     const videoId = String(node.content_id || "");
     if (!videoId) return null;
     const title = textOf(node.metadata?.title);
-    const metadataRows: any[] = node.metadata?.metadata?.metadata_rows || [];
-    const firstRowParts: any[] = metadataRows[0]?.metadata_parts || [];
-    const secondRowParts: any[] = metadataRows[1]?.metadata_parts || [];
+    const metadataRows: any[] = Array.isArray(node.metadata?.metadata?.metadata_rows)
+      ? node.metadata.metadata.metadata_rows
+      : [];
 
-    const isTimeLike = (s: string) =>
-      /\bago\b|\byesterday\b|\btoday\b|\bjust now\b/i.test(s) ||
-      /^(Premiered|Streamed)\s/i.test(s);
+    const isScheduledLike = (s: string) => /^(?:Scheduled\s+for|Premieres)\s+.+$/i.test(s.trim());
+    const isTimeLike = (s: string) => {
+      const trimmed = s.trim();
+      if (!trimmed) return false;
+      if (isScheduledLike(trimmed)) return true;
+      if (/^(?:just now|today|yesterday)$/i.test(trimmed)) return true;
+      if (
+        /^(?:(?:Streamed|Premiered)\s+(?:live\s+)?)?\d+\s*(?:seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w|months?|mos?|mo|years?|yrs?|y)\s+ago$/i.test(
+          trimmed,
+        )
+      ) {
+        return true;
+      }
+      const prefixed = /^(?:Streamed|Premiered)\s+(?:live\s+)?(?:on\s+)?(.+)$/i.exec(trimmed);
+      if (prefixed?.[1]) {
+        const rest = prefixed[1].trim();
+        if (/^(?:just now|today|yesterday)$/i.test(rest)) return true;
+        if (/\b\d{4}\b/.test(rest) && !Number.isNaN(Date.parse(rest))) return true;
+      }
+      return false;
+    };
     const isCountLike = (s: string) =>
       /^no views$/i.test(s.trim()) ||
-      /^[\d,.]+\s*[KMBT]?(\s+(views?|watching))?$/i.test(s.trim());
+      /^[\d,.]+\s*[KMBT]?(?:\s+(?:views?|watching|waiting))?$/i.test(s.trim());
+    const isStatsPart = (part: any): boolean => {
+      if (!part || typeof part !== "object" || part.avatar_stack) return false;
+      const txt = textOf(part.text).trim();
+      if (!txt) return false;
+      if (extractBrowseId(part.text).startsWith("UC")) return false;
+      return isTimeLike(txt) || isCountLike(txt);
+    };
 
-    let author = fallbackChannel?.author || "";
-    let authorBrowseId = fallbackChannel?.authorId || "";
-    let statsParts: any[] = [];
+    let author = "";
+    let authorBrowseId = "";
+    let viewText = "";
+    let pubText = "";
+    let description = "";
+    let liveNow = false;
+    let upcomingHint = false;
 
-    if (metadataRows.length >= 2) {
-      author = textOf(firstRowParts[0]?.text) || author;
-      authorBrowseId =
-        firstRowParts[0]?.text?.endpoint?.payload?.browseId ||
-        node.metadata?.image?.renderer_context?.command_context?.on_tap?.innertubeCommand?.browseEndpoint?.browseId ||
-        authorBrowseId;
-      statsParts = secondRowParts;
-    } else if (firstRowParts.length > 0) {
-      // Channel-page LockupView has a single metadata row like ["1.7M", "1d ago"] (no author row)
-      const p0 = textOf(firstRowParts[0]?.text).trim();
-      const p1 = textOf(firstRowParts[1]?.text).trim();
-      const looksLikeStatsRow =
-        Boolean(fallbackChannel?.author) || isCountLike(p0) || isTimeLike(p0) || isTimeLike(p1);
-      if (looksLikeStatsRow) {
-        statsParts = firstRowParts;
-      } else {
-        author = p0 || author;
-        authorBrowseId = firstRowParts[0]?.text?.endpoint?.payload?.browseId || authorBrowseId;
-        statsParts = firstRowParts.slice(1);
+    const extractPartAuthor = (part: any): void => {
+      if (!part || typeof part !== "object") return;
+      if (part.avatar_stack) {
+        const stackAuthor = textOf(part.avatar_stack.text).trim();
+        if (stackAuthor && !author) author = stackAuthor;
+        const stackBrowseId =
+          extractBrowseId(part.avatar_stack.text) || extractBrowseId(part.avatar_stack);
+        if (stackBrowseId && !authorBrowseId) authorBrowseId = stackBrowseId;
+        return;
+      }
+      const txt = textOf(part.text).trim();
+      if (txt && !author) author = txt;
+      const partBrowseId = extractBrowseId(part.text);
+      if (partBrowseId && !authorBrowseId) authorBrowseId = partBrowseId;
+    };
+
+    const extractRowAuthor = (parts: any[]): void => {
+      const names: string[] = [];
+      for (const part of parts) {
+        if (!part || typeof part !== "object") continue;
+        if (part.avatar_stack) {
+          const stackAuthor = textOf(part.avatar_stack.text).trim();
+          if (stackAuthor) names.push(stackAuthor);
+          const stackBrowseId =
+            extractBrowseId(part.avatar_stack.text) || extractBrowseId(part.avatar_stack);
+          if (stackBrowseId && !authorBrowseId) authorBrowseId = stackBrowseId;
+          continue;
+        }
+        const txt = textOf(part.text).trim();
+        if (txt) names.push(txt);
+        const partBrowseId = extractBrowseId(part.text);
+        if (partBrowseId && !authorBrowseId) authorBrowseId = partBrowseId;
+      }
+      if (!author && names.length > 0) {
+        author = names.join(", ");
+      }
+    };
+
+    const partRows: any[][] = [];
+    for (const row of metadataRows) {
+      const badges: any[] = Array.isArray(row?.badges) ? row.badges : [];
+      for (const b of badges) {
+        const bt = textOf(b?.text || b?.label).trim().toUpperCase();
+        const style = String(b?.badge_style || b?.style || "").toUpperCase();
+        if (bt === "LIVE" || style.includes("LIVE")) {
+          liveNow = true;
+        } else if (bt === "UPCOMING" || bt === "PREMIERE") {
+          upcomingHint = true;
+        }
+      }
+      const nonEmptyParts = (Array.isArray(row?.metadata_parts) ? row.metadata_parts : []).filter(
+        (p: any) => p && typeof p === "object" && (p.avatar_stack || textOf(p.text).trim()),
+      );
+      if (nonEmptyParts.length > 0) {
+        partRows.push(nonEmptyParts);
       }
     }
 
-    let viewText = "";
-    let pubText = "";
+    // Duration & live/upcoming badges inside content_image overlays (inspect before row classification
+    // so an overlay-only UPCOMING badge enables schedule detection on later metadata rows)
+    let durationSec = 0;
+    const overlays: any[] =
+      node.content_image?.overlays || node.content_image?.primary_thumbnail?.overlays || [];
+    for (const ov of overlays) {
+      const badges: any[] = ov?.badges || [];
+      for (const b of badges) {
+        const t = textOf(b?.text).trim();
+        const style = String(b?.badge_style || b?.style || "").toUpperCase();
+        if (!durationSec && /^\d{1,3}(?:,\d{3})*:\d{2}(?::\d{2})?$/.test(t)) {
+          durationSec = parseDurationTextToSeconds(t.replaceAll(",", ""));
+        }
+        if (t.toUpperCase() === "LIVE" || style.includes("LIVE")) {
+          liveNow = true;
+        } else if (t.toUpperCase() === "UPCOMING" || t.toUpperCase() === "PREMIERE") {
+          upcomingHint = true;
+        }
+      }
+    }
+    if (
+      !durationSec &&
+      typeof node.duration?.seconds === "number" &&
+      Number.isFinite(node.duration.seconds) &&
+      node.duration.seconds > 0
+    ) {
+      durationSec = Math.round(node.duration.seconds);
+    }
+
+    let statsParts: any[] = [];
+    let descriptionRows: any[][] = [];
+
+    if (partRows.length > 0) {
+      const row0 = partRows[0]!;
+      const row1 = partRows[1];
+      const row0HasStats = row0.some(isStatsPart);
+      const row1HasStats = Boolean(row1 && row1.some(isStatsPart));
+
+      if (!row0HasStats && row1HasStats) {
+        // Classic 2-row LockupView (including multi-part collaborator bylines like [Creator, Partner]
+        // and mixed stats rows like [123 views, 3d ago, New])
+        extractRowAuthor(row0);
+        statsParts = row1!;
+        descriptionRows = partRows.slice(2);
+      } else if (row0.length === 1 && row1HasStats) {
+        // Single-part numeric byline (e.g. ["42"]) followed by stats row (["56K views", "3d ago"])
+        extractRowAuthor(row0);
+        statsParts = row1!;
+        descriptionRows = partRows.slice(2);
+      } else if (
+        row0[0]?.avatar_stack ||
+        extractBrowseId(row0[0]?.text).startsWith("UC") ||
+        (row0.length >= 2 && !isStatsPart(row0[0]) && row0.slice(1).some(isStatsPart)) ||
+        (row0.length >= 3 && isStatsPart(row0[1]) && isStatsPart(row0[2]))
+      ) {
+        // Combined row 0 ([byline, views, date]) as in 2026 search LockupView; remaining rows are description
+        extractPartAuthor(row0[0]);
+        statsParts = row0.slice(1);
+        descriptionRows = partRows.slice(1);
+      } else if (row0HasStats) {
+        // Channel-page 1-row stats-only LockupView (["1.7M", "1d ago"] or ["1.7M", "1d ago", "New"])
+        statsParts = row0;
+        descriptionRows = partRows.slice(1);
+      } else {
+        // Single-part or multi-part byline row 0 without a stats row 1
+        extractRowAuthor(row0);
+        descriptionRows = partRows.slice(1);
+      }
+    }
+
     for (const part of statsParts) {
+      if (part?.avatar_stack) {
+        extractPartAuthor(part);
+        continue;
+      }
       const txt = textOf(part?.text).trim();
       if (!txt) continue;
       if (!pubText && isTimeLike(txt)) {
         pubText = txt;
+        if (isScheduledLike(txt)) upcomingHint = true;
       } else if (!viewText && isCountLike(txt)) {
         viewText = txt;
+        if (/\bwatching\b/i.test(txt)) liveNow = true;
+        if (/\bwaiting\b/i.test(txt)) upcomingHint = true;
       }
     }
 
-    // Duration badge inside content_image overlays
-    let durationSec = 0;
-    const overlays: any[] = node.content_image?.overlays || [];
-    for (const ov of overlays) {
-      const badges: any[] = ov?.badges || [];
-      for (const b of badges) {
-        const t = textOf(b?.text);
-        if (/^\d+:\d+/.test(t)) {
-          durationSec = parseDurationTextToSeconds(t);
-          break;
+    // When an upcoming/premiere hint is present (badge or "N waiting") and schedule text is on a later row
+    // (e.g. row 0 = [Creator], row 1 = [450 waiting], row 2 = [Premieres Dec 5, 2026, 3:00 PM]),
+    // extract that schedule row instead of misclassifying it as the description.
+    const remainingDescRows: any[][] = [];
+    for (const descRow of descriptionRows) {
+      if (upcomingHint && (!pubText || !isScheduledLike(pubText))) {
+        const schedPart = descRow.find((p: any) => isScheduledLike(textOf(p?.text).trim()));
+        if (schedPart) {
+          pubText = textOf(schedPart.text).trim();
+          continue;
         }
       }
+      remainingDescRows.push(descRow);
     }
+
+    for (const descRow of remainingDescRows) {
+      const joined = descRow
+        .map((p: any) => textOf(p?.text).trim())
+        .filter(Boolean)
+        .join(" ");
+      if (joined) {
+        description = joined;
+        break;
+      }
+    }
+
+    // Fall back to DecoratedAvatarView and finally caller-supplied fallbackChannel ONLY when card lacked a byline
+    if (!authorBrowseId) {
+      authorBrowseId = extractBrowseId(node.metadata?.image);
+    }
+    if (!author && typeof node.metadata?.image?.a11y_label === "string") {
+      const m = /^Go to channel\s+(.+)$/i.exec(node.metadata.image.a11y_label.trim());
+      if (m?.[1]) author = m[1].trim();
+    }
+    if (!author && fallbackChannel?.author) {
+      author = fallbackChannel.author;
+    }
+    if (!authorBrowseId && fallbackChannel?.authorId) {
+      authorBrowseId = fallbackChannel.authorId;
+    }
+
+    // Active live badge (including on-air PREMIERE with LIVE style) always takes precedence over upcoming.
+    // FreeTube computes `video.premiereTimestamp * 1000` whenever `isUpcoming` is true, so only mark
+    // `isUpcoming: true` when we have a real scheduled timestamp (never leave premiereTimestamp undefined).
+    const scheduledSec = !liveNow && upcomingHint ? parseScheduledTimeToUnixSec(pubText) : null;
+    const isUpcoming = !liveNow && scheduledSec !== null;
+    const published = isUpcoming
+      ? scheduledSec!
+      : parseRelativeTimeToUnixSec(pubText);
 
     return {
       type: "video",
@@ -450,20 +872,21 @@ export function mapYoutubeiVideoNode(
       authorId: String(authorBrowseId || ""),
       authorUrl: authorBrowseId ? `/channel/${authorBrowseId}` : "",
       videoThumbnails: buildVideoThumbnails(videoId, origin),
-      description: "",
-      descriptionHtml: "",
+      description,
+      descriptionHtml: descriptionToHtml(description),
       viewCount: parseCompactNumber(viewText),
       viewCountText: viewText,
-      published: parseRelativeTimeToUnixSec(pubText),
+      published,
       publishedText: pubText,
       lengthSeconds: durationSec,
-      liveNow: false,
+      liveNow,
       premium: false,
-      isUpcoming: false,
+      isUpcoming,
+      ...(isUpcoming ? { premiereTimestamp: scheduledSec! } : {}),
     };
   }
 
-  // Standard Video / CompactVideo / GridVideo / PlaylistVideo
+  // Standard Video / CompactVideo / GridVideo / PlaylistVideo / Movie / ReelItem
   const videoId = String(node.id || node.video_id || "");
   if (!videoId || videoId.length < 6) return null;
 
@@ -478,8 +901,8 @@ export function mapYoutubeiVideoNode(
     String(authorObj?.id || authorObj?.endpoint?.payload?.browseId || fallbackChannel?.authorId || "");
 
   const durationSec =
-    typeof node.duration?.seconds === "number"
-      ? node.duration.seconds
+    typeof node.duration?.seconds === "number" && Number.isFinite(node.duration.seconds)
+      ? Math.max(0, Math.round(node.duration.seconds))
       : parseDurationTextToSeconds(node.duration?.text ?? node.length_text ?? node.duration);
 
   const viewText =
@@ -490,11 +913,34 @@ export function mapYoutubeiVideoNode(
   const viewCount = parseCompactNumber(textOf(node.view_count) || viewText);
 
   const publishedText = textOf(node.published) || textOf(node.published_time) || "";
-  const published = parseRelativeTimeToUnixSec(publishedText);
   const description = textOf(node.description_snippet) || textOf(node.snippets?.[0]?.text) || "";
 
-  const isLive = Boolean(node.is_live);
-  const isUpcoming = Boolean(node.is_upcoming);
+  const upcomingTimestamp = Boolean(node.is_upcoming)
+    ? parseScheduledTimeToUnixSec(node.upcoming ?? publishedText)
+    : null;
+  // In youtubei.js v18, Video.is_live returns true whenever thumbnail_overlays has no time-status
+  // overlay — even for scheduled upcoming videos with future upcomingEventData.startTime.
+  // When a valid future schedule is present, require an explicit LIVE badge/overlay to treat it as live.
+  const hasExplicitLiveBadge =
+    (Array.isArray(node.badges) &&
+      node.badges.some((b: any) => {
+        const style = String(b?.style || "").toUpperCase();
+        const label = textOf(b?.label || b?.text).trim().toUpperCase();
+        return style === "BADGE_STYLE_TYPE_LIVE_NOW" || label === "LIVE";
+      })) ||
+    (Array.isArray(node.thumbnail_overlays) &&
+      node.thumbnail_overlays.some(
+        (ov: any) =>
+          String(ov?.style || "").toUpperCase() === "LIVE" ||
+          textOf(ov?.text).trim().toUpperCase() === "LIVE",
+      ));
+  const isLive = upcomingTimestamp !== null ? hasExplicitLiveBadge : Boolean(node.is_live);
+  const isUpcoming = !isLive && upcomingTimestamp !== null;
+  const published = isUpcoming
+    ? upcomingTimestamp!
+    : nodeType === "ReelItem" && !publishedText
+      ? 0
+      : parseRelativeTimeToUnixSec(publishedText);
 
   return {
     type: "video",
@@ -514,6 +960,7 @@ export function mapYoutubeiVideoNode(
     liveNow: isLive,
     premium: false,
     isUpcoming,
+    ...(isUpcoming ? { premiereTimestamp: upcomingTimestamp! } : {}),
   };
 }
 
@@ -523,11 +970,107 @@ export function mapYoutubeiChannelCard(
 ): InvidiousChannelCard | null {
   if (!rawNode || typeof rawNode !== "object") return null;
   const node = rawNode as Record<string, any>;
-  const authorId = String(node.id || node.author?.id || node.endpoint?.payload?.browseId || "");
+  const nodeType = String(node.type || "");
+
+  if (nodeType === "LockupView") {
+    if (node.content_type && node.content_type !== "CHANNEL") return null;
+    const authorId = String(
+      node.content_id ||
+        extractBrowseId(node) ||
+        extractBrowseId(node.content_image) ||
+        "",
+    );
+    if (!authorId) return null;
+
+    const author = textOf(node.metadata?.title);
+    const metadataRows: any[] = Array.isArray(node.metadata?.metadata?.metadata_rows)
+      ? node.metadata.metadata.metadata_rows
+      : [];
+
+    let channelHandle: string | undefined;
+    let subCount = 0;
+    let videoCount = 0;
+    let description = "";
+
+    const isHandleText = (s: string) => /^@[^\s]+$/.test(s);
+    const isSubCountText = (s: string) =>
+      /^(?:no|\d[\d,.]*\s*[KMBT]?)\s+subscribers?$/i.test(s);
+    const isVideoCountText = (s: string) =>
+      /^(?:no|\d[\d,.]*\s*[KMBT]?)\s+videos?$/i.test(s);
+    const isChannelStatText = (s: string) =>
+      isHandleText(s) || isSubCountText(s) || isVideoCountText(s);
+
+    let sawStatsRow = false;
+    for (let rowIdx = 0; rowIdx < metadataRows.length; rowIdx++) {
+      const texts = (Array.isArray(metadataRows[rowIdx]?.metadata_parts)
+        ? metadataRows[rowIdx].metadata_parts
+        : []
+      )
+        .map((part: any) => textOf(part?.text).trim())
+        .filter(Boolean);
+      if (texts.length === 0) continue;
+
+      if (!sawStatsRow && texts.every(isChannelStatText)) {
+        sawStatsRow = true;
+        for (const txt of texts) {
+          if (!channelHandle && isHandleText(txt)) {
+            channelHandle = txt;
+          } else if (!subCount && isSubCountText(txt)) {
+            subCount = parseCompactNumber(txt);
+          } else if (!videoCount && isVideoCountText(txt)) {
+            videoCount = parseCompactNumber(txt);
+          }
+        }
+      } else if (!description) {
+        description = texts.join(" ");
+      }
+    }
+
+    if (!channelHandle) {
+      const canonical = String(
+        node.renderer_context?.command_context?.on_tap?.payload?.canonicalBaseUrl ||
+          node.content_image?.renderer_context?.command_context?.on_tap?.payload?.canonicalBaseUrl ||
+          "",
+      );
+      if (canonical.startsWith("/@")) {
+        channelHandle = canonical.slice(1);
+      }
+    }
+
+    const rawThumbs =
+      node.content_image?.avatar?.image ||
+      node.content_image?.avatars?.[0]?.image ||
+      node.content_image?.image ||
+      node.metadata?.image?.avatar?.image ||
+      [];
+
+    return {
+      type: "channel",
+      author,
+      authorId,
+      authorUrl: `/channel/${authorId}`,
+      ...(channelHandle ? { channelHandle } : {}),
+      authorVerified: hasVerifiedAttachment(node.metadata?.title),
+      authorThumbnails: normalizeAuthorThumbnails(rawThumbs, origin),
+      autoGenerated: false,
+      subCount,
+      videoCount,
+      description,
+      descriptionHtml: descriptionToHtml(description),
+    };
+  }
+
+  const authorId = String(
+    node.id ||
+      node.channel_id ||
+      node.author?.id ||
+      node.endpoint?.payload?.browseId ||
+      "",
+  );
   if (!authorId) return null;
 
-  const author = textOf(node.author?.name || node.title || node.author);
-  const rawHandle = textOf(node.subscriber_count);
+  const author = firstDisplayText(node.author?.name, node.title, node.display_name, node.author);
+  const rawHandle = firstDisplayText(node.subscriber_count, node.subscribers);
   const videoCountText = textOf(node.video_count);
 
   // YouTube sometimes puts @handle in subscriber_count and subCount in video_count
@@ -543,7 +1086,7 @@ export function mapYoutubeiChannelCard(
     videoCount = parseCompactNumber(videoCountText);
   }
 
-  const rawThumbs = node.author?.thumbnails || node.thumbnails || [];
+  const rawThumbs = node.author?.thumbnails || node.thumbnails || node.thumbnail || [];
   const description = textOf(node.description_snippet);
 
   return {
@@ -572,7 +1115,10 @@ export function mapYoutubeiPlaylistCard(
   const nodeType = String(node.type || "");
 
   if (nodeType === "LockupView") {
-    if (node.content_type && !["PLAYLIST", "PODCAST", "ALBUM", "COURSE"].includes(node.content_type)) {
+    if (
+      node.content_type &&
+      !["PLAYLIST", "PODCAST", "ALBUM", "COURSE", "SHOW"].includes(node.content_type)
+    ) {
       return null;
     }
     const playlistId = String(node.content_id || "");
@@ -580,9 +1126,19 @@ export function mapYoutubeiPlaylistCard(
     const title = textOf(node.metadata?.title);
     const metadataRows: any[] = node.metadata?.metadata?.metadata_rows || [];
     const firstPart = metadataRows[0]?.metadata_parts?.[0];
-    const author = textOf(firstPart?.text) || fallbackChannel?.author || "";
-    const authorId =
-      String(firstPart?.text?.endpoint?.payload?.browseId || fallbackChannel?.authorId || "");
+    const author =
+      textOf(firstPart?.avatar_stack?.text) ||
+      textOf(firstPart?.text) ||
+      fallbackChannel?.author ||
+      "";
+    const authorId = String(
+      extractBrowseId(firstPart?.avatar_stack?.text) ||
+        extractBrowseId(firstPart?.avatar_stack) ||
+        extractBrowseId(firstPart?.text) ||
+        extractBrowseId(node.metadata?.image) ||
+        fallbackChannel?.authorId ||
+        "",
+    );
 
     const rawThumb =
       node.content_image?.primary_thumbnail?.image?.[0]?.url ||
@@ -615,16 +1171,55 @@ export function mapYoutubeiPlaylistCard(
     };
   }
 
-  const playlistId = String(node.id || node.playlist_id || "");
+  let playlistId = String(
+    node.id || node.playlist_id || node.endpoint?.payload?.playlistId || "",
+  );
+  if (!playlistId) {
+    const browseId = String(node.endpoint?.payload?.browseId || "");
+    if (browseId.startsWith("VL") && browseId.length > 2) {
+      playlistId = browseId.slice(2);
+    } else if (/^(?:PL|OL|RD|UU|LL|WL|FL|EL)/i.test(browseId)) {
+      playlistId = browseId;
+    }
+  }
+  if (!playlistId) {
+    const epUrl = String(node.endpoint?.metadata?.url || node.endpoint?.payload?.url || "");
+    const showMatch = /\/show\/VL([^/?#]+)/.exec(epUrl);
+    if (showMatch?.[1]) {
+      playlistId = showMatch[1];
+    } else {
+      const listMatch = /[?&]list=([^&#]+)/.exec(epUrl);
+      if (listMatch?.[1]) playlistId = listMatch[1];
+    }
+  }
   if (!playlistId) return null;
   const title = textOf(node.title);
-  const author = textOf(node.author?.name || node.author) || fallbackChannel?.author || "";
-  const authorId = String(node.author?.id || fallbackChannel?.authorId || "");
+  const author =
+    firstDisplayText(node.author?.name, node.long_byline_text, node.author) ||
+    fallbackChannel?.author ||
+    "";
+  const authorId = String(
+    node.author?.id ||
+      node.author?.endpoint?.payload?.browseId ||
+      extractBrowseId(node.long_byline_text) ||
+      fallbackChannel?.authorId ||
+      "",
+  );
   const rawThumb =
     (Array.isArray(node.thumbnails) && node.thumbnails[0]?.url) ||
+    (Array.isArray(node.thumbnail_renderer?.thumbnail) && node.thumbnail_renderer.thumbnail[0]?.url) ||
     (node.first_videos?.[0]?.id ? `${origin}/vi/${node.first_videos[0].id}/mqdefault.jpg` : "");
 
-  const videoCount = parseCompactNumber(node.video_count || node.video_count_short);
+  let videoCount = parseCompactNumber(node.video_count || node.video_count_short);
+  if (videoCount === 0 && Array.isArray(node.thumbnail_overlays)) {
+    for (const ov of node.thumbnail_overlays) {
+      const c = parseCompactNumber(ov?.text);
+      if (c > 0) {
+        videoCount = c;
+        break;
+      }
+    }
+  }
 
   const previewVideos: InvidiousPlaylistCard["videos"] = [];
   if (Array.isArray(node.videos)) {
@@ -659,22 +1254,117 @@ export function mapSearchResultNode(node: unknown, origin: string): InvidiousSea
   const obj = node as Record<string, any>;
   const t = String(obj.type || "");
 
-  if (t === "Video" || t === "CompactVideo" || t === "GridVideo") {
+  if (
+    t === "Video" ||
+    t === "CompactVideo" ||
+    t === "GridVideo" ||
+    t === "Movie" ||
+    t === "ShortsLockupView" ||
+    t === "ReelItem"
+  ) {
     return mapYoutubeiVideoNode(obj, origin);
   }
-  if (t === "Channel") {
+  if (t === "Channel" || t === "CompactChannel" || t === "GridChannel") {
     return mapYoutubeiChannelCard(obj, origin);
   }
-  if (t === "Playlist" || t === "GridPlaylist" || t === "CompactPlaylist") {
+  if (t === "Playlist" || t === "GridPlaylist" || t === "CompactPlaylist" || t === "GridShow") {
     return mapYoutubeiPlaylistCard(obj, origin);
   }
   if (t === "LockupView") {
-    if (obj.content_type === "VIDEO") return mapYoutubeiVideoNode(obj, origin);
-    if (["PLAYLIST", "PODCAST", "ALBUM", "COURSE"].includes(String(obj.content_type || ""))) {
+    const ct = String(obj.content_type || "");
+    if (ct === "VIDEO" || ct === "MOVIE" || ct === "SHORT" || ct === "STATION") {
+      return mapYoutubeiVideoNode(obj, origin);
+    }
+    if (ct === "CHANNEL") {
+      return mapYoutubeiChannelCard(obj, origin);
+    }
+    if (["PLAYLIST", "PODCAST", "ALBUM", "COURSE", "SHOW"].includes(ct)) {
       return mapYoutubeiPlaylistCard(obj, origin);
     }
   }
   return null;
+}
+
+function searchItemRichness(item: InvidiousSearchItem): number {
+  if (item.type === "video") {
+    let score = 0;
+    if (item.author) score += 2;
+    if (item.authorId) score += 2;
+    if (item.lengthSeconds > 0) score += 1;
+    if (item.published > 0) score += 1;
+    if (item.description) score += 1;
+    if (item.viewCount > 0) score += 1;
+    return score;
+  }
+  if (item.type === "channel") {
+    let score = 0;
+    if (item.author) score += 2;
+    if (item.description) score += 1;
+    if (item.subCount > 0) score += 1;
+    return score;
+  }
+  return (item.author ? 2 : 0) + (item.videoCount > 0 ? 1 : 0);
+}
+
+/**
+ * Map a page of YouTube search results.
+ * When `flattenShortsShelves` is true (used for explicit `type=shorts` searches),
+ * flattens `GridShelfView` / `ReelShelf` carousels so Shorts-filtered searches return items
+ * without flooding normal (`type=all` / `type=video`) searches with Shorts shelves.
+ */
+export function mapSearchResultsList(
+  nodes: unknown[] | undefined | null,
+  origin: string,
+  seenKeys?: Set<string>,
+  options?: { flattenShortsShelves?: boolean },
+): InvidiousSearchItem[] {
+  if (!Array.isArray(nodes) || nodes.length === 0) return [];
+  const flattenShortsShelves = Boolean(options?.flattenShortsShelves);
+  const out: InvidiousSearchItem[] = [];
+  const seen = seenKeys ?? new Set<string>();
+  const pageIndexByKey = new Map<string, number>();
+
+  const pushUnique = (mapped: InvidiousSearchItem | null) => {
+    if (!mapped) return;
+    const key =
+      mapped.type === "video"
+        ? `v:${mapped.videoId}`
+        : mapped.type === "channel"
+          ? `c:${mapped.authorId}`
+          : `p:${mapped.playlistId}`;
+    const existingIdx = pageIndexByKey.get(key);
+    if (existingIdx !== undefined) {
+      if (searchItemRichness(mapped) > searchItemRichness(out[existingIdx]!)) {
+        out[existingIdx] = mapped;
+      }
+      return;
+    }
+    if (seen.has(key)) return;
+    seen.add(key);
+    pageIndexByKey.set(key, out.length);
+    out.push(mapped);
+  };
+
+  for (const node of nodes) {
+    if (!node || typeof node !== "object") continue;
+    const obj = node as Record<string, any>;
+    const t = String(obj.type || "");
+    if (t === "GridShelfView" || t === "ReelShelf") {
+      if (!flattenShortsShelves) continue;
+      const children: unknown[] = Array.isArray(obj.contents)
+        ? obj.contents
+        : Array.isArray(obj.items)
+          ? obj.items
+          : [];
+      for (const child of children) {
+        pushUnique(mapSearchResultNode(child, origin));
+      }
+      continue;
+    }
+    pushUnique(mapSearchResultNode(obj, origin));
+  }
+
+  return out;
 }
 
 export function mapChannelHeaderAndMeta(
