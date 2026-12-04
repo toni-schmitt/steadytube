@@ -1108,7 +1108,15 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
         ],
       },
     });
-    const shelfMapped = mapSearchResultsList([rawOverlaylessShelf], "http://127.0.0.1:8787");
+    // Normal search (default flattenShortsShelves=false) skips Shorts shelves so normal queries aren't flooded
+    expect(mapSearchResultsList([rawOverlaylessShelf], "http://127.0.0.1:8787")).toEqual([]);
+
+    const shelfMapped = mapSearchResultsList(
+      [rawOverlaylessShelf],
+      "http://127.0.0.1:8787",
+      undefined,
+      { flattenShortsShelves: true },
+    );
     expect(shelfMapped.length).toBe(1);
     const shortCard = shelfMapped[0]!;
     if (shortCard.type !== "video") throw new Error("expected video");
@@ -1127,12 +1135,22 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
       view_count: { text: "1.2M views" },
       published: { text: "2 days ago" },
     };
-    const shelfFirst = mapSearchResultsList([rawOverlaylessShelf, fullVideo], "http://127.0.0.1:8787");
+    const shelfFirst = mapSearchResultsList(
+      [rawOverlaylessShelf, fullVideo],
+      "http://127.0.0.1:8787",
+      undefined,
+      { flattenShortsShelves: true },
+    );
     expect(shelfFirst.length).toBe(1);
     expect(shelfFirst[0]!.type === "video" && shelfFirst[0]!.author).toBe("Cat Channel");
     expect(shelfFirst[0]!.type === "video" && shelfFirst[0]!.lengthSeconds).toBe(42);
 
-    const videoFirst = mapSearchResultsList([fullVideo, rawOverlaylessShelf], "http://127.0.0.1:8787");
+    const videoFirst = mapSearchResultsList(
+      [fullVideo, rawOverlaylessShelf],
+      "http://127.0.0.1:8787",
+      undefined,
+      { flattenShortsShelves: true },
+    );
     expect(videoFirst.length).toBe(1);
     expect(videoFirst[0]!.type === "video" && videoFirst[0]!.author).toBe("Cat Channel");
     expect(videoFirst[0]!.type === "video" && videoFirst[0]!.lengthSeconds).toBe(42);

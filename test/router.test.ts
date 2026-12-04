@@ -2183,6 +2183,13 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       expect(page2.map((v) => v.videoId)).toEqual(["short000003"]);
       expect(page2[0].published).toBe(0);
 
+      // Without type=shorts, GridShelfView Shorts carousels are NOT flattened into normal search results
+      const allTypeRes = await app.fetch(
+        new Request("http://127.0.0.1:8787/api/v1/search?q=cats&page=1"),
+      );
+      expect(allTypeRes.status).toBe(200);
+      expect((await allTypeRes.json()) as any[]).toEqual([]);
+
       app.stop();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

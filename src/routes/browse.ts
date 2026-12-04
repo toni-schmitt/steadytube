@@ -319,6 +319,7 @@ export class BrowseRoutes {
       return Response.json([]);
     }
     const filters = mapSearchFilters(url);
+    const flattenShortsShelves = filters.type === "shorts";
     const sessionKey = JSON.stringify({ q, filters });
 
     try {
@@ -329,7 +330,9 @@ export class BrowseRoutes {
           Object.keys(filters).length > 0 ? filters : undefined,
         );
         const seenKeys = new Set<string>();
-        const mapped = mapSearchResultsList(res.results, origin, seenKeys);
+        const mapped = mapSearchResultsList(res.results, origin, seenKeys, {
+          flattenShortsShelves,
+        });
         return {
           pages: [mapped as unknown as Array<Record<string, unknown>>],
           lastResult: res,
@@ -393,7 +396,9 @@ export class BrowseRoutes {
               if (!current?.has_continuation) break;
               const next: any = await getNextSearchPage(current);
               current = next;
-              const pageItems = mapSearchResultsList(next.results, origin, activeSession.seenKeys);
+              const pageItems = mapSearchResultsList(next.results, origin, activeSession.seenKeys, {
+                flattenShortsShelves,
+              });
               if (pageItems.length > 0) {
                 mapped = pageItems as unknown as Array<Record<string, unknown>>;
                 break;

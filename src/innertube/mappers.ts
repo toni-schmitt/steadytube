@@ -1307,15 +1307,19 @@ function searchItemRichness(item: InvidiousSearchItem): number {
 }
 
 /**
- * Map a page of YouTube search results, flattening Shorts shelves (`GridShelfView` / `ReelShelf`)
- * so `type=shorts` searches (where YouTube nests all results in shelves) return actual items.
+ * Map a page of YouTube search results.
+ * When `flattenShortsShelves` is true (used for explicit `type=shorts` searches),
+ * flattens `GridShelfView` / `ReelShelf` carousels so Shorts-filtered searches return items
+ * without flooding normal (`type=all` / `type=video`) searches with Shorts shelves.
  */
 export function mapSearchResultsList(
   nodes: unknown[] | undefined | null,
   origin: string,
   seenKeys?: Set<string>,
+  options?: { flattenShortsShelves?: boolean },
 ): InvidiousSearchItem[] {
   if (!Array.isArray(nodes) || nodes.length === 0) return [];
+  const flattenShortsShelves = Boolean(options?.flattenShortsShelves);
   const out: InvidiousSearchItem[] = [];
   const seen = seenKeys ?? new Set<string>();
   const pageIndexByKey = new Map<string, number>();
@@ -1346,6 +1350,7 @@ export function mapSearchResultsList(
     const obj = node as Record<string, any>;
     const t = String(obj.type || "");
     if (t === "GridShelfView" || t === "ReelShelf") {
+      if (!flattenShortsShelves) continue;
       const children: unknown[] = Array.isArray(obj.contents)
         ? obj.contents
         : Array.isArray(obj.items)
