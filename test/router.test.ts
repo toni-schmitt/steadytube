@@ -1,4 +1,5 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
+import { Parser, YT } from "youtubei.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -2110,6 +2111,197 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       expect(page2Res.status).toBe(200);
       expect(((await page2Res.json()) as any[])[0].videoId).toBe("warm_gen1_p2");
       appR6Browse.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("flattens GridShelfView Shorts results on initial search and continuation pages", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-shorts-search-"));
+    try {
+      const makeShortsShelf = (ids: string[]) =>
+        Parser.parseItem({
+          gridShelfViewModel: {
+            contents: ids.map((id) => ({
+              shortsLockupViewModel: {
+                entityId: `shorts-shelf-item-${id}`,
+                overlayMetadata: {
+                  primaryText: { content: `Short ${id}` },
+                  secondaryText: { content: "12K views" },
+                },
+                onTap: {
+                  innertubeCommand: {
+                    reelWatchEndpoint: { videoId: id },
+                  },
+                },
+              },
+            })),
+          },
+        });
+
+      const seenFilters: any[] = [];
+      const app = createApp(makeTestConfig(tmpDir, false), {
+        logger: noopLogger,
+        innertube: {
+          async getClient() {
+            return {
+              async search(_q: string, filters?: any) {
+                seenFilters.push(filters);
+                return {
+                  results: [makeShortsShelf(["short000001", "short000002"])],
+                  has_continuation: true,
+                  async getContinuation() {
+                    return {
+                      results: [makeShortsShelf(["short000002", "short000003"])],
+                      has_continuation: false,
+                    };
+                  },
+                };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider,
+      });
+
+      const page1Res = await app.fetch(
+        new Request("http://127.0.0.1:8787/api/v1/search?q=cats&type=shorts&page=1"),
+      );
+      expect(page1Res.status).toBe(200);
+      const page1 = (await page1Res.json()) as any[];
+      expect(page1.map((v) => v.videoId)).toEqual(["short000001", "short000002"]);
+      expect(page1[0].title).toBe("Short short000001");
+      expect(page1[0].viewCount).toBe(12_000);
+      expect(page1[0].published).toBe(0);
+      expect(seenFilters[0]).toEqual({ type: "shorts" });
+
+      const page2Res = await app.fetch(
+        new Request("http://127.0.0.1:8787/api/v1/search?q=cats&type=shorts&page=2"),
+      );
+      expect(page2Res.status).toBe(200);
+      const page2 = (await page2Res.json()) as any[];
+      expect(page2.map((v) => v.videoId)).toEqual(["short000003"]);
+      expect(page2[0].published).toBe(0);
+
+      app.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("handles headerless AppendContinuationItemsAction in real youtubei.js Search and skips duplicate-only pages", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-search-cont-"));
+    try {
+      const makeRawShortsShelf = (ids: string[]) => ({
+        gridShelfViewModel: {
+          contents: ids.map((id) => ({
+            shortsLockupViewModel: {
+              entityId: `shorts-shelf-item-${id}`,
+              overlayMetadata: {
+                primaryText: { content: `Short ${id}` },
+                secondaryText: { content: "5K views" },
+              },
+              onTap: { innertubeCommand: { reelWatchEndpoint: { videoId: id } } },
+            },
+          })),
+        },
+      });
+
+      const makeHeaderlessContinuationResponse = (ids: string[], nextToken?: string) => ({
+        onResponseReceivedCommands: [
+          {
+            appendContinuationItemsAction: {
+              targetId: "section-list",
+              continuationItems: [
+                {
+                  itemSectionRenderer: {
+                    contents: [makeRawShortsShelf(ids)],
+                  },
+                },
+                ...(nextToken
+                  ? [
+                      {
+                        continuationItemRenderer: {
+                          continuationEndpoint: {
+                            continuationCommand: { token: nextToken },
+                          },
+                        },
+                      },
+                    ]
+                  : []),
+              ],
+            },
+          },
+        ],
+      });
+
+      let contCalls = 0;
+      const fakeActions = {
+        async execute(_endpoint: string, payload: any) {
+          contCalls++;
+          // Page 2 upstream returns duplicate-only [shortA00001], page 3 returns fresh [shortB00001]
+          const raw =
+            contCalls === 1
+              ? makeHeaderlessContinuationResponse(["shortA00001"], "tok_page_3")
+              : makeHeaderlessContinuationResponse(["shortB00001"]);
+          return payload?.parse ? Parser.parseResponse(raw as any) : { data: raw };
+        },
+      };
+
+      const initialRaw = {
+        contents: {
+          twoColumnSearchResultsRenderer: {
+            primaryContents: {
+              sectionListRenderer: {
+                contents: [
+                  {
+                    itemSectionRenderer: {
+                      contents: [makeRawShortsShelf(["shortA00001"])],
+                    },
+                  },
+                  {
+                    continuationItemRenderer: {
+                      continuationEndpoint: {
+                        continuationCommand: { token: "tok_page_2" },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      };
+
+      const app = createApp(makeTestConfig(tmpDir, false), {
+        logger: noopLogger,
+        innertube: {
+          async getClient() {
+            return {
+              async search() {
+                return new YT.Search(fakeActions as any, { data: initialRaw } as any);
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider,
+      });
+
+      const p1Res = await app.fetch(
+        new Request("http://127.0.0.1:8787/api/v1/search?q=cats&type=shorts&page=1"),
+      );
+      expect(p1Res.status).toBe(200);
+      expect(((await p1Res.json()) as any[]).map((v) => v.videoId)).toEqual(["shortA00001"]);
+
+      // Must NOT throw 500 on headerless AppendContinuationItemsAction, and must skip duplicate-only page 2 to return [shortB00001]
+      const p2Res = await app.fetch(
+        new Request("http://127.0.0.1:8787/api/v1/search?q=cats&type=shorts&page=2"),
+      );
+      expect(p2Res.status).toBe(200);
+      expect(((await p2Res.json()) as any[]).map((v) => v.videoId)).toEqual(["shortB00001"]);
+      expect(contCalls).toBe(2);
+
+      app.stop();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

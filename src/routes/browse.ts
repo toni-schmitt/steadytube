@@ -1,3 +1,4 @@
+import { Mixins, YTNodes, type Types } from "youtubei.js";
 import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
 import { TtlLruCache } from "../cache/memory-cache.ts";
@@ -7,7 +8,7 @@ import {
   descriptionToHtml,
   mapChannelHeaderAndMeta,
   mapCommentThreadToInvidious,
-  mapSearchResultNode,
+  mapSearchResultsList,
   mapYoutubeiPlaylistCard,
   mapYoutubeiVideoNode,
   normalizeAuthorThumbnails,
@@ -18,6 +19,7 @@ import {
 
 const MAX_SEARCH_PAGES = 25;
 const MAX_SEARCH_QUERY_LEN = 500;
+const MAX_CONSECUTIVE_EMPTY_SEARCH_PAGES = 3;
 const MAX_PLAYLIST_OFFSET = 5000;
 const MAX_CONSECUTIVE_EMPTY_PLAYLIST_PAGES = 3;
 const SUPPORTED_CHANNEL_TABS = new Set([
@@ -39,6 +41,7 @@ const SUPPORTED_CHANNEL_TABS = new Set([
 interface CachedSearchSession {
   pages: Array<Array<Record<string, unknown>>>;
   lastResult: any;
+  seenKeys?: Set<string>;
   inflightContinuation?: Promise<void>;
 }
 
@@ -78,30 +81,130 @@ interface CommentContinuation {
   source: any;
 }
 
-function mapSearchFilters(url: URL): Record<string, string> {
-  const filters: Record<string, string> = {};
-  const sortBy = url.searchParams.get("sort_by");
-  if (sortBy === "upload_date" || sortBy === "date") filters.sort_by = "upload_date";
-  else if (sortBy === "view_count" || sortBy === "views") filters.sort_by = "view_count";
-  else if (sortBy === "rating") filters.sort_by = "rating";
-  else if (sortBy === "relevance") filters.sort_by = "relevance";
+const VALID_SEARCH_FEATURES = new Set<Types.Feature>([
+  "hd",
+  "subtitles",
+  "creative_commons",
+  "3d",
+  "live",
+  "purchased",
+  "4k",
+  "360",
+  "location",
+  "hdr",
+  "vr180",
+]);
 
-  const date = url.searchParams.get("date");
-  if (date === "hour" || date === "today" || date === "week" || date === "month" || date === "year") {
+const SEARCH_FEATURE_ALIASES: Record<string, Types.Feature> = {
+  commons: "creative_commons",
+  cc: "creative_commons",
+  livestream: "live",
+  fourk: "4k",
+};
+
+export function mapSearchFilters(url: URL): Types.SearchFilters {
+  const filters: Types.SearchFilters = {};
+  const sortBy = (
+    url.searchParams.get("sort_by") ||
+    url.searchParams.get("sort") ||
+    url.searchParams.get("prioritize") ||
+    ""
+  ).toLowerCase();
+  if (sortBy === "view_count" || sortBy === "views" || sortBy === "popularity") {
+    filters.prioritize = "popularity";
+  } else if (sortBy === "relevance") {
+    filters.prioritize = "relevance";
+  }
+
+  const date = (url.searchParams.get("date") || "").toLowerCase();
+  if (date === "today" || date === "week" || date === "month" || date === "year") {
     filters.upload_date = date;
   }
 
-  const duration = url.searchParams.get("duration");
-  if (duration === "short" || duration === "medium" || duration === "long") {
-    filters.duration = duration;
+  const duration = (url.searchParams.get("duration") || "").toLowerCase();
+  if (duration === "short" || duration === "under_three_mins") {
+    filters.duration = "under_three_mins";
+  } else if (duration === "medium" || duration === "three_to_twenty_mins") {
+    filters.duration = "three_to_twenty_mins";
+  } else if (duration === "long" || duration === "over_twenty_mins") {
+    filters.duration = "over_twenty_mins";
   }
 
-  const type = url.searchParams.get("type");
-  if (type === "video" || type === "channel" || type === "playlist" || type === "movie") {
+  const type = (url.searchParams.get("type") || "").toLowerCase();
+  if (
+    type === "video" ||
+    type === "shorts" ||
+    type === "channel" ||
+    type === "playlist" ||
+    type === "movie"
+  ) {
     filters.type = type;
+  } else if (type === "film") {
+    filters.type = "movie";
+  }
+
+  const rawFeatures = url.searchParams.getAll("features");
+  if (rawFeatures.length > 0) {
+    const parsed = new Set<Types.Feature>();
+    for (const entry of rawFeatures) {
+      for (const token of entry.split(",")) {
+        const raw = token.trim().toLowerCase();
+        const normalized = (SEARCH_FEATURE_ALIASES[raw] ?? raw) as Types.Feature;
+        if (VALID_SEARCH_FEATURES.has(normalized)) {
+          parsed.add(normalized);
+        }
+      }
+    }
+    if (parsed.size > 0) {
+      filters.features = [...parsed].sort();
+    }
   }
 
   return filters;
+}
+
+/**
+ * Advance a youtubei.js Search feed to its next continuation page safely.
+ * youtubei.js v18.3.0's `Search` constructor throws when a headerless continuation
+ * returns `AppendContinuationItemsAction` (e.g. `type=shorts` pagination) because it
+ * casts `on_response_received_commands` to `ReloadContinuationItemsCommand`.
+ * Reading `getContinuationData()` via `Mixins.Feed` avoids that cast crash.
+ */
+async function getNextSearchPage(lastResult: any): Promise<any> {
+  if (typeof lastResult?.getContinuationData === "function" && lastResult.actions) {
+    const data = await lastResult.getContinuationData();
+    if (!data) {
+      return { results: [], has_continuation: false };
+    }
+    const feed = new Mixins.Feed(lastResult.actions, data, true);
+    const page: any = feed.page;
+    const rawContents: any =
+      page?.contents_memo?.getType?.(YTNodes.SectionList)?.[0]?.contents ||
+      page?.on_response_received_commands_memo?.getType?.(YTNodes.SectionList)?.[0]?.contents ||
+      page?.on_response_received_commands?.find?.(
+        (cmd: any) => Array.isArray(cmd?.contents) && cmd.contents.length > 0,
+      )?.contents ||
+      [];
+    const results: unknown[] = [];
+    for (const entry of rawContents) {
+      if (entry?.type === "ItemSection" && Array.isArray(entry.contents)) {
+        results.push(...entry.contents);
+      } else if (
+        entry &&
+        entry.type !== "ContinuationItem" &&
+        entry.type !== "ContinuationItemView"
+      ) {
+        results.push(entry);
+      }
+    }
+    return {
+      results,
+      has_continuation: feed.has_continuation,
+      actions: feed.actions,
+      getContinuationData: () => feed.getContinuationData(),
+    };
+  }
+  return await lastResult.getContinuation();
 }
 
 export class BrowseRoutes {
@@ -221,11 +324,17 @@ export class BrowseRoutes {
     try {
       const client = await this.innertube.getClient();
       let session = await this.getOrInitSearchSession(sessionKey, page === 1, async () => {
-        const res: any = await client.search(q, filters as any);
-        const mapped = (res.results || [])
-          .map((n: unknown) => mapSearchResultNode(n, origin))
-          .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
-        return { pages: [mapped], lastResult: res };
+        const res: any = await client.search(
+          q,
+          Object.keys(filters).length > 0 ? filters : undefined,
+        );
+        const seenKeys = new Set<string>();
+        const mapped = mapSearchResultsList(res.results, origin, seenKeys);
+        return {
+          pages: [mapped as unknown as Array<Record<string, unknown>>],
+          lastResult: res,
+          seenKeys,
+        };
       });
 
       const MAX_GEN_HOPS = 3;
@@ -278,12 +387,20 @@ export class BrowseRoutes {
           }
           const activeSession = session;
           const step = (async () => {
-            const next: any = await activeSession.lastResult.getContinuation();
-            const mapped = (next.results || [])
-              .map((n: unknown) => mapSearchResultNode(n, origin))
-              .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
+            let current = activeSession.lastResult;
+            let mapped: Array<Record<string, unknown>> = [];
+            for (let emptyAttempt = 0; emptyAttempt <= MAX_CONSECUTIVE_EMPTY_SEARCH_PAGES; emptyAttempt++) {
+              if (!current?.has_continuation) break;
+              const next: any = await getNextSearchPage(current);
+              current = next;
+              const pageItems = mapSearchResultsList(next.results, origin, activeSession.seenKeys);
+              if (pageItems.length > 0) {
+                mapped = pageItems as unknown as Array<Record<string, unknown>>;
+                break;
+              }
+            }
+            activeSession.lastResult = current;
             activeSession.pages.push(mapped);
-            activeSession.lastResult = next;
           })();
           activeSession.inflightContinuation = step;
           try {
