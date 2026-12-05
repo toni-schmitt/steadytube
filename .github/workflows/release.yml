@@ -67,7 +67,7 @@ jobs:
           # A pre-release tag (v0.3.0-rc.1) rehearses the release of 0.3.0.
           release="${version%%-*}"
           in_package=$(jq -r .version package.json)
-          in_code=$(sed -n 's/^export const APP_VERSION = "\(.*\)";$/\1/p' src/routes/stats.ts)
+          in_code=$(sed -n 's/^export const APP_VERSION = "\([^"]*\)".*/\1/p' src/routes/stats.ts)
           for value in "$in_package" "$in_code"; do
             if [ "$value" != "$release" ]; then
               echo "tag $TAG does not match package.json ($in_package) and src/routes/stats.ts ($in_code)" >&2
