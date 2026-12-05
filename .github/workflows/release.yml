@@ -2,7 +2,7 @@ name: Release
 
 # Builds standalone native binaries with `bun build --compile` for macOS
 # (arm64, x64) and Linux (x64, arm64), publishes a GitHub Release with
-# SHA256SUMS, and updates Formula/steadytube.rb in toni-schmitt/homebrew-tap.
+# SHA256SUMS, and asks toni-schmitt/homebrew-tap to publish Formula/steadytube.rb.
 #
 # Third-party actions are pinned to commit SHAs; the version is in the comment.
 on:
@@ -25,6 +25,55 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Every branch, so the next step can see the default branch.
+          fetch-depth: 0
+
+      # The default branch only changes through reviewed PRs. A tag on any
+      # other commit would release code that no PR brought in.
+      - name: Check that the tag is on the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: git merge-base --is-ancestor HEAD "origin/$DEFAULT_BRANCH"
+
+      # Pushing a tag only needs the GitHub login, which agents also use.
+      # Signing it needs the GPG key as well, and GitHub verifies the
+      # signature against the keys of the account.
+      - name: Check that the tag is signed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"')
+          if [ "${object% *}" != tag ]; then
+            echo "$TAG is not an annotated tag, so it carries no signature" >&2
+            exit 1
+          fi
+          # A pre-release tag can be moved after the run started, so the
+          # signed tag has to point at the commit this run checked out.
+          signed=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/${object#* }" \
+            --jq '"\(.verification.verified) \(.object.sha) \(.tag)"')
+          if [ "$signed" != "true $(git rev-parse HEAD) $TAG" ]; then
+            echo "$TAG is not a verified signed tag of $(git rev-parse HEAD): $signed" >&2
+            exit 1
+          fi
+
+      - name: Check the tag against the version in the code
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          # A pre-release tag (v0.3.0-rc.1) rehearses the release of 0.3.0.
+          release="${version%%-*}"
+          in_package=$(jq -r .version package.json)
+          in_code=$(sed -n 's/^export const APP_VERSION = "\(.*\)";$/\1/p' src/routes/stats.ts)
+          for value in "$in_package" "$in_code"; do
+            if [ "$value" != "$release" ]; then
+              echo "tag $TAG does not match package.json ($in_package) and src/routes/stats.ts ($in_code)" >&2
+              exit 1
+            fi
+          done
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -137,76 +186,68 @@ jobs:
             dist/SHA256SUMS
           fail_on_unmatched_files: true
           generate_release_notes: true
+          # A re-run must not swap the files of a version users may already
+          # have installed; a changed build ships as a new version.
+          overwrite_files: false
+          # Any tag with a hyphen is a pre-release: v0.3.0-rc.1.
           prerelease: ${{ contains(github.ref_name, '-') }}
 
-  update-tap:
-    name: Update Homebrew tap
-    needs: release
-    # Pre-release tags (e.g. v0.1.0-rc.1) never overwrite the live tap formula.
-    if: ${{ !contains(github.ref_name, '-') }}
-    concurrency:
-      group: update-homebrew-tap
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out this repo
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Download tarballs
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          path: dist
-          merge-multiple: true
-
-      - name: Check out the tap
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: toni-schmitt/homebrew-tap
-          token: ${{ secrets.TAP_TOKEN }}
-          path: tap
-          persist-credentials: true
-          fetch-depth: 0
-
-      - name: Render Formula/steadytube.rb
+      # With overwrite_files: false the action skips files that already exist.
+      # If a failed attempt uploaded some files, a re-run with a new build
+      # would publish its checksums next to the old files. This step fails
+      # then, so the tap is never asked. Its two messages tell a mismatch,
+      # which needs a new version, from a failed download, which a re-run fixes.
+      - name: Check the published files
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          version="${TAG#v}"
-          sha_macos_arm64=$(sha256sum dist/steadytube-macos-arm64.tar.gz | awk '{print $1}')
-          sha_macos_x64=$(sha256sum dist/steadytube-macos-x64.tar.gz | awk '{print $1}')
-          sha_linux_x64=$(sha256sum dist/steadytube-linux-x64.tar.gz | awk '{print $1}')
-          sha_linux_arm64=$(sha256sum dist/steadytube-linux-arm64.tar.gz | awk '{print $1}')
-
-          mkdir -p tap/Formula
-          sed \
-            -e "s|@@VERSION@@|${version}|g" \
-            -e "s|@@SHA_MACOS_ARM64@@|${sha_macos_arm64}|g" \
-            -e "s|@@SHA_MACOS_X64@@|${sha_macos_x64}|g" \
-            -e "s|@@SHA_LINUX_X64@@|${sha_linux_x64}|g" \
-            -e "s|@@SHA_LINUX_ARM64@@|${sha_linux_arm64}|g" \
-            packaging/steadytube.rb.tmpl > tap/Formula/steadytube.rb
-
-          if grep -qE '@@[A-Z0-9_]+@@' tap/Formula/steadytube.rb; then
-            echo "template left unreplaced placeholders" >&2
+          for attempt in 1 2 3; do
+            if gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D published --clobber; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              echo "could not download the published files; re-run this job" >&2
+              exit 1
+            fi
+            sleep 10
+          done
+          cd published
+          if ! shasum -a 256 -c SHA256SUMS \
+            || [ "$(ls | grep -vx SHA256SUMS | sort)" != "$(awk '{print $2}' SHA256SUMS | sort)" ]; then
+            echo "the published files do not match SHA256SUMS" >&2
             exit 1
           fi
-          ruby -c tap/Formula/steadytube.rb
 
-      - name: Commit & push tap update
-        working-directory: tap
+
+  # The tap fills in the template from the published files, installs the
+  # result on a clean machine and only then publishes it. TAP_TOKEN can run
+  # and manage the tap's workflows but cannot write its files, so this job
+  # never touches them.
+  tap:
+    name: Update the Homebrew tap
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ask toni-schmitt/homebrew-tap to publish this release
         env:
+          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
           TAG: ${{ github.ref_name }}
+          # A pre-release only rehearses: the tap checks it and publishes nothing.
+          DRY_RUN: ${{ contains(github.ref_name, '-') }}
+        # The template comes from the commit that was built, not from the tag:
+        # a pre-release tag can move meanwhile, and the tap refuses a template
+        # that does not contain the tag's current commit.
+        # gh prints the URL of the tap run it starts. The "tap-run:" line marks
+        # that run in this job's log, so a release script can follow it.
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/steadytube.rb
-          if git diff --cached --quiet; then
-            echo "Formula unchanged; nothing to commit."
-            exit 0
+          gh workflow run update.yml -R toni-schmitt/homebrew-tap \
+            -f repo="${GITHUB_REPOSITORY#*/}" -f name=steadytube -f kind=formula \
+            -f tag="$TAG" -f template_ref="$GITHUB_SHA" -f dry_run="$DRY_RUN" | tee dispatch.out
+          if ! run=$(grep -oE 'https://github[.]com/toni-schmitt/homebrew-tap/actions/runs/[0-9]+' dispatch.out); then
+            echo "the tap was asked, but gh printed no run URL; see https://github.com/toni-schmitt/homebrew-tap/actions" >&2
+            exit 1
           fi
-          git commit -m "steadytube ${TAG#v}"
-          git push
+          echo "tap-run: $run"
