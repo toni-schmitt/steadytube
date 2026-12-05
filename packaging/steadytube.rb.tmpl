@@ -1,9 +1,8 @@
-# Generated from packaging/steadytube.rb.tmpl in
-# toni-schmitt/steadytube by the `update-tap` job of that repo's release
-# workflow, which substitutes the version and each tarball's checksum from
-# the release being published.
+# Generated from packaging/steadytube.rb.tmpl in toni-schmitt/steadytube by
+# the update workflow of toni-schmitt/homebrew-tap, which fills in the version
+# and each tarball's checksum from the release being published.
 #
-# Edit the template, never this file: the next release overwrites it.
+# Edit the template, never the generated file: the next release overwrites it.
 class Steadytube < Formula
   desc "Local IPv4 Invidious bridge for stock FreeTube"
   homepage "https://github.com/toni-schmitt/steadytube"
@@ -16,22 +15,22 @@ class Steadytube < Formula
   on_macos do
     on_arm do
       url "https://github.com/toni-schmitt/steadytube/releases/download/v@@VERSION@@/steadytube-macos-arm64.tar.gz"
-      sha256 "@@SHA_MACOS_ARM64@@"
+      sha256 "@@SHA256:steadytube-macos-arm64.tar.gz@@"
     end
     on_intel do
       url "https://github.com/toni-schmitt/steadytube/releases/download/v@@VERSION@@/steadytube-macos-x64.tar.gz"
-      sha256 "@@SHA_MACOS_X64@@"
+      sha256 "@@SHA256:steadytube-macos-x64.tar.gz@@"
     end
   end
 
   on_linux do
     on_intel do
       url "https://github.com/toni-schmitt/steadytube/releases/download/v@@VERSION@@/steadytube-linux-x64.tar.gz"
-      sha256 "@@SHA_LINUX_X64@@"
+      sha256 "@@SHA256:steadytube-linux-x64.tar.gz@@"
     end
     on_arm do
       url "https://github.com/toni-schmitt/steadytube/releases/download/v@@VERSION@@/steadytube-linux-arm64.tar.gz"
-      sha256 "@@SHA_LINUX_ARM64@@"
+      sha256 "@@SHA256:steadytube-linux-arm64.tar.gz@@"
     end
   end
 

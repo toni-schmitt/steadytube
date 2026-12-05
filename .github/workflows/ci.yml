@@ -54,13 +54,16 @@ jobs:
       - name: Verify Homebrew formula template syntax
         run: |
           fake=$(printf '0%.0s' $(seq 1 64))
-          sed \
+          # Only the four tarballs a release ships; anything left over would
+          # make the tap refuse the template after the release is published.
+          sed -E \
             -e "s|@@VERSION@@|0.1.0|g" \
-            -e "s|@@SHA_MACOS_ARM64@@|${fake}|g" \
-            -e "s|@@SHA_MACOS_X64@@|${fake}|g" \
-            -e "s|@@SHA_LINUX_X64@@|${fake}|g" \
-            -e "s|@@SHA_LINUX_ARM64@@|${fake}|g" \
+            -e "s#@@SHA256:steadytube-(macos-arm64|macos-x64|linux-x64|linux-arm64)\.tar\.gz@@#${fake}#g" \
             packaging/steadytube.rb.tmpl > /tmp/steadytube.rb
+          if grep -n '@@' /tmp/steadytube.rb; then
+            echo "the template has placeholders the tap cannot fill in" >&2
+            exit 1
+          fi
           ruby -c /tmp/steadytube.rb
 
       - name: Verify macOS x64 cross-compile
@@ -70,3 +73,51 @@ jobs:
           bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --target=bun-darwin-x64 src/index.ts --outfile dist-x64/steadytube
           file dist-x64/steadytube
           file dist-x64/steadytube | grep -q 'x86_64' || { echo "missing x86_64 binary" >&2; exit 1; }
+
+  # The only check the main ruleset requires, so adding or renaming jobs above
+  # never touches the ruleset. It has no name: because the check is matched by
+  # name, and a job's check is named after its key when name: is absent.
+  ci:
+    # GitHub counts a skipped required check as passed. Without always(), this
+    # job would be skipped whenever a job it needs fails, and the PR would merge.
+    if: always()
+    needs: [test]
+    runs-on: ubuntu-latest
+    # To read the conclusion of each job in this run.
+    permissions:
+      actions: read
+    steps:
+      - name: Require every job above to have passed
+        # A workflow-wide defaults.run.shell (such as bash -n) could keep this
+        # script from running.
+        shell: bash
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          GH_TOKEN: ${{ github.token }}
+          # Tells this job apart from the others in the run, whatever their names.
+          SELF: ${{ job.check_run_id }}
+        run: |
+          set -euo pipefail
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "a job this one needs ended with: $result" >&2
+              exit 1
+            fi
+          done
+          if [ -z "$SELF" ]; then
+            echo "job.check_run_id is empty, so this job cannot find itself in the run" >&2
+            exit 1
+          fi
+          # needs.<job>.result reads success when no runner picked up one leg
+          # of a matrix job, so each job's own conclusion is checked as well:
+          # https://github.com/orgs/community/discussions/211624
+          # Another job named ci would also count as the required check.
+          failed=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.check_run_url | endswith("/" + env.SELF) | not)
+              | select(.conclusion != "success" or .name == "ci") | "\(.name): \(.conclusion)"')
+          if [ -n "$failed" ]; then
+            echo "jobs that did not pass, or that are also named ci:" >&2
+            echo "$failed" >&2
+            exit 1
+          fi
