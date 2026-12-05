@@ -54,12 +54,9 @@ jobs:
       - name: Verify Homebrew formula template syntax
         run: |
           fake=$(printf '0%.0s' $(seq 1 64))
-          sed \
+          sed -E \
             -e "s|@@VERSION@@|0.1.0|g" \
-            -e "s|@@SHA_MACOS_ARM64@@|${fake}|g" \
-            -e "s|@@SHA_MACOS_X64@@|${fake}|g" \
-            -e "s|@@SHA_LINUX_X64@@|${fake}|g" \
-            -e "s|@@SHA_LINUX_ARM64@@|${fake}|g" \
+            -e "s|@@SHA256:[^@]+@@|${fake}|g" \
             packaging/steadytube.rb.tmpl > /tmp/steadytube.rb
           ruby -c /tmp/steadytube.rb
 
@@ -70,3 +67,24 @@ jobs:
           bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --target=bun-darwin-x64 src/index.ts --outfile dist-x64/steadytube
           file dist-x64/steadytube
           file dist-x64/steadytube | grep -q 'x86_64' || { echo "missing x86_64 binary" >&2; exit 1; }
+
+  # The only check the main ruleset requires, so adding or renaming jobs above
+  # never touches the ruleset. It has no name: because the check is matched by
+  # name, and a job's check is named after its key when name: is absent.
+  ci:
+    # GitHub counts a skipped required check as passed. Without always(), this
+    # job would be skipped whenever a job it needs fails, and the PR would merge.
+    if: always()
+    needs: [test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job above to have passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "a job this one needs ended with: $result" >&2
+              exit 1
+            fi
+          done
