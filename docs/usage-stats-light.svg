@@ -1,26 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="548" viewBox="0 0 880 548" role="img" aria-label="SteadyTube Real-World Usage Stats (Nov 21 – Dec 5, 2026)">
   <title>SteadyTube Real-World Usage Stats (Nov 21 – Dec 5, 2026)</title>
-  <text x="0" y="15" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="12.5" font-weight="600" fill="#1f2328">Nov 21 – Dec 5, 2026<tspan font-weight="400" fill="#57606a">  —  14 days of daily FreeTube use, 177 videos played, 0 playback server errors</tspan></text>
+  <text x="0" y="15" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="12.5" font-weight="600" fill="#1f2328">Nov 21 – Dec 5, 2026<tspan font-weight="400" fill="#57606a">  —  177 playback attempts, 39,678 video chunks served, 0 chunk server errors</tspan></text>
   <line x1="0" y1="28" x2="880" y2="28" stroke="#d8dee4" stroke-width="1" />
   <text x="0.0" y="66" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="27" font-weight="600" letter-spacing="-0.5" fill="#1f2328">99.4%</text>
-  <text x="0.0" y="84" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Videos played</text>
-  <text x="0.0" y="99" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.5" fill="#6e7781">176 / 177 plays · 100% since v0.2</text>
+  <text x="0.0" y="84" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Playback succeeded</text>
+  <text x="0.0" y="99" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.3" fill="#59636e">176 / 177 attempts · 100% since v0.2</text>
   <line x1="220.0" y1="40" x2="220.0" y2="102" stroke="#e8ecef" stroke-width="1" />
   <text x="238.0" y="66" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="27" font-weight="600" letter-spacing="-0.5" fill="#1f2328">98.7%</text>
   <text x="238.0" y="84" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Silent recovery</text>
-  <text x="238.0" y="99" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.5" fill="#6e7781">76 / 77 fixed · 100% since v0.2</text>
+  <text x="238.0" y="99" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.3" fill="#59636e">76 / 77 logged drops · 100% since v0.2</text>
   <line x1="440.0" y1="40" x2="440.0" y2="102" stroke="#e8ecef" stroke-width="1" />
   <text x="458.0" y="66" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="27" font-weight="600" letter-spacing="-0.5" fill="#1f2328">~1.0 s</text>
-  <text x="458.0" y="84" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Typical video start</text>
-  <text x="458.0" y="99" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.5" fill="#6e7781">Stream chunks load in 34 ms</text>
+  <text x="458.0" y="84" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Typical video resolve</text>
+  <text x="458.0" y="99" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.3" fill="#59636e">Chunk responses start in 34 ms</text>
   <line x1="660.0" y1="40" x2="660.0" y2="102" stroke="#e8ecef" stroke-width="1" />
   <text x="678.0" y="66" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="27" font-weight="600" letter-spacing="-0.5" fill="#1a7f37">0</text>
   <text x="678.0" y="84" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Stalls since v0.2.0</text>
-  <text x="678.0" y="99" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.5" fill="#6e7781">Down from 58 before v0.2 (−100%)</text>
+  <text x="678.0" y="99" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.3" fill="#59636e">0 upstream stalls logged (58 before)</text>
   <line x1="0" y1="114" x2="880" y2="114" stroke="#d8dee4" stroke-width="1" />
-  <text x="0" y="138" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13" font-weight="700" fill="#1f2328">Daily videos played &amp; mid-video stalls</text>
-  <rect x="470" y="129" width="9" height="9" fill="#1f7a73" />
-  <text x="484" y="137.5" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.8" fill="#57606a">Videos played (177)</text>
+  <text x="0" y="138" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13" font-weight="700" fill="#1f2328">Daily playback attempts &amp; logged upstream stalls</text>
+  <rect x="494" y="129" width="9" height="9" fill="#1f7a73" />
+  <text x="508" y="137.5" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.8" fill="#57606a">Attempts (177)</text>
   <rect x="596" y="129" width="9" height="9" fill="#c8553d" />
   <text x="610" y="137.5" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.8" fill="#57606a">Stalls (58 → 0)</text>
   <line x1="704" y1="128" x2="704" y2="139" stroke="#2d7a46" stroke-width="1.3" stroke-dasharray="2,2" />
@@ -28,108 +28,108 @@
   <polygon points="776,129.5 780,133.5 776,137.5 772,133.5" fill="#c28b2c" />
   <text x="786" y="137.5" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.8" fill="#57606a">Bot-check burst</text>
   <line x1="32.0" y1="278.0" x2="880.0" y2="278.0" stroke="#8c959f" stroke-width="1" />
-  <text x="24.0" y="281.5" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="9.5" fill="#6e7781">0</text>
+  <text x="24.0" y="281.5" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="9.5" fill="#59636e">0</text>
   <line x1="32.0" y1="242.7" x2="880.0" y2="242.7" stroke="#e8ecef" stroke-width="1" />
-  <text x="24.0" y="246.2" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="9.5" fill="#6e7781">10</text>
+  <text x="24.0" y="246.2" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="9.5" fill="#59636e">10</text>
   <line x1="32.0" y1="207.3" x2="880.0" y2="207.3" stroke="#e8ecef" stroke-width="1" />
-  <text x="24.0" y="210.8" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="9.5" fill="#6e7781">20</text>
+  <text x="24.0" y="210.8" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="9.5" fill="#59636e">20</text>
   <line x1="32.0" y1="172.0" x2="880.0" y2="172.0" stroke="#e8ecef" stroke-width="1" />
-  <text x="24.0" y="175.5" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="9.5" fill="#6e7781">30</text>
+  <text x="24.0" y="175.5" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="9.5" fill="#59636e">30</text>
   <line x1="32.0" y1="160.0" x2="32.0" y2="278.0" stroke="#2d7a46" stroke-width="1.2" stroke-dasharray="2.5,3" />
   <text x="37.0" y="169.0" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="9.8" font-weight="600" fill="#1a7f37">v0.1.0</text>
-  <line x1="484.3" y1="160.0" x2="484.3" y2="278.0" stroke="#2d7a46" stroke-width="1.2" stroke-dasharray="2.5,3" />
-  <text x="489.3" y="169.0" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="9.8" font-weight="600" fill="#1a7f37">v0.2.0 / 0.2.1</text>
+  <line x1="477.5" y1="160.0" x2="477.5" y2="278.0" stroke="#2d7a46" stroke-width="1.2" stroke-dasharray="2.5,3" />
+  <text x="482.5" y="169.0" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="9.8" font-weight="600" fill="#1a7f37">v0.2.0 / 0.2.1 (Nov 28)</text>
   <line x1="823.5" y1="160.0" x2="823.5" y2="278.0" stroke="#2d7a46" stroke-width="1.2" stroke-dasharray="2.5,3" />
   <text x="828.5" y="169.0" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="9.8" font-weight="600" fill="#1a7f37">v0.2.2</text>
   <rect x="45.3" y="239.1" width="16" height="38.9" rx="1" fill="#1f7a73" />
   <rect x="63.3" y="263.9" width="11" height="14.1" rx="1" fill="#c8553d" />
-  <text x="60.3" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#6e7781">Nov 21</text>
+  <text x="60.3" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#59636e">Nov 21</text>
   <rect x="101.8" y="203.8" width="16" height="74.2" rx="1" fill="#1f7a73" />
   <rect x="119.8" y="221.5" width="11" height="56.5" rx="1" fill="#c8553d" />
-  <text x="116.8" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#6e7781">22</text>
+  <text x="116.8" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#59636e">22</text>
   <rect x="158.3" y="189.7" width="16" height="88.3" rx="1" fill="#1f7a73" />
   <rect x="176.3" y="225.0" width="11" height="53.0" rx="1" fill="#c8553d" />
-  <text x="173.3" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#6e7781">23</text>
+  <text x="173.3" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#59636e">23</text>
   <rect x="214.9" y="207.3" width="16" height="70.7" rx="1" fill="#1f7a73" />
   <rect x="232.9" y="235.6" width="11" height="42.4" rx="1" fill="#c8553d" />
-  <text x="229.9" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#6e7781">24</text>
+  <text x="229.9" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#59636e">24</text>
   <rect x="271.4" y="246.2" width="16" height="31.8" rx="1" fill="#1f7a73" />
   <rect x="289.4" y="263.9" width="11" height="14.1" rx="1" fill="#c8553d" />
-  <text x="286.4" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#6e7781">25</text>
+  <text x="286.4" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#59636e">25</text>
   <rect x="327.9" y="260.3" width="16" height="17.7" rx="1" fill="#1f7a73" />
-  <text x="342.9" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#6e7781">26</text>
+  <text x="342.9" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#59636e">26</text>
   <rect x="384.5" y="232.1" width="16" height="45.9" rx="1" fill="#1f7a73" />
   <rect x="402.5" y="270.9" width="11" height="7.1" rx="1" fill="#c8553d" />
-  <text x="399.5" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#6e7781">27</text>
+  <text x="399.5" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#59636e">27</text>
   <rect x="441.0" y="182.6" width="16" height="95.4" rx="1" fill="#1f7a73" />
   <rect x="459.0" y="260.3" width="11" height="17.7" rx="1" fill="#c8553d" />
-  <text x="456.0" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#6e7781">28</text>
+  <text x="456.0" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#59636e">28</text>
   <rect x="497.5" y="260.3" width="16" height="17.7" rx="1" fill="#1f7a73" />
-  <text x="512.5" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#6e7781">29</text>
+  <text x="512.5" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#59636e">29</text>
   <rect x="554.1" y="263.9" width="16" height="14.1" rx="1" fill="#1f7a73" />
-  <text x="569.1" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#6e7781">30</text>
+  <text x="569.1" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#59636e">30</text>
   <rect x="610.6" y="263.9" width="16" height="14.1" rx="1" fill="#1f7a73" />
-  <text x="625.6" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#6e7781">Dec 1</text>
+  <text x="625.6" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#59636e">Dec 1</text>
   <rect x="667.1" y="225.0" width="16" height="53.0" rx="1" fill="#1f7a73" />
   <polygon points="675.1,213.0 679.1,217.0 675.1,221.0 671.1,217.0" fill="#c28b2c" />
   <line x1="668.1" y1="217.0" x2="651.1" y2="217.0" stroke="#c28b2c" stroke-width="1" />
   <text x="646.1" y="220.5" text-anchor="end" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.2" font-style="italic" fill="#8a5f14">Dec 2: 4 bot-checks bypassed</text>
-  <text x="682.1" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#6e7781">2</text>
+  <text x="682.1" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#59636e">2</text>
   <rect x="723.7" y="235.6" width="16" height="42.4" rx="1" fill="#1f7a73" />
-  <text x="738.7" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#6e7781">3</text>
+  <text x="738.7" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#59636e">3</text>
   <rect x="780.2" y="267.4" width="16" height="10.6" rx="1" fill="#1f7a73" />
-  <text x="795.2" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#6e7781">4</text>
+  <text x="795.2" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#59636e">4</text>
   <rect x="836.7" y="267.4" width="16" height="10.6" rx="1" fill="#1f7a73" />
-  <text x="851.7" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#6e7781">5</text>
+  <text x="851.7" y="295" text-anchor="middle" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10" fill="#59636e">5</text>
   <line x1="0" y1="312" x2="880" y2="312" stroke="#d8dee4" stroke-width="1" />
   <line x1="440" y1="326" x2="440" y2="530" stroke="#e8ecef" stroke-width="1" />
-  <text x="0" y="336" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13" font-weight="700" fill="#1f2328">How videos played</text>
-  <text x="416" y="336" text-anchor="end" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.8" fill="#6e7781">177 plays · 129 unique videos</text>
+  <text x="0" y="336" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13" font-weight="700" fill="#1f2328">Playback path by attempt</text>
+  <text x="416" y="336" text-anchor="end" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.8" fill="#59636e">177 attempts · 129 unique videos</text>
   <rect x="0.0" y="348" width="297.6" height="8" rx="1" fill="#1f7a73" />
   <rect x="299.1" y="348" width="93.0" height="8" rx="1" fill="#5b7fa6" />
   <rect x="393.6" y="348" width="18.6" height="8" rx="1" fill="#c28b2c" />
   <rect x="412.0" y="348" width="4.0" height="8" rx="1" fill="#c8553d" />
   <rect x="0" y="372" width="8" height="8" fill="#1f7a73" />
-  <text x="15" y="380" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Tier 1a · Fast anonymous stream</text>
+  <text x="15" y="380" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Tier 1a · Anonymous stream</text>
   <text x="366" y="380" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="11.5" font-weight="600" fill="#1f2328">128</text>
-  <text x="416" y="380" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="11" fill="#6e7781">72.3%</text>
-  <text x="15" y="394" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.3" fill="#57606a">98.9% started here · ~1.0s typical start, zero cookies</text>
+  <text x="416" y="380" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="11" fill="#59636e">72.3%</text>
+  <text x="15" y="394" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.3" fill="#57606a">98.9% started here · ~1.0s typical resolve, no cookies</text>
   <rect x="0" y="406" width="8" height="8" fill="#5b7fa6" />
-  <text x="15" y="414" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Tier 1b · Automatic anonymous refresh</text>
+  <text x="15" y="414" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Tier 1b · Anonymous stream with refresh</text>
   <text x="366" y="414" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="11.5" font-weight="600" fill="#1f2328">40</text>
-  <text x="416" y="414" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="11" fill="#6e7781">22.6%</text>
-  <text x="15" y="428" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.3" fill="#57606a">Silently fixed 64 mid-video drops in ~3.5s</text>
+  <text x="416" y="414" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="11" fill="#59636e">22.6%</text>
+  <text x="15" y="428" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.3" fill="#57606a">64 mid-playback refreshes (~3.5s typical)</text>
   <rect x="0" y="440" width="8" height="8" fill="#c28b2c" />
   <text x="15" y="448" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Tier 2 · Optional signed-in fallback</text>
   <text x="366" y="448" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="11.5" font-weight="600" fill="#1f2328">8</text>
-  <text x="416" y="448" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="11" fill="#6e7781">4.5%</text>
-  <text x="15" y="462" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.3" fill="#57606a">Quietly bypassed 4 YouTube bot-checks on Dec 2</text>
+  <text x="416" y="448" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="11" fill="#59636e">4.5%</text>
+  <text x="15" y="462" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.3" fill="#57606a">Bypassed 4 YouTube bot-checks on Dec 2</text>
   <rect x="0" y="474" width="8" height="8" fill="#c8553d" />
-  <text x="15" y="482" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Tier 3 · Local temporary buffer</text>
+  <text x="15" y="482" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Tier 3 · Local temporary buffer (failed)</text>
   <text x="366" y="482" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="11.5" font-weight="600" fill="#1f2328">1</text>
-  <text x="416" y="482" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="11" fill="#6e7781">0.6%</text>
-  <text x="15" y="496" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.3" fill="#57606a">1 early 4K timeout before v0.2 · never needed since</text>
-  <text x="0" y="524" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.5" font-style="italic" fill="#57606a">94.9% of plays (168 / 177) finished anonymously with zero cookies.</text>
+  <text x="416" y="482" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="11" fill="#59636e">0.6%</text>
+  <text x="15" y="496" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.3" fill="#57606a">1 failed 4K buffer timeout before v0.2 · 0 since</text>
+  <text x="0" y="524" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.4" font-style="italic" fill="#57606a">94.9% of attempts (168 / 177) resolved and streamed anonymously (no cookies).</text>
   <text x="464" y="336" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="13" font-weight="700" fill="#1f2328">Fixed across releases</text>
-  <text x="880" y="336" text-anchor="end" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.8" fill="#6e7781">Verified in daily logs</text>
+  <text x="880" y="336" text-anchor="end" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.8" fill="#59636e">Verified in local logs</text>
   <text x="464" y="364" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="10.5" font-weight="600" fill="#1a7f37">v0.2.0</text>
-  <text x="514" y="364" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Mid-video freezes eliminated</text>
+  <text x="514" y="364" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Mid-video stalls eliminated</text>
   <text x="880" y="364" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="10.8" font-weight="600" fill="#1a7f37">58 → 0 stalls</text>
-  <text x="514" y="379" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.3" fill="#57606a">Zero stalls across 13,978 chunks since Nov 28</text>
+  <text x="514" y="379" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.2" fill="#57606a">0 upstream stalls across 13,978 chunks since Nov 28</text>
   <line x1="464" y1="394" x2="880" y2="394" stroke="#e8ecef" stroke-width="1" />
   <text x="464" y="408" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="10.5" font-weight="600" fill="#1a7f37">v0.2.0</text>
   <text x="514" y="408" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Faster background recovery</text>
   <text x="880" y="408" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="10.8" font-weight="600" fill="#1a7f37">100% fixed</text>
-  <text x="514" y="423" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.3" fill="#57606a">All 17 drops since v0.2 recovered (fast refresh ~1.1s)</text>
+  <text x="514" y="423" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.2" fill="#57606a">All 17 drops since v0.2 recovered (~1.1s fast refresh)</text>
   <line x1="464" y1="438" x2="880" y2="438" stroke="#e8ecef" stroke-width="1" />
   <text x="464" y="452" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="10.5" font-weight="600" fill="#1a7f37">v0.2.1</text>
-  <text x="514" y="452" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Instant subscription refreshes</text>
-  <text x="880" y="452" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="10.8" font-weight="600" fill="#1a7f37">100× faster</text>
-  <text x="514" y="467" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.3" fill="#57606a">Typical feed: 203 ms → 2 ms · max hang 20.6s → 3.1s</text>
+  <text x="514" y="452" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Faster RSS feed responses</text>
+  <text x="880" y="452" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="10.8" font-weight="600" fill="#1a7f37">~100× faster</text>
+  <text x="514" y="467" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.2" fill="#57606a">Typical feed response: 203 ms → 2 ms · max 20.6s → 3.1s</text>
   <line x1="464" y1="482" x2="880" y2="482" stroke="#e8ecef" stroke-width="1" />
   <text x="464" y="496" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="10.5" font-weight="600" fill="#1a7f37">v0.2.2</text>
   <text x="514" y="496" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="11.5" font-weight="600" fill="#1f2328">Updated YouTube search</text>
   <text x="880" y="496" text-anchor="end" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace' font-size="10.8" font-weight="600" fill="#1a7f37">97 / 97 OK</text>
-  <text x="514" y="511" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.3" fill="#57606a">Added new search layouts &amp; Shorts shelves</text>
+  <text x="514" y="511" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="10.2" fill="#57606a">New search layouts &amp; Shorts · all 97 requests HTTP 200</text>
   <line x1="0" y1="546" x2="880" y2="546" stroke="#d8dee4" stroke-width="1" />
 </svg>
