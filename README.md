@@ -17,7 +17,7 @@ SteadyTube is a tiny background helper on your computer that keeps **FreeTube** 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/usage-stats-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/usage-stats-light.svg" />
-  <img alt="SteadyTube Real-World Usage Stats (Nov 21 – Dec 5, 2026): 176 of 177 playback attempts had no logged failure (99.4%), 76 recoveries across 77 logged server retries (98.7%, including 17 of 17 after v0.2.0), typical video resolve ~1.0 s, 39,678 chunk requests with 0 logged HTTP 5xx responses, and logged upstream stalls dropped from 58 before v0.2.0 to 0 across 13,978 chunk requests after the Nov 28 release." src="docs/usage-stats-light.svg" />
+  <img alt="SteadyTube Real-World Usage Stats (Nov 21 – Dec 5, 2026): 176 of 177 playback attempts had no logged failure (99.4%), 76 recoveries across 77 logged server retries (98.7%, including 17 of 17 after v0.2.0), typical video resolve ~1.0 s, 39,678 chunk requests with 0 logged HTTP 5xx responses, and logged upstream stalls dropped from 58 before v0.2.0 to 0 across 13,903 chunk requests after the Nov 28 release." src="docs/usage-stats-light.svg" />
 </picture>
 
 > **Note:** These results come from my own local logs. SteadyTube **never sends any telemetry anywhere**.
@@ -43,13 +43,13 @@ flowchart TD
     Play(["You click a video in FreeTube"]) --> T1["Tier 1 — Fast Anonymous IPv4<br/>Direct streams &amp; anonymous refresh when applicable, zero cookies"]
     T1 -->|"Works (default)"| Watch(["Plays smoothly in FreeTube"])
     T1 -->|"Eligible failure: members-only, age gate,<br/>bot check, 403, or incomplete formats<br/>(if Tier 2 enabled)"| T2["Tier 2 — <b>Optional</b> Signed-In Fallback<br/>Isolated Firefox profile, never marks watched"]
-    T1 -->|"Blocked, throttled, or incomplete<br/>(Tier 2 off)"| T3["Tier 3 — Local Temporary Buffer<br/>Downloads to cache, streams locally, auto-cleans"]
+    T1 -->|"Other failure / timeout, or Tier 2 off"| T3["Tier 3 — Local Temporary Buffer<br/>Downloads to cache, streams locally, auto-cleans"]
     T1 -->|"Members-only (Tier 2 off)"| Denied(["Stops cleanly (403)"])
-    T1 -->|"Unavailable / fails (skips buffer)"| Failed(["Returns error"])
+    T1 -->|"Unavailable (or buffer off)"| Failed(["Returns error"])
     T2 -->|"Works"| Watch
     T2 -->|"No membership / restricted"| Denied
-    T2 -->|"Allowed, but HLS-only or throttled"| T3
-    T2 -->|"Fails / times out (skips buffer)"| Failed
+    T2 -->|"HLS-only, throttled, or public-video failure/timeout"| T3
+    T2 -->|"Unavailable or members-only failure (skips buffer)"| Failed
     T3 -->|"Works"| Watch
     T3 -->|"Download fails / times out"| Failed
 
