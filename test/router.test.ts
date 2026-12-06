@@ -2846,6 +2846,61 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
 
         app.stop();
       }
+
+      // Subcase D: Known members-only video where Tier 2 throws a timeout skips Tier 3 and preserves timeout (500)
+      {
+        const extractCalls: boolean[] = [];
+        let downloadCalls = 0;
+
+        const membersOnlyInnertube = {
+          async getClient() {
+            return {
+              async getBasicInfo() {
+                return {
+                  playability_status: {
+                    status: "UNPLAYABLE",
+                    reason: "Join this channel to get access to members-only content.",
+                  },
+                };
+              },
+              async getInfo() {
+                return {
+                  playability_status: {
+                    status: "UNPLAYABLE",
+                    reason: "Join this channel to get access to members-only content.",
+                  },
+                };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider;
+
+        const app = createApp(makeTestConfig(tmpDir, true), {
+          logger: noopLogger,
+          innertube: membersOnlyInnertube,
+          ytDlp: {
+            async isBgutilAvailable() { return false; },
+            async extractVideoInfo(_id, { useAuth }) {
+              extractCalls.push(useAuth);
+              throw new YtDlpError("yt-dlp timed out after 10000ms", "timeout", "", null);
+            },
+            async downloadFormat() {
+              downloadCalls++;
+              throw new Error("Should not call Tier 3");
+            },
+          },
+        });
+
+        const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membTimeout1"));
+        expect(res.status).toBe(500);
+        const body = (await res.json()) as { error: string };
+        expect(body.error).toContain("timed out");
+        expect(extractCalls).toEqual([true]);
+        expect(downloadCalls).toBe(0);
+
+        app.stop();
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

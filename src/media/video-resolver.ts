@@ -2575,6 +2575,7 @@ export class VideoResolver {
     let skipTier1b = false;
     let sawMembersOnly = false;
     let tier2Attempted = false;
+    let tier2Threw = false;
 
     const isRecordUsableForRequest = (record: ResolvedVideoRecord): boolean => {
       if (requireDashPair) {
@@ -2689,6 +2690,7 @@ export class VideoResolver {
           adaptiveCount: record.adaptiveFormats.length,
         });
       } catch (err) {
+        tier2Threw = true;
         lastError = err;
         this.logger.warn("Tier 2 silent auth fallback failed", {
           videoId,
@@ -2699,21 +2701,24 @@ export class VideoResolver {
     }
 
     // ─── TIER 3: Silent Ephemeral Buffer Fallback ──────────────────────────────
-    // Short-circuit as permanently unavailable (do NOT run Tier 3 ephemeral disk buffering) when:
+    // Short-circuit (do NOT run Tier 3 ephemeral disk buffering) when:
     // - Video is permanently unavailable (from either Tier 1 or Tier 2)
-    // - Video is members-only / paywalled (Tier 2 disabled, or Tier 2 also failed)
+    // - Video is members-only / paywalled and Tier 2 was disabled or its extraction threw
     // - Tier 2 ran with signed-in cookies and still failed with auth_required
     const isPermanentUnavailableAfterTier2 =
       lastError instanceof YtDlpError &&
       (lastError.kind === "unavailable" ||
         lastError.kind === "members_only" ||
         (tier2Attempted && lastError.kind === "auth_required"));
+    const shouldSkipTier3ForKnownPaywall = sawMembersOnly && (!tier2Attempted || tier2Threw);
 
-    if (isPermanentUnavailableAfterTier2) {
+    if (isPermanentUnavailableAfterTier2 || shouldSkipTier3ForKnownPaywall) {
       this.logger.info("Skipping Tier 3 ephemeral buffer for unavailable/restricted video", {
         videoId,
-        kind: (lastError as YtDlpError).kind,
+        kind: lastError instanceof YtDlpError ? lastError.kind : "unknown",
+        sawMembersOnly,
         tier2Attempted,
+        tier2Threw,
       });
     } else if (maxTier >= 3 && this.config.playback.ephemeralBuffer.enabled && !this.stopped) {
       try {
