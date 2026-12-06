@@ -5,7 +5,7 @@
 SteadyTube is a tiny background helper on your computer that keeps **FreeTube** playing YouTube videos smoothly — without SABR buffering loops, flaky public Invidious servers, switching to a web browser, or IPv6 bot blocks.
 
 - **Silent fallback** — if a video ever hits a bot-check, age gate, or mid-video `403`, SteadyTube tries to recover automatically in the background without popping up errors
-- **Watch members-only videos in FreeTube** — support creators with YouTube channel memberships? Enable the optional signed-in Tier 2 profile to play your members-only videos directly in FreeTube while keeping all browsing cookie-free and starting every public video anonymously
+- **Watch members-only videos in FreeTube** — support creators with YouTube channel memberships? Enable the optional signed-in Tier 2 profile to play your members-only videos directly in FreeTube while keeping all browsing cookie-free and starting fresh public-video lookups anonymously
 - **Works with stock FreeTube** — no fork, no browser extension, SponsorBlock stays intact
 - **100% local & privacy-first** — browsing, search, channels, comments, and RSS subscriptions go straight from your machine to YouTube with no third-party Invidious server and no cookies
 - **Pinned to IPv4** — avoids residential IPv6 *"YouTube has blocked your IP"* bans automatically
@@ -17,7 +17,7 @@ SteadyTube is a tiny background helper on your computer that keeps **FreeTube** 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/usage-stats-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/usage-stats-light.svg" />
-  <img alt="SteadyTube Real-World Usage Stats (Nov 21 – Dec 5, 2026): 176 of 177 playback attempts succeeded (99.4%), 76 of 77 logged mid-playback recoveries succeeded (98.7%), typical video resolve ~1.0 s, and logged upstream stalls dropped from 58 before v0.2.0 to 0 across 13,978 chunks since Nov 28." src="docs/usage-stats-light.svg" />
+  <img alt="SteadyTube Real-World Usage Stats (Nov 21 – Dec 5, 2026): 176 of 177 playback attempts had no logged failure (99.4%), 76 of 77 logged server recoveries succeeded (98.7%), typical video resolve ~1.0 s, and logged upstream stalls dropped from 58 before v0.2.0 to 0 across 13,978 chunk requests since Nov 28." src="docs/usage-stats-light.svg" />
 </picture>
 
 > **Note:** These results come from my own local logs. SteadyTube **never sends any telemetry anywhere**.
@@ -36,24 +36,26 @@ flowchart LR
 
 ### Automatic Playback Recovery
 
-SteadyTube always starts with **anonymous playback first** and retries anonymously before escalating. It only steps down the ladder if YouTube blocks or throttles a stream:
+SteadyTube starts fresh lookups **anonymously** (replays may reuse a cached stream) and retries anonymously when applicable before escalating. It only steps down the ladder if YouTube blocks or throttles a stream *(direct members-only detection and clean `403` responses are on `main` and coming in the next Homebrew release)*:
 
 ```mermaid
 flowchart TD
-    Play(["You click a video in FreeTube"]) --> T1["Tier 1 — Fast Anonymous IPv4<br/>Direct streams &amp; anonymous refresh, zero cookies"]
+    Play(["You click a video in FreeTube"]) --> T1["Tier 1 — Fast Anonymous IPv4<br/>Direct streams &amp; anonymous refresh when applicable, zero cookies"]
     T1 -->|"Works (default)"| Watch(["Plays smoothly in FreeTube"])
-    T1 -->|"Members-only, age gate, or bot check<br/>(if Tier 2 enabled)"| T2["Tier 2 — <b>Optional</b> Signed-In Fallback<br/>Isolated Firefox profile, never marks watched"]
+    T1 -->|"Eligible failure: members-only, age gate,<br/>bot check, or 403 (if Tier 2 enabled)"| T2["Tier 2 — <b>Optional</b> Signed-In Fallback<br/>Isolated Firefox profile, never marks watched"]
     T1 -->|"Still blocked or throttled<br/>(Tier 2 off)"| T3["Tier 3 — Local Temporary Buffer<br/>Downloads to cache, streams locally, auto-cleans"]
     T1 -->|"Members-only (Tier 2 off)"| Denied(["Stops cleanly (403)"])
     T2 -->|"Works"| Watch
     T2 -->|"No membership / restricted"| Denied
     T2 -->|"Allowed, but HLS-only or throttled"| T3
-    T3 --> Watch
+    T3 -->|"Works"| Watch
+    T3 -->|"Download fails / times out"| Failed(["Returns error"])
 
     style T1 fill:#1f7a73,color:#fff,stroke:none
     style T2 fill:#e9c46a,color:#1d1d1d,stroke:#8a6a14,stroke-width:2px,stroke-dasharray:5 5
     style T3 fill:#f4a261,color:#1d1d1d,stroke:none
     style Denied fill:#57606a,color:#fff,stroke:none
+    style Failed fill:#57606a,color:#fff,stroke:none
 ```
 
 ---
@@ -98,7 +100,7 @@ That's it — refresh your subscriptions and play any video!
 <details>
 <summary><strong>Optional: Signed-in fallback for members-only, age-gated, or bot-checked videos (Tier 2)</strong></summary>
 
-Tier 2 is **off by default** — all browsing is always cookie-free, and every video starts anonymously on Tier 1. Enabling Tier 2 lets SteadyTube:
+Tier 2 is **off by default** — all browsing is always cookie-free, and fresh video lookups start anonymously on Tier 1 (replays may reuse a cached stream). Enabling Tier 2 lets SteadyTube:
 
 - **Play members-only & paywalled videos inside FreeTube** — if you support creators with YouTube channel memberships, SteadyTube detects members-only videos immediately and escalates straight to your signed-in Tier 2 profile, returning a clean `403` without unnecessary buffering if that account doesn't have membership access *(direct detection and clean `403` handling are on `main` and coming in the next Homebrew release)*.
 - **Silently recover** from age-restricted videos, sudden IP bot-checks, or eligible playback failures on public videos without touching your everyday browser.
