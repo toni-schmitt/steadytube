@@ -17,7 +17,7 @@ SteadyTube is a tiny background helper on your computer that keeps **FreeTube** 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/usage-stats-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/usage-stats-light.svg" />
-  <img alt="SteadyTube Real-World Usage Stats (Nov 21 – Dec 5, 2026): 176 of 177 playback attempts had no logged failure (99.4%), 76 of 77 logged server recoveries succeeded (98.7%), typical video resolve ~1.0 s, and logged upstream stalls dropped from 58 before v0.2.0 to 0 across 13,978 chunk requests since Nov 28." src="docs/usage-stats-light.svg" />
+  <img alt="SteadyTube Real-World Usage Stats (Nov 21 – Dec 5, 2026): 176 of 177 playback attempts had no logged failure (99.4%), 76 recoveries across 77 logged server retries (98.7%, including 17 of 17 after v0.2.0), typical video resolve ~1.0 s, 39,678 chunk requests with 0 logged HTTP 5xx responses, and logged upstream stalls dropped from 58 before v0.2.0 to 0 across 13,978 chunk requests after the Nov 28 release." src="docs/usage-stats-light.svg" />
 </picture>
 
 > **Note:** These results come from my own local logs. SteadyTube **never sends any telemetry anywhere**.
@@ -36,20 +36,22 @@ flowchart LR
 
 ### Automatic Playback Recovery
 
-SteadyTube starts fresh lookups **anonymously** (replays may reuse a cached stream) and retries anonymously when applicable before escalating. It only steps down the ladder if YouTube blocks or throttles a stream *(direct members-only detection and clean `403` responses are on `main` and coming in the next Homebrew release)*:
+SteadyTube starts fresh lookups **anonymously** (replays may reuse a cached stream) and retries anonymously when applicable before escalating. It only steps down the ladder if YouTube blocks, throttles, or returns incomplete formats *(direct members-only detection and clean `403` responses are on `main` and coming in the next Homebrew release)*:
 
 ```mermaid
 flowchart TD
     Play(["You click a video in FreeTube"]) --> T1["Tier 1 — Fast Anonymous IPv4<br/>Direct streams &amp; anonymous refresh when applicable, zero cookies"]
     T1 -->|"Works (default)"| Watch(["Plays smoothly in FreeTube"])
-    T1 -->|"Eligible failure: members-only, age gate,<br/>bot check, or 403 (if Tier 2 enabled)"| T2["Tier 2 — <b>Optional</b> Signed-In Fallback<br/>Isolated Firefox profile, never marks watched"]
-    T1 -->|"Still blocked or throttled<br/>(Tier 2 off)"| T3["Tier 3 — Local Temporary Buffer<br/>Downloads to cache, streams locally, auto-cleans"]
+    T1 -->|"Eligible failure: members-only, age gate,<br/>bot check, 403, or incomplete formats<br/>(if Tier 2 enabled)"| T2["Tier 2 — <b>Optional</b> Signed-In Fallback<br/>Isolated Firefox profile, never marks watched"]
+    T1 -->|"Blocked, throttled, or incomplete<br/>(Tier 2 off)"| T3["Tier 3 — Local Temporary Buffer<br/>Downloads to cache, streams locally, auto-cleans"]
     T1 -->|"Members-only (Tier 2 off)"| Denied(["Stops cleanly (403)"])
+    T1 -->|"Unavailable / fails (skips buffer)"| Failed(["Returns error"])
     T2 -->|"Works"| Watch
     T2 -->|"No membership / restricted"| Denied
     T2 -->|"Allowed, but HLS-only or throttled"| T3
+    T2 -->|"Fails / times out (skips buffer)"| Failed
     T3 -->|"Works"| Watch
-    T3 -->|"Download fails / times out"| Failed(["Returns error"])
+    T3 -->|"Download fails / times out"| Failed
 
     style T1 fill:#1f7a73,color:#fff,stroke:none
     style T2 fill:#e9c46a,color:#1d1d1d,stroke:#8a6a14,stroke-width:2px,stroke-dasharray:5 5
