@@ -43,13 +43,13 @@ flowchart TD
     Play(["You click a video in FreeTube"]) --> T1["Tier 1 — Fast Anonymous IPv4<br/>Direct streams &amp; anonymous refresh when applicable, zero cookies"]
     T1 -->|"Works (default)"| Watch(["Plays smoothly in FreeTube"])
     T1 -->|"Non-timeout, non-unavailable failure<br/>(members-only, age gate, bot check, 403,<br/>incomplete formats, etc. — if Tier 2 enabled)"| T2["Tier 2 — <b>Optional</b> Signed-In Fallback<br/>Isolated Firefox profile, never marks watched"]
-    T1 -->|"Timeout, or Tier 2 off (non-restricted)<br/>(if Tier 3 enabled)"| T3["Tier 3 — Local Temporary Buffer<br/>Downloads to cache, streams locally, auto-cleans"]
+    T1 -->|"Timeout, or Tier 2 off (not unavailable/members-only)<br/>(if Tier 3 enabled)"| T3["Tier 3 — Local Temporary Buffer<br/>Downloads to cache, streams locally, auto-cleans"]
     T1 -->|"Members-only (Tier 2 off)"| Denied(["Stops cleanly (403)"])
     T1 -->|"Unavailable, or buffer off"| Failed(["Returns error"])
     T2 -->|"Works"| Watch
-    T2 -->|"No membership / still auth-restricted"| Denied
-    T2 -->|"Incomplete/HLS-only, or public-video error/timeout<br/>(if Tier 3 enabled)"| T3
-    T2 -->|"Unavailable, members-only error/timeout,<br/>or buffer off"| Failed
+    T2 -->|"Members-only or auth-required"| Denied
+    T2 -->|"Incomplete/HLS-only, or other non-paywall<br/>error/timeout (if Tier 3 enabled)"| T3
+    T2 -->|"Unavailable, timeout/error on known paywall,<br/>or buffer off"| Failed
     T3 -->|"Works"| Watch
     T3 -->|"Download fails / times out"| Failed
 
