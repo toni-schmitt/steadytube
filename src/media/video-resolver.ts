@@ -42,6 +42,7 @@ import {
 } from "./container-probe.ts";
 import {
   assertValidVideoId,
+  isMembersOnlyOrPaywalledMessage,
   type ProgressiveDownloadHandle,
   spawnProcessGroup,
   YtDlpError,
@@ -403,6 +404,73 @@ export function hasCompleteDashPair(adaptiveFormats: AdaptiveFormatOutput[]): bo
     if (hasVideo && hasAudio) return true;
   }
   return false;
+}
+
+/**
+ * Inspect an InnerTube `playability_status` object and return a user-facing
+ * reason if the video is gated behind channel membership or payment/purchase.
+ * Returns `null` for playable videos or non-paywall / client-specific errors.
+ */
+export function extractInnertubeMembersOnlyReason(playability: unknown): string | null {
+  if (!playability || typeof playability !== "object") return null;
+  const ps = playability as Record<string, any>;
+  const status = String(ps.status || "").toUpperCase();
+  if (status === "OK") return null;
+
+  const reasonParts: string[] = [];
+  const pushText = (val: unknown) => {
+    const s = textOf(val).trim();
+    if (s) reasonParts.push(s);
+  };
+
+  pushText(ps.reason);
+  pushText(ps.subreason);
+  if (Array.isArray(ps.messages)) {
+    for (const msg of ps.messages) {
+      pushText(msg);
+    }
+  }
+
+  const errorScreen = ps.error_screen;
+  const errorScreenType =
+    typeof errorScreen?.type === "string"
+      ? errorScreen.type
+      : typeof errorScreen?.constructor?.type === "string"
+        ? errorScreen.constructor.type
+        : "";
+
+  if (errorScreen && typeof errorScreen === "object") {
+    pushText(errorScreen.reason);
+    pushText(errorScreen.subreason);
+    pushText(errorScreen.offer_headline);
+    pushText(errorScreen.offer_description);
+    pushText(errorScreen.video_message);
+    pushText(errorScreen.offer_button_text);
+  }
+
+  const combined = reasonParts.join(" ").trim();
+  const isYpcPaywallScreen =
+    errorScreenType === "PlayerLegacyDesktopYpcOffer" ||
+    errorScreenType === "PlayerLegacyDesktopYpcTrailer" ||
+    errorScreenType === "YpcTrailer";
+  const isExplicitPaywallStatus = status === "MEMBERS_ONLY" || status === "PURCHASE_REQUIRED";
+
+  if (
+    isExplicitPaywallStatus ||
+    isYpcPaywallScreen ||
+    (combined && isMembersOnlyOrPaywalledMessage(combined))
+  ) {
+    return (
+      textOf(ps.reason).trim() ||
+      textOf(errorScreen?.reason).trim() ||
+      textOf(errorScreen?.subreason).trim() ||
+      textOf(errorScreen?.offer_description).trim() ||
+      textOf(errorScreen?.video_message).trim() ||
+      "This video requires channel membership or purchase."
+    );
+  }
+
+  return null;
 }
 
 /**
@@ -2504,6 +2572,9 @@ export class VideoResolver {
     const hintsPromise = this.fetchInnertubeHints(videoId, origin);
 
     let lastError: unknown = null;
+    let skipTier1b = false;
+    let sawMembersOnly = false;
+    let tier2Attempted = false;
 
     const isRecordUsableForRequest = (record: ResolvedVideoRecord): boolean => {
       if (requireDashPair) {
@@ -2525,15 +2596,24 @@ export class VideoResolver {
         }
       } catch (err) {
         lastError = err;
-        this.logger.debug("Tier 1a fast IPv4 InnerTube skipped; falling through to yt-dlp -4", {
-          videoId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        if (err instanceof YtDlpError && err.kind === "members_only") {
+          skipTier1b = true;
+          sawMembersOnly = true;
+          this.logger.info(
+            "Tier 1a detected members-only/paywalled video; skipping anonymous Tier 1b",
+            { videoId, reason: err.message },
+          );
+        } else {
+          this.logger.debug("Tier 1a fast IPv4 InnerTube skipped; falling through to yt-dlp -4", {
+            videoId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
     }
 
     // ─── TIER 1b: Anonymous IPv4 yt-dlp (-4 + Deno + optional bgutil POT) ──────
-    if (minTier <= 1 && maxTier >= 1) {
+    if (minTier <= 1 && maxTier >= 1 && !skipTier1b) {
       try {
         const ytInfo = await this.ytDlp.extractVideoInfo(videoId, { useAuth: false });
         const hints = await hintsPromise;
@@ -2542,11 +2622,21 @@ export class VideoResolver {
           this.metrics.tier1Hits++;
           return record;
         }
-        lastError = new Error(
-          requireDashPair
-            ? "Tier 1 returned incomplete DASH formats (missing video or audio)"
-            : "Tier 1 returned no direct playable video DASH/MP4 formats",
-        );
+        if (ytInfo.availability === "subscriber_only" || ytInfo.availability === "premium_only") {
+          sawMembersOnly = true;
+          lastError = new YtDlpError(
+            "This video requires channel membership or purchase.",
+            "members_only",
+            "",
+            null,
+          );
+        } else {
+          lastError = new Error(
+            requireDashPair
+              ? "Tier 1 returned incomplete DASH formats (missing video or audio)"
+              : "Tier 1 returned no direct playable video DASH/MP4 formats",
+          );
+        }
         this.logger.warn("Tier 1 returned incomplete playable formats; escalating", {
           videoId,
           requireDashPair,
@@ -2554,6 +2644,9 @@ export class VideoResolver {
         });
       } catch (err) {
         lastError = err;
+        if (err instanceof YtDlpError && err.kind === "members_only") {
+          sawMembersOnly = true;
+        }
         this.logger.warn("Tier 1 extraction failed", {
           videoId,
           kind: err instanceof YtDlpError ? err.kind : "unknown",
@@ -2563,7 +2656,7 @@ export class VideoResolver {
     }
 
     // ─── TIER 2: Silent Auth Fallback (Dedicated Firefox profile, NO --mark-watched) ─
-    const isPermanentUnavailable =
+    const isPermanentUnavailableBeforeTier2 =
       lastError instanceof YtDlpError && lastError.kind === "unavailable";
     const isTransientTimeout =
       lastError instanceof YtDlpError && lastError.kind === "timeout";
@@ -2572,9 +2665,10 @@ export class VideoResolver {
       minTier <= 2 &&
       maxTier >= 2 &&
       this.config.playback.authFallback.enabled &&
-      !isPermanentUnavailable &&
+      !isPermanentUnavailableBeforeTier2 &&
       !isTransientTimeout
     ) {
+      tier2Attempted = true;
       try {
         const ytInfo = await this.ytDlp.extractVideoInfo(videoId, { useAuth: true });
         const hints = await hintsPromise;
@@ -2584,16 +2678,33 @@ export class VideoResolver {
           this.logger.info("Tier 2 silent auth fallback succeeded", { videoId });
           return record;
         }
-        lastError = new Error(
-          requireDashPair
-            ? "Tier 2 returned incomplete DASH formats (missing video or audio)"
-            : "Tier 2 returned no direct playable video DASH/MP4 formats",
-        );
-        this.logger.warn("Tier 2 returned incomplete playable formats; escalating to Tier 3", {
-          videoId,
-          requireDashPair,
-          adaptiveCount: record.adaptiveFormats.length,
-        });
+        if (
+          sawMembersOnly ||
+          ytInfo.availability === "subscriber_only" ||
+          ytInfo.availability === "premium_only"
+        ) {
+          lastError = new YtDlpError(
+            "This video requires channel membership or purchase.",
+            "members_only",
+            "",
+            null,
+          );
+          this.logger.warn(
+            "Tier 2 returned no playable formats for members-only/paywalled video; skipping Tier 3",
+            { videoId, availability: ytInfo.availability },
+          );
+        } else {
+          lastError = new Error(
+            requireDashPair
+              ? "Tier 2 returned incomplete DASH formats (missing video or audio)"
+              : "Tier 2 returned no direct playable video DASH/MP4 formats",
+          );
+          this.logger.warn("Tier 2 returned incomplete playable formats; escalating to Tier 3", {
+            videoId,
+            requireDashPair,
+            adaptiveCount: record.adaptiveFormats.length,
+          });
+        }
       } catch (err) {
         lastError = err;
         this.logger.warn("Tier 2 silent auth fallback failed", {
@@ -2605,7 +2716,23 @@ export class VideoResolver {
     }
 
     // ─── TIER 3: Silent Ephemeral Buffer Fallback ──────────────────────────────
-    if (maxTier >= 3 && this.config.playback.ephemeralBuffer.enabled && !isPermanentUnavailable && !this.stopped) {
+    // Short-circuit as permanently unavailable (do NOT run Tier 3 ephemeral disk buffering) when:
+    // - Video is permanently unavailable (from either Tier 1 or Tier 2)
+    // - Video is members-only / paywalled (Tier 2 disabled, or Tier 2 also failed)
+    // - Tier 2 ran with signed-in cookies and still failed with auth_required
+    const isPermanentUnavailableAfterTier2 =
+      lastError instanceof YtDlpError &&
+      (lastError.kind === "unavailable" ||
+        lastError.kind === "members_only" ||
+        (tier2Attempted && lastError.kind === "auth_required"));
+
+    if (isPermanentUnavailableAfterTier2) {
+      this.logger.info("Skipping Tier 3 ephemeral buffer for unavailable/restricted video", {
+        videoId,
+        kind: (lastError as YtDlpError).kind,
+        tier2Attempted,
+      });
+    } else if (maxTier >= 3 && this.config.playback.ephemeralBuffer.enabled && !this.stopped) {
       try {
         const hints = await hintsPromise;
         const record = await this.buildResolvedFromEphemeralBuffer(videoId, origin, hints);
@@ -2649,7 +2776,13 @@ export class VideoResolver {
           5000,
         );
         if (!candidate) continue;
-        if (candidate.playability_status?.status !== "OK") continue;
+        if (candidate.playability_status?.status !== "OK") {
+          const membersOnlyReason = extractInnertubeMembersOnlyReason(candidate.playability_status);
+          if (membersOnlyReason) {
+            throw new YtDlpError(membersOnlyReason, "members_only", membersOnlyReason, null);
+          }
+          continue;
+        }
         const af: any[] = candidate.streaming_data?.adaptive_formats || [];
         const usable = af.filter(
           (f: any) => f?.url && f?.init_range && f?.index_range && !f?.is_type_otf,
@@ -2661,7 +2794,14 @@ export class VideoResolver {
           usedClient = clientName;
           break;
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof YtDlpError && err.kind === "members_only") {
+          throw err;
+        }
+        const membersOnlyReason = extractInnertubeMembersOnlyReason((err as any)?.info);
+        if (membersOnlyReason) {
+          throw new YtDlpError(membersOnlyReason, "members_only", membersOnlyReason, null);
+        }
         continue;
       }
     }
@@ -2957,7 +3097,14 @@ export class VideoResolver {
       if (!info) return empty;
 
       let streaming = (info as any).streaming_data;
-      if ((!streaming || !Array.isArray(streaming.adaptive_formats) || streaming.adaptive_formats.length === 0) && typeof (client as any).getBasicInfo === "function") {
+      const isPaywalledHint = Boolean(
+        extractInnertubeMembersOnlyReason((info as any).playability_status),
+      );
+      if (
+        !isPaywalledHint &&
+        (!streaming || !Array.isArray(streaming.adaptive_formats) || streaming.adaptive_formats.length === 0) &&
+        typeof (client as any).getBasicInfo === "function"
+      ) {
         try {
           const basicAndroid: any = await withTimeoutNull(
             (client as any).getBasicInfo(videoId, { client: "ANDROID" }),
@@ -3959,8 +4106,16 @@ export class VideoResolver {
       return { usedAuth: firstAuth };
     } catch (err) {
       const isBudgetErr = err instanceof Error && err.name === "BudgetExceededError";
+      const isNonRetryableYtDlpErr =
+        err instanceof YtDlpError &&
+        (err.kind === "unavailable" ||
+          (firstAuth && (err.kind === "members_only" || err.kind === "auth_required")));
       const secondAuth = !firstAuth;
-      const canFallback = !this.stopped && !isBudgetErr && (!secondAuth || this.config.playback.authFallback.enabled);
+      const canFallback =
+        !this.stopped &&
+        !isBudgetErr &&
+        !isNonRetryableYtDlpErr &&
+        (!secondAuth || this.config.playback.authFallback.enabled);
       if (canFallback) {
         await this.ytDlp.downloadFormat(videoId, selector, outputPath, {
           useAuth: secondAuth,

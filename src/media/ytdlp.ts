@@ -219,6 +219,7 @@ export interface YtDlpVideoInfo {
 
 export type YtDlpErrorKind =
   | "bot_check"
+  | "members_only"
   | "auth_required"
   | "age_restricted"
   | "rate_limited"
@@ -240,11 +241,29 @@ export class YtDlpError extends Error {
   get shouldEscalateToAuth(): boolean {
     return (
       this.kind === "bot_check" ||
+      this.kind === "members_only" ||
       this.kind === "auth_required" ||
       this.kind === "age_restricted" ||
       this.kind === "rate_limited"
     );
   }
+}
+
+export function isMembersOnlyOrPaywalledMessage(text: string): boolean {
+  const lower = text.toLowerCase().replace(/’/g, "'");
+  return (
+    lower.includes("members-only") ||
+    lower.includes("members only") ||
+    lower.includes("join this channel") ||
+    lower.includes("channel's members") ||
+    lower.includes("members on level") ||
+    lower.includes("channel membership") ||
+    lower.includes("requires payment to watch") ||
+    lower.includes("purchase required") ||
+    lower.includes("requires purchase") ||
+    lower.includes("music premium members") ||
+    lower.includes("youtube premium members")
+  );
 }
 
 export function classifyYtDlpError(stderr: string): YtDlpErrorKind {
@@ -264,11 +283,12 @@ export function classifyYtDlpError(stderr: string): YtDlpErrorKind {
   ) {
     return "age_restricted";
   }
+  if (isMembersOnlyOrPaywalledMessage(lower)) {
+    return "members_only";
+  }
   if (
     lower.includes("sign in") ||
     lower.includes("login_required") ||
-    lower.includes("members-only") ||
-    lower.includes("join this channel") ||
     lower.includes("use --cookies")
   ) {
     return "auth_required";

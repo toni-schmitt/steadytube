@@ -11,6 +11,7 @@ import {
   classifyYtDlpError,
   createYtDlpRunner,
   resolveFirefoxProfileFromIni,
+  YtDlpError,
 } from "../src/media/ytdlp.ts";
 
 function makeTestConfig(overrides?: Partial<AppConfig["playback"]["authFallback"]>): AppConfig {
@@ -102,7 +103,7 @@ describe("ytdlp arg builder & error classifier", () => {
     ).toThrow();
   });
 
-  test("classifies YouTube bot checks, age gates, rate limits, and hard errors accurately", () => {
+  test("classifies YouTube bot checks, age gates, members-only/paywalled, auth, rate limits, and hard errors accurately", () => {
     expect(
       classifyYtDlpError("ERROR: [youtube] abc: Sign in to confirm you’re not a bot."),
     ).toBe("bot_check");
@@ -110,7 +111,20 @@ describe("ytdlp arg builder & error classifier", () => {
       classifyYtDlpError("ERROR: [youtube] abc: Sign in to confirm your age. This video may be inappropriate for some users."),
     ).toBe("age_restricted");
     expect(
-      classifyYtDlpError("ERROR: [youtube] abc: Join this channel to get access to members-only content"),
+      classifyYtDlpError(
+        "ERROR: [youtube] abc: This video is available to this channel's members on level: Supporter (or any higher level). Join this channel to get access to members-only content and other exclusive perks.",
+      ),
+    ).toBe("members_only");
+    expect(
+      classifyYtDlpError(
+        "ERROR: [youtube] abc: Join this channel to get access to members-only content. Use --cookies-from-browser for authentication.",
+      ),
+    ).toBe("members_only");
+    expect(
+      classifyYtDlpError("ERROR: [youtube] abc: This video requires payment to watch."),
+    ).toBe("members_only");
+    expect(
+      classifyYtDlpError("ERROR: [youtube] abc: Sign in to view this video. Use --cookies"),
     ).toBe("auth_required");
     expect(
       classifyYtDlpError("ERROR: unable to download video data: HTTP Error 403: Forbidden"),
@@ -118,6 +132,9 @@ describe("ytdlp arg builder & error classifier", () => {
     expect(
       classifyYtDlpError("ERROR: [youtube] abc: Video unavailable. This video has been removed."),
     ).toBe("unavailable");
+
+    expect(new YtDlpError("members-only", "members_only", "", 1).shouldEscalateToAuth).toBe(true);
+    expect(new YtDlpError("unavailable", "unavailable", "", 1).shouldEscalateToAuth).toBe(false);
   });
 
   test("validates video IDs, format selectors, and builds watch URLs safely", () => {
