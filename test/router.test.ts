@@ -2470,6 +2470,133 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     }
   });
 
+  test("eligible member with HLS-only Tier 2 formats escalates to Tier 3 instead of returning 403", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-memb-t3ok-"));
+    try {
+      const makeBox = (type: string, len: number, fillByte: number) => {
+        const b = new Uint8Array(8 + len);
+        new DataView(b.buffer).setUint32(0, b.byteLength, false);
+        for (let i = 0; i < 4; i++) b[4 + i] = type.charCodeAt(i);
+        b.fill(fillByte, 8);
+        return b;
+      };
+      const ftyp = makeBox("ftyp", 16, 1);
+      const moov = makeBox("moov", 120, 2);
+      const moof = makeBox("moof", 40, 5);
+      const mdat = makeBox("mdat", 200, 4);
+      const fragSize = moof.byteLength + mdat.byteLength;
+      const sidx = new Uint8Array(8 + 24 + 12);
+      const sv = new DataView(sidx.buffer);
+      sv.setUint32(0, sidx.byteLength, false);
+      sidx.set([0x73, 0x69, 0x64, 0x78], 4);
+      sv.setUint32(12, 1, false);
+      sv.setUint32(16, 1000, false);
+      sv.setUint16(30, 1, false);
+      sv.setUint32(32, fragSize & 0x7fffffff, false);
+      sv.setUint32(36, 1000, false);
+      const mp4Bytes = new Uint8Array(ftyp.byteLength + moov.byteLength + sidx.byteLength + fragSize);
+      let off = 0;
+      for (const part of [ftyp, moov, sidx, moof, mdat]) {
+        mp4Bytes.set(part, off);
+        off += part.byteLength;
+      }
+      const extractCalls: boolean[] = [];
+      const downloadedSelectors: string[] = [];
+
+      const membersOnlyInnertube = {
+        async getClient() {
+          return {
+            async getBasicInfo() {
+              return {
+                playability_status: {
+                  status: "UNPLAYABLE",
+                  reason: "Join this channel to get access to members-only content.",
+                },
+              };
+            },
+            async getInfo() {
+              return {
+                playability_status: {
+                  status: "UNPLAYABLE",
+                  reason: "Join this channel to get access to members-only content.",
+                },
+              };
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
+
+      const mockYtDlp: YtDlpRunner = {
+        async isBgutilAvailable() { return false; },
+        async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+          extractCalls.push(useAuth);
+          if (!useAuth) {
+            throw new YtDlpError("Join this channel to get access to members-only content.", "members_only", "", 1);
+          }
+          // Signed-in member extraction succeeds, but only exposes HLS tracks (no direct DASH/MP4 URLs)
+          return {
+            id: videoId,
+            title: "Members-Only HLS Video",
+            duration: 120,
+            availability: "subscriber_only",
+            channel: "Creator",
+            channel_id: "UC1234567890123456789012",
+            formats: [
+              {
+                format_id: "232",
+                ext: "mp4",
+                protocol: "m3u8_native",
+                vcodec: "avc1.64001f",
+                acodec: "none",
+                width: 1280,
+                height: 720,
+                fps: 30,
+                tbr: 1500,
+                filesize: mp4Bytes.byteLength,
+                url: "https://manifest.googlevideo.com/api/manifest/hls_playlist/232.m3u8",
+              },
+              {
+                format_id: "234",
+                ext: "m4a",
+                protocol: "m3u8_native",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                tbr: 128,
+                asr: 44100,
+                audio_channels: 2,
+                filesize: mp4Bytes.byteLength,
+                url: "https://manifest.googlevideo.com/api/manifest/hls_playlist/234.m3u8",
+              },
+            ],
+          };
+        },
+        async downloadFormat(_id, selector, outputPath, { useAuth }) {
+          expect(useAuth).toBe(true);
+          downloadedSelectors.push(selector);
+          fs.writeFileSync(outputPath, mp4Bytes);
+          return outputPath;
+        },
+      };
+
+      const app = createApp(makeTestConfig(tmpDir, true), {
+        logger: noopLogger,
+        ytDlp: mockYtDlp,
+        innertube: membersOnlyInnertube,
+      });
+
+      const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membHls1234"));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("x-steadytube-tier")).toBe("3");
+      expect(downloadedSelectors).toEqual(["232", "234"]);
+      expect(extractCalls.every((u) => u === true)).toBe(true);
+
+      app.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   test("members-only video with Tier 2 disabled fails immediately with 403 without calling Tier 3", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-memb-not2-"));
     try {

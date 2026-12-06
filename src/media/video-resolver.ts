@@ -2678,33 +2678,16 @@ export class VideoResolver {
           this.logger.info("Tier 2 silent auth fallback succeeded", { videoId });
           return record;
         }
-        if (
-          sawMembersOnly ||
-          ytInfo.availability === "subscriber_only" ||
-          ytInfo.availability === "premium_only"
-        ) {
-          lastError = new YtDlpError(
-            "This video requires channel membership or purchase.",
-            "members_only",
-            "",
-            null,
-          );
-          this.logger.warn(
-            "Tier 2 returned no playable formats for members-only/paywalled video; skipping Tier 3",
-            { videoId, availability: ytInfo.availability },
-          );
-        } else {
-          lastError = new Error(
-            requireDashPair
-              ? "Tier 2 returned incomplete DASH formats (missing video or audio)"
-              : "Tier 2 returned no direct playable video DASH/MP4 formats",
-          );
-          this.logger.warn("Tier 2 returned incomplete playable formats; escalating to Tier 3", {
-            videoId,
-            requireDashPair,
-            adaptiveCount: record.adaptiveFormats.length,
-          });
-        }
+        lastError = new Error(
+          requireDashPair
+            ? "Tier 2 returned incomplete DASH formats (missing video or audio)"
+            : "Tier 2 returned no direct playable video DASH/MP4 formats",
+        );
+        this.logger.warn("Tier 2 returned incomplete playable formats; escalating to Tier 3", {
+          videoId,
+          requireDashPair,
+          adaptiveCount: record.adaptiveFormats.length,
+        });
       } catch (err) {
         lastError = err;
         this.logger.warn("Tier 2 silent auth fallback failed", {
