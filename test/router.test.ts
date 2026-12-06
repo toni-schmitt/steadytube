@@ -2346,6 +2346,25 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         reason: "This video requires payment to watch.",
       }),
     ).toBe("This video requires payment to watch.");
+
+    const parsedInterstitial = Parser.parseResponse({
+      playabilityStatus: {
+        status: "UNPLAYABLE",
+        errorScreen: {
+          playerInterstitialRenderer: {
+            content: {
+              interstitialViewModel: {
+                title: { content: "Members only" },
+                description: { content: "Join this channel to get access to members-only content." },
+              },
+            },
+          },
+        },
+      },
+    } as any);
+    expect(extractInnertubeMembersOnlyReason(parsedInterstitial.playability_status)).toBe(
+      "Members only",
+    );
   });
 
   test("members-only video detected in Tier 1a with Tier 2 enabled skips anonymous Tier 1b and succeeds via Tier 2", async () => {

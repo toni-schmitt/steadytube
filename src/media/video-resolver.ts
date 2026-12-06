@@ -442,10 +442,16 @@ export function extractInnertubeMembersOnlyReason(playability: unknown): string 
   if (errorScreen && typeof errorScreen === "object") {
     pushText(errorScreen.reason);
     pushText(errorScreen.subreason);
+    pushText(errorScreen.title);
+    pushText(errorScreen.description);
     pushText(errorScreen.offer_headline);
     pushText(errorScreen.offer_description);
     pushText(errorScreen.video_message);
     pushText(errorScreen.offer_button_text);
+    if (errorScreen.content && typeof errorScreen.content === "object") {
+      pushText(errorScreen.content.title);
+      pushText(errorScreen.content.description);
+    }
   }
 
   const combined = reasonParts.join(" ").trim();
@@ -464,6 +470,10 @@ export function extractInnertubeMembersOnlyReason(playability: unknown): string 
       textOf(ps.reason).trim() ||
       textOf(errorScreen?.reason).trim() ||
       textOf(errorScreen?.subreason).trim() ||
+      textOf(errorScreen?.content?.title).trim() ||
+      textOf(errorScreen?.content?.description).trim() ||
+      textOf(errorScreen?.title).trim() ||
+      textOf(errorScreen?.description).trim() ||
       textOf(errorScreen?.offer_description).trim() ||
       textOf(errorScreen?.video_message).trim() ||
       "This video requires channel membership or purchase."
