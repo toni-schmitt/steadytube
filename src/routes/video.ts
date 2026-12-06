@@ -2,12 +2,18 @@ import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
 import { buildStaticDashMpdXml } from "../innertube/mappers.ts";
 import { hasCompleteDashPair, type VideoResolver } from "../media/video-resolver.ts";
-import { VALID_VIDEO_ID_RE } from "../media/ytdlp.ts";
+import { VALID_VIDEO_ID_RE, YtDlpError } from "../media/ytdlp.ts";
 import { ipv4Fetch, readBoundedResponseBytes, type FetchLike } from "../net/ipv4-fetch.ts";
 
 const ALLOWED_CAPTION_HOST = /^(?:www\.)?youtube\.com$/i;
 const CAPTION_FETCH_TIMEOUT_MS = 20_000;
 const MAX_CAPTION_BODY_BYTES = 2 * 1024 * 1024; // 2 MiB cap for VTT subtitle tracks
+
+function cleanVideoErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const stripped = raw.replace(/^ERROR:\s*(?:\[[^\]]+\]\s*[^:]+:\s*)?/i, "").trim();
+  return stripped || raw;
+}
 
 export class VideoRoutes {
   constructor(
@@ -15,6 +21,63 @@ export class VideoRoutes {
     private readonly fetchFn: FetchLike = ipv4Fetch,
     private readonly logger: Logger = noopLogger,
   ) {}
+
+  private handleResolutionError(
+    videoId: string,
+    err: unknown,
+    route: "video" | "dash",
+  ): Response {
+    const message = cleanVideoErrorMessage(err);
+    if (err instanceof YtDlpError) {
+      if (err.kind === "members_only") {
+        this.logger.warn("Video requires channel membership or purchase", {
+          videoId,
+          route,
+          kind: err.kind,
+          error: message,
+        });
+        return Response.json(
+          { error: message },
+          { status: 403, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      if (err.kind === "auth_required") {
+        this.logger.warn("Video requires authentication", {
+          videoId,
+          route,
+          kind: err.kind,
+          error: message,
+        });
+        return Response.json(
+          { error: message },
+          { status: 403, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      if (err.kind === "unavailable") {
+        this.logger.warn("Video unavailable", {
+          videoId,
+          route,
+          kind: err.kind,
+          error: message,
+        });
+        return Response.json(
+          { error: message },
+          { status: 404, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+    }
+
+    this.logger.error("Video resolution failed across all tiers", {
+      videoId,
+      route,
+      kind: err instanceof YtDlpError ? err.kind : "unknown",
+      error: message,
+    });
+    return Response.json(
+      { error: message },
+      { status: 500, headers: { "Cache-Control": "no-store" } },
+    );
+  }
 
   async handleVideo(videoId: string, origin: string): Promise<Response> {
     if (!VALID_VIDEO_ID_RE.test(videoId)) {
@@ -31,9 +94,7 @@ export class VideoRoutes {
         },
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.logger.error("Video resolution failed across all tiers", { videoId, error: message });
-      return Response.json({ error: message }, { status: 500 });
+      return this.handleResolutionError(videoId, err, "video");
     }
   }
 
@@ -59,8 +120,7 @@ export class VideoRoutes {
         },
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      return Response.json({ error: message }, { status: 500 });
+      return this.handleResolutionError(videoId, err, "dash");
     }
   }
 

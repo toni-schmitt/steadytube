@@ -1,7 +1,7 @@
 {
   "name": "steadytube",
   "version": "2026.12.0",
-  "description": "Local IPv4 Invidious bridge for stock FreeTube — reliable 4K playback without IP bans or SABR loops",
+  "description": "Local IPv4 Invidious bridge for stock FreeTube — reliable 4K and members-only playback without IP bans or SABR loops",
   "type": "module",
   "private": false,
   "license": "MIT",

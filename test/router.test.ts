@@ -9,6 +9,7 @@ import {
   createGuardedInnertubeFetch,
   type AnonymousInnertubeProvider,
 } from "../src/innertube/client.ts";
+import { extractInnertubeMembersOnlyReason } from "../src/media/video-resolver.ts";
 import { YtDlpError, type YtDlpRunner, type YtDlpVideoInfo } from "../src/media/ytdlp.ts";
 import { createApp } from "../src/server.ts";
 
@@ -2309,6 +2310,617 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       expect(contCalls).toBe(2);
 
       app.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("extractInnertubeMembersOnlyReason detects members-only / paywalled playability_status without false positives", () => {
+    expect(extractInnertubeMembersOnlyReason({ status: "OK", reason: "" })).toBeNull();
+    expect(
+      extractInnertubeMembersOnlyReason({
+        status: "UNPLAYABLE",
+        reason: "Watch on the latest version of YouTube",
+      }),
+    ).toBeNull();
+    expect(
+      extractInnertubeMembersOnlyReason({
+        status: "UNPLAYABLE",
+        reason:
+          "This video is available to this channel's members on level: Supporter (or any higher level). Join this channel to get access to members-only content and other exclusive perks.",
+      }),
+    ).toContain("members-only");
+    expect(
+      extractInnertubeMembersOnlyReason({
+        status: "UNPLAYABLE",
+        reason: "",
+        error_screen: {
+          type: "PlayerLegacyDesktopYpcOffer",
+          title: "Example movie",
+          offer_description: "Purchase required to watch this video.",
+        },
+      }),
+    ).toBe("Purchase required to watch this video.");
+    expect(
+      extractInnertubeMembersOnlyReason({
+        status: "PURCHASE_REQUIRED",
+        reason: "This video requires payment to watch.",
+      }),
+    ).toBe("This video requires payment to watch.");
+
+    const parsedInterstitial = Parser.parseResponse({
+      playabilityStatus: {
+        status: "UNPLAYABLE",
+        errorScreen: {
+          playerInterstitialRenderer: {
+            content: {
+              interstitialViewModel: {
+                title: { content: "Members only" },
+                description: { content: "Join this channel to get access to members-only content." },
+              },
+            },
+          },
+        },
+      },
+    } as any);
+    expect(extractInnertubeMembersOnlyReason(parsedInterstitial.playability_status)).toBe(
+      "Members only",
+    );
+  });
+
+  test("members-only video detected in Tier 1a with Tier 2 enabled skips anonymous Tier 1b and succeeds via Tier 2", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-memb-t2ok-"));
+    try {
+      const mp4Bytes = makeMp4StreamBytes();
+      const basicInfoClients: string[] = [];
+      const extractCalls: boolean[] = [];
+      let downloadCalls = 0;
+
+      const membersOnlyInnertube = {
+        async getClient() {
+          return {
+            async getBasicInfo(_id: string, opts?: { client?: string }) {
+              basicInfoClients.push(opts?.client ?? "default");
+              return {
+                playability_status: {
+                  status: "UNPLAYABLE",
+                  reason:
+                    "This video is available to this channel's members on level: Supporter. Join this channel to get access to members-only content and other exclusive perks.",
+                },
+              };
+            },
+            async getInfo() {
+              return {
+                playability_status: {
+                  status: "UNPLAYABLE",
+                  reason: "Join this channel to get access to members-only content.",
+                },
+                streaming_data: {
+                  adaptive_formats: [
+                    {
+                      itag: 137,
+                      init_range: { start: 0, end: 231 },
+                      index_range: { start: 232, end: 303 },
+                    },
+                    {
+                      itag: 140,
+                      init_range: { start: 0, end: 231 },
+                      index_range: { start: 232, end: 303 },
+                    },
+                  ],
+                },
+                basic_info: { category: "Education", is_family_safe: true },
+                watch_next_feed: [],
+                storyboards: null,
+                captions: null,
+              };
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
+
+      const mockYtDlp: YtDlpRunner = {
+        async isBgutilAvailable() { return false; },
+        async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+          extractCalls.push(useAuth);
+          if (!useAuth) {
+            throw new Error("Anonymous Tier 1b should have been skipped!");
+          }
+          return {
+            id: videoId,
+            title: "Members-Only Exclusive",
+            duration: 180,
+            channel: "Creator",
+            channel_id: "UC1234567890123456789012",
+            formats: [
+              {
+                format_id: "137",
+                ext: "mp4",
+                protocol: "https",
+                container: "mp4_dash",
+                vcodec: "avc1.640028",
+                acodec: "none",
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                tbr: 2500,
+                filesize: mp4Bytes.byteLength,
+                url: `https://rr1---sn-test.googlevideo.com/videoplayback?itag=137&dur=180.000&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+              },
+              {
+                format_id: "140",
+                ext: "m4a",
+                protocol: "https",
+                container: "m4a_dash",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                tbr: 128,
+                asr: 44100,
+                audio_channels: 2,
+                filesize: mp4Bytes.byteLength,
+                url: `https://rr1---sn-test.googlevideo.com/videoplayback?itag=140&dur=180.000&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+              },
+            ],
+          };
+        },
+        async downloadFormat() {
+          downloadCalls++;
+          throw new Error("Tier 3 should not be called");
+        },
+      };
+
+      const app = createApp(makeTestConfig(tmpDir, true), {
+        logger: noopLogger,
+        ytDlp: mockYtDlp,
+        innertube: membersOnlyInnertube,
+      });
+
+      const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membOk12345"));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("x-steadytube-tier")).toBe("2");
+      // Stopped after first InnerTube client (VISIONOS), skipped anonymous Tier 1b, went straight to Tier 2
+      expect(basicInfoClients).toEqual(["VISIONOS"]);
+      expect(extractCalls).toEqual([true]);
+      expect(downloadCalls).toBe(0);
+
+      app.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("eligible member with HLS-only Tier 2 formats escalates to Tier 3 instead of returning 403", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-memb-t3ok-"));
+    try {
+      const makeBox = (type: string, len: number, fillByte: number) => {
+        const b = new Uint8Array(8 + len);
+        new DataView(b.buffer).setUint32(0, b.byteLength, false);
+        for (let i = 0; i < 4; i++) b[4 + i] = type.charCodeAt(i);
+        b.fill(fillByte, 8);
+        return b;
+      };
+      const ftyp = makeBox("ftyp", 16, 1);
+      const moov = makeBox("moov", 120, 2);
+      const moof = makeBox("moof", 40, 5);
+      const mdat = makeBox("mdat", 200, 4);
+      const fragSize = moof.byteLength + mdat.byteLength;
+      const sidx = new Uint8Array(8 + 24 + 12);
+      const sv = new DataView(sidx.buffer);
+      sv.setUint32(0, sidx.byteLength, false);
+      sidx.set([0x73, 0x69, 0x64, 0x78], 4);
+      sv.setUint32(12, 1, false);
+      sv.setUint32(16, 1000, false);
+      sv.setUint16(30, 1, false);
+      sv.setUint32(32, fragSize & 0x7fffffff, false);
+      sv.setUint32(36, 1000, false);
+      const mp4Bytes = new Uint8Array(ftyp.byteLength + moov.byteLength + sidx.byteLength + fragSize);
+      let off = 0;
+      for (const part of [ftyp, moov, sidx, moof, mdat]) {
+        mp4Bytes.set(part, off);
+        off += part.byteLength;
+      }
+      const extractCalls: boolean[] = [];
+      const downloadedSelectors: string[] = [];
+
+      const membersOnlyInnertube = {
+        async getClient() {
+          return {
+            async getBasicInfo() {
+              return {
+                playability_status: {
+                  status: "UNPLAYABLE",
+                  reason: "Join this channel to get access to members-only content.",
+                },
+              };
+            },
+            async getInfo() {
+              return {
+                playability_status: {
+                  status: "UNPLAYABLE",
+                  reason: "Join this channel to get access to members-only content.",
+                },
+              };
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
+
+      const mockYtDlp: YtDlpRunner = {
+        async isBgutilAvailable() { return false; },
+        async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+          extractCalls.push(useAuth);
+          if (!useAuth) {
+            throw new YtDlpError("Join this channel to get access to members-only content.", "members_only", "", 1);
+          }
+          // Signed-in member extraction succeeds, but only exposes HLS tracks (no direct DASH/MP4 URLs)
+          return {
+            id: videoId,
+            title: "Members-Only HLS Video",
+            duration: 120,
+            availability: "subscriber_only",
+            channel: "Creator",
+            channel_id: "UC1234567890123456789012",
+            formats: [
+              {
+                format_id: "232",
+                ext: "mp4",
+                protocol: "m3u8_native",
+                vcodec: "avc1.64001f",
+                acodec: "none",
+                width: 1280,
+                height: 720,
+                fps: 30,
+                tbr: 1500,
+                filesize: mp4Bytes.byteLength,
+                url: "https://manifest.googlevideo.com/api/manifest/hls_playlist/232.m3u8",
+              },
+              {
+                format_id: "234",
+                ext: "m4a",
+                protocol: "m3u8_native",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                tbr: 128,
+                asr: 44100,
+                audio_channels: 2,
+                filesize: mp4Bytes.byteLength,
+                url: "https://manifest.googlevideo.com/api/manifest/hls_playlist/234.m3u8",
+              },
+            ],
+          };
+        },
+        async downloadFormat(_id, selector, outputPath, { useAuth }) {
+          expect(useAuth).toBe(true);
+          downloadedSelectors.push(selector);
+          fs.writeFileSync(outputPath, mp4Bytes);
+          return outputPath;
+        },
+      };
+
+      const app = createApp(makeTestConfig(tmpDir, true), {
+        logger: noopLogger,
+        ytDlp: mockYtDlp,
+        innertube: membersOnlyInnertube,
+      });
+
+      const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membHls1234"));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("x-steadytube-tier")).toBe("3");
+      expect(downloadedSelectors).toEqual(["232", "234"]);
+      expect(extractCalls.every((u) => u === true)).toBe(true);
+
+      app.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("members-only video with Tier 2 disabled fails immediately with 403 without calling Tier 3", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-memb-not2-"));
+    try {
+      // Subcase A: Detected in Tier 1a (InnerTube) -> zero yt-dlp extract or download calls
+      {
+        const extractCalls: boolean[] = [];
+        let downloadCalls = 0;
+
+        const membersOnlyInnertube = {
+          async getClient() {
+            return {
+              async getBasicInfo() {
+                return {
+                  playability_status: {
+                    status: "UNPLAYABLE",
+                    reason: "Join this channel to get access to members-only content.",
+                  },
+                };
+              },
+              async getInfo() {
+                return {
+                  playability_status: {
+                    status: "UNPLAYABLE",
+                    reason: "Join this channel to get access to members-only content.",
+                  },
+                };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider;
+
+        const app = createApp(makeTestConfig(tmpDir, false), {
+          logger: noopLogger,
+          innertube: membersOnlyInnertube,
+          ytDlp: {
+            async isBgutilAvailable() { return false; },
+            async extractVideoInfo(_id, { useAuth }) {
+              extractCalls.push(useAuth);
+              throw new Error("Should not call yt-dlp");
+            },
+            async downloadFormat() {
+              downloadCalls++;
+              throw new Error("Should not call Tier 3");
+            },
+          },
+        });
+
+        const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membNoT2001"));
+        expect(res.status).toBe(403);
+        const body = (await res.json()) as { error: string };
+        expect(body.error).toContain("members-only");
+        expect(extractCalls).toEqual([]);
+        expect(downloadCalls).toBe(0);
+
+        app.stop();
+      }
+
+      // Subcase B: Detected in Tier 1b (anonymous yt-dlp) when Tier 1a is unavailable -> no Tier 3
+      {
+        const extractCalls: boolean[] = [];
+        let downloadCalls = 0;
+
+        const app = createApp(makeTestConfig(tmpDir, false), {
+          logger: noopLogger,
+          innertube: makeMockInnertube(),
+          ytDlp: {
+            async isBgutilAvailable() { return false; },
+            async extractVideoInfo(_id, { useAuth }) {
+              extractCalls.push(useAuth);
+              throw new YtDlpError(
+                "ERROR: [youtube] membNoT2002: This video is available to this channel's members on level: VIP. Join this channel to get access to members-only content and other exclusive perks.",
+                "members_only",
+                "members-only",
+                1,
+              );
+            },
+            async downloadFormat() {
+              downloadCalls++;
+              throw new Error("Should not call Tier 3");
+            },
+          },
+        });
+
+        const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membNoT2002"));
+        expect(res.status).toBe(403);
+        const body = (await res.json()) as { error: string };
+        expect(body.error).toContain("This video is available to this channel's members");
+        expect(body.error.startsWith("ERROR:")).toBe(false);
+        expect(extractCalls).toEqual([false]);
+        expect(downloadCalls).toBe(0);
+
+        app.stop();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("members-only video with Tier 2 enabled where Tier 2 also fails short-circuits with 403/404 without calling Tier 3", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-memb-t2fail-"));
+    try {
+      // Subcase A: Tier 1a detects members-only -> Tier 2 fails with members_only -> skips Tier 3, returns 403
+      {
+        const extractCalls: boolean[] = [];
+        let downloadCalls = 0;
+
+        const membersOnlyInnertube = {
+          async getClient() {
+            return {
+              async getBasicInfo() {
+                return {
+                  playability_status: {
+                    status: "UNPLAYABLE",
+                    reason:
+                      "This video is available to this channel's members on level: VIP. Join this channel to get access to members-only content.",
+                  },
+                };
+              },
+              async getInfo() {
+                return {
+                  playability_status: {
+                    status: "UNPLAYABLE",
+                    reason: "Join this channel to get access to members-only content.",
+                  },
+                };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider;
+
+        const app = createApp(makeTestConfig(tmpDir, true), {
+          logger: noopLogger,
+          innertube: membersOnlyInnertube,
+          ytDlp: {
+            async isBgutilAvailable() { return false; },
+            async extractVideoInfo(_id, { useAuth }) {
+              extractCalls.push(useAuth);
+              throw new YtDlpError(
+                "ERROR: [youtube] membFail001: This video is available to this channel's members on level: VIP. Join this channel to get access to members-only content and other exclusive perks.",
+                "members_only",
+                "members-only",
+                1,
+              );
+            },
+            async downloadFormat() {
+              downloadCalls++;
+              throw new Error("Should not call Tier 3");
+            },
+          },
+        });
+
+        const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membFail001"));
+        expect(res.status).toBe(403);
+        const body = (await res.json()) as { error: string };
+        expect(body.error).toContain("channel's members on level: VIP");
+        expect(extractCalls).toEqual([true]); // Tier 1b skipped, Tier 2 tried once
+        expect(downloadCalls).toBe(0);
+
+        app.stop();
+      }
+
+      // Subcase B: Tier 1b fails with members_only -> Tier 2 fails with auth_required -> skips Tier 3, returns 403
+      {
+        const extractCalls: boolean[] = [];
+        let downloadCalls = 0;
+
+        const app = createApp(makeTestConfig(tmpDir, true), {
+          logger: noopLogger,
+          innertube: makeMockInnertube(),
+          ytDlp: {
+            async isBgutilAvailable() { return false; },
+            async extractVideoInfo(_id, { useAuth }) {
+              extractCalls.push(useAuth);
+              if (!useAuth) {
+                throw new YtDlpError(
+                  "ERROR: [youtube] membFail002: Join this channel to get access to members-only content.",
+                  "members_only",
+                  "members-only",
+                  1,
+                );
+              }
+              throw new YtDlpError(
+                "ERROR: [youtube] membFail002: Sign in to view this video.",
+                "auth_required",
+                "sign in",
+                1,
+              );
+            },
+            async downloadFormat() {
+              downloadCalls++;
+              throw new Error("Should not call Tier 3");
+            },
+          },
+        });
+
+        const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membFail002"));
+        expect(res.status).toBe(403);
+        expect(extractCalls).toEqual([false, true]);
+        expect(downloadCalls).toBe(0);
+
+        app.stop();
+      }
+
+      // Subcase C: Tier 1b fails with bot_check -> Tier 2 fails with unavailable -> skips Tier 3, returns 404 on video & dash routes
+      {
+        const extractCalls: boolean[] = [];
+        let downloadCalls = 0;
+
+        const app = createApp(makeTestConfig(tmpDir, true), {
+          logger: noopLogger,
+          innertube: makeMockInnertube(),
+          ytDlp: {
+            async isBgutilAvailable() { return false; },
+            async extractVideoInfo(_id, { useAuth }) {
+              extractCalls.push(useAuth);
+              if (!useAuth) {
+                throw new YtDlpError("Sign in to confirm you're not a bot", "bot_check", "bot", 1);
+              }
+              throw new YtDlpError(
+                "ERROR: [youtube] unavail0001: Video unavailable. This video has been removed.",
+                "unavailable",
+                "unavailable",
+                1,
+              );
+            },
+            async downloadFormat() {
+              downloadCalls++;
+              throw new Error("Should not call Tier 3");
+            },
+          },
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/unavail0001"));
+        expect(vidRes.status).toBe(404);
+        const vidBody = (await vidRes.json()) as { error: string };
+        expect(vidBody.error).toContain("Video unavailable");
+        expect(extractCalls).toEqual([false, true]);
+        expect(downloadCalls).toBe(0);
+
+        const dashRes = await app.fetch(
+          new Request("http://127.0.0.1:8787/api/manifest/dash/id/unavail0001"),
+        );
+        expect(dashRes.status).toBe(404);
+        expect(downloadCalls).toBe(0);
+
+        app.stop();
+      }
+
+      // Subcase D: Known members-only video where Tier 2 throws a timeout skips Tier 3 and preserves timeout (500)
+      {
+        const extractCalls: boolean[] = [];
+        let downloadCalls = 0;
+
+        const membersOnlyInnertube = {
+          async getClient() {
+            return {
+              async getBasicInfo() {
+                return {
+                  playability_status: {
+                    status: "UNPLAYABLE",
+                    reason: "Join this channel to get access to members-only content.",
+                  },
+                };
+              },
+              async getInfo() {
+                return {
+                  playability_status: {
+                    status: "UNPLAYABLE",
+                    reason: "Join this channel to get access to members-only content.",
+                  },
+                };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider;
+
+        const app = createApp(makeTestConfig(tmpDir, true), {
+          logger: noopLogger,
+          innertube: membersOnlyInnertube,
+          ytDlp: {
+            async isBgutilAvailable() { return false; },
+            async extractVideoInfo(_id, { useAuth }) {
+              extractCalls.push(useAuth);
+              throw new YtDlpError("yt-dlp timed out after 10000ms", "timeout", "", null);
+            },
+            async downloadFormat() {
+              downloadCalls++;
+              throw new Error("Should not call Tier 3");
+            },
+          },
+        });
+
+        const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membTimeout1"));
+        expect(res.status).toBe(500);
+        const body = (await res.json()) as { error: string };
+        expect(body.error).toContain("timed out");
+        expect(extractCalls).toEqual([true]);
+        expect(downloadCalls).toBe(0);
+
+        app.stop();
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
