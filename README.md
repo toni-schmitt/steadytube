@@ -2,14 +2,25 @@
 
 **Make stock FreeTube just work.**
 
-SteadyTube is a tiny background helper on your computer that keeps **FreeTube** playing 4K YouTube videos smoothly — without IPv6 bot blocks, SABR buffering loops, flaky public Invidious servers, or switching to a web browser.
+SteadyTube is a tiny background helper on your computer that keeps **FreeTube** playing YouTube videos smoothly — without SABR buffering loops, flaky public Invidious servers, switching to a web browser, or IPv6 bot blocks.
 
-- **Works with stock FreeTube** — no fork, no browser extension, SponsorBlock stays intact
-- **100% local & privacy-first** — browsing, search, channels, comments, and RSS subscriptions never leave your machine to a third-party server and never touch cookies
-- **Pinned to IPv4** — avoids residential IPv6 *"YouTube has blocked your IP"* bans automatically
 - **Silent fallback** — if a video ever hits a bot-check, age gate, or mid-video `403`, SteadyTube recovers in the background without popping up errors
+- **Watch members-only videos in FreeTube** — support creators with YouTube channel memberships? Enable the optional signed-in Tier 2 profile to play your members-only videos directly in FreeTube while keeping all normal browsing and public videos 100% anonymous
+- **Works with stock FreeTube** — no fork, no browser extension, SponsorBlock stays intact
+- **100% local & privacy-first** — browsing, search, channels, comments, and RSS subscriptions go straight from your machine to YouTube with no third-party Invidious server and no cookies
+- **Pinned to IPv4** — avoids residential IPv6 *"YouTube has blocked your IP"* bans automatically
 
 ---
+
+## Real-World Results from my own usage
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/usage-stats-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/usage-stats-light.svg" />
+  <img alt="SteadyTube Real-World Usage Stats (Nov 21 – Dec 5, 2026): 176 of 177 playback attempts succeeded (99.4%), 76 of 77 mid-video drops recovered silently (98.7%, 17 of 17 since v0.2.0), ~1.0 s typical start, and 0 mid-video stalls across 13,903 chunks after the Nov 28 v0.2.0 release (down from 58 before)." src="docs/usage-stats-light.svg" />
+</picture>
+
+> Note: This is my **own usage** derived from the logs. SteadyTube **never sends any usage statistics anywhere**.
 
 ## How It Works
 
@@ -25,19 +36,19 @@ flowchart LR
 
 ### Automatic Playback Recovery
 
-SteadyTube always tries **anonymous playback first** and never marks videos as watched. It only steps down the ladder if YouTube blocks a stream:
+SteadyTube always tries **anonymous playback first**. It only steps down the ladder if YouTube blocks or throttles a stream:
 
 ```mermaid
 flowchart TD
     Play(["You click a video in FreeTube"]) --> T1["Tier 1 — Fast Anonymous IPv4<br/>Direct 1080p / 4K streams, zero cookies"]
     T1 -->|"Works (default)"| Watch(["Plays smoothly in FreeTube"])
-    T1 -->|"Bot check, age gate, or 403"| T2["Tier 2 — Optional Side-Account Fallback<br/>Isolated Firefox profile, never marks watched"]
+    T1 -->|"Members-only, bot check, age gate, or 403"| T2["Tier 2 — <b>Optional</b> Signed-In Fallback<br/>Isolated Firefox profile, never marks watched"]
     T2 -->|"Works"| Watch
     T2 -->|"Still blocked or throttled"| T3["Tier 3 — Local Temporary Buffer<br/>Downloads to cache, streams locally, auto-cleans"]
     T3 --> Watch
 
     style T1 fill:#2a9d8f,color:#fff,stroke:none
-    style T2 fill:#e9c46a,color:#1d1d1d,stroke:none
+    style T2 fill:#e9c46a,color:#1d1d1d,stroke:#8a6a14,stroke-width:2px,stroke-dasharray:5 5
     style T3 fill:#f4a261,color:#1d1d1d,stroke:none
 ```
 
@@ -50,8 +61,6 @@ flowchart TD
 ```sh
 brew install toni-schmitt/tap/steadytube
 ```
-
-*(Installs SteadyTube along with `yt-dlp`, `deno`, and `ffmpeg` automatically — no Bun runtime required.)*
 
 ### 2. Start in the background
 
@@ -67,24 +76,28 @@ Open **FreeTube → Settings**:
 
 | Setting | Location | Value |
 | --- | --- | --- |
-| **Preferred API Backend** | General Settings | `Invidious API` |
-| **Invidious Instance** | General Settings | `http://127.0.0.1:8787` |
-| **Revert to non-preferred backend on failure** | General Settings | **ON** |
-| **Fetch Subscriptions Using RSS Feeds** | Subscription Settings | **ON** |
-| **Default Video Format** | Player Settings | `DASH Formats` |
+| **Revert to non-preferred backend on failure** | General | **ON** |
+| **Preferred API Backend** | General | `Invidious API` |
+| **Current Invidious Instance** | General | `http://127.0.0.1:8787` |
+| **Set current instance as default** | General | Press the button once |
+| **Default media format** | Player | `DASH formats` |
+| **Fetch Feeds from RSS** | Subscription | **ON** |
 
 That's it — refresh your subscriptions and play any video!
 
-> **Note:** SteadyTube is designed for normal YouTube videos (VODs), channels, search, comments, and RSS subscriptions — not livestreams.
+> **Note:** SteadyTube is designed for normal YouTube videos (VODs), channels, search, comments, and RSS subscriptions. Please feel free to open an issue if you wish to see support for livestreams, Trending/Popular feeds, or Windows. *(DRM-protected YouTube Movies & Shows are not supported.)*
 
 ---
 
 ## Optional & Advanced Setup
 
 <details>
-<summary><strong>Optional: Automatic side-account fallback for age-gated or bot-checked videos (Tier 2)</strong></summary>
+<summary><strong>Optional: Signed-in fallback for members-only, age-gated, or bot-checked videos (Tier 2)</strong></summary>
 
-Tier 2 is **off by default** — most videos play completely anonymously on Tier 1. Enabling Tier 2 lets SteadyTube silently recover from age-restricted videos or sudden IP bot-checks without touching your everyday browser.
+Tier 2 is **off by default** — all browsing and normal public videos stay completely anonymous on Tier 1. Enabling Tier 2 lets SteadyTube:
+
+- **Play members-only & paywalled videos inside FreeTube** — if you support creators with YouTube channel memberships, SteadyTube detects members-only videos immediately and escalates straight to your signed-in Tier 2 profile (returning a clean `403` without unnecessary buffering if that account doesn't have membership access).
+- **Silently recover** from age-restricted videos, sudden IP bot-checks, or playback errors without touching your everyday browser.
 
 **Why a separate Firefox profile?**
 - YouTube invalidates cookies when you browse interactively in the same profile. A dedicated profile that you only open once to sign in stays valid for months.
@@ -96,7 +109,7 @@ Tier 2 is **off by default** — most videos play completely anonymously on Tier
    ```sh
    /Applications/Firefox.app/Contents/MacOS/firefox -CreateProfile "yt-fallback"
    ```
-2. Open **only** that profile and sign into a YouTube side-account:
+2. Open **only** that profile and sign into your YouTube account (either a side-account, or the account that holds your channel memberships):
    ```sh
    /Applications/Firefox.app/Contents/MacOS/firefox -P "yt-fallback" --no-remote
    ```
@@ -162,6 +175,13 @@ brew uninstall steadytube
   "port": 8787,
   "allowRemoteBind": false,
   "logLevel": "info",
+  "cacheDir": "~/Library/Caches/steadytube",
+  "logDir": "~/Library/Logs/steadytube",
+  "binaries": {
+    "ytDlp": "yt-dlp",
+    "deno": "deno",
+    "ffmpeg": "ffmpeg"
+  },
   "playback": {
     "videoCacheTtlSec": 1800,
     "ytDlpTimeoutMs": 25000,
@@ -182,11 +202,13 @@ brew uninstall steadytube
   },
   "rss": {
     "cacheTtlSec": 300,
+    "negativeCacheTtlSec": 60,
     "maxConcurrentUpstream": 32
   },
   "thumbnails": {
     "cacheTtlSec": 1800,
-    "maxEntries": 1000
+    "maxEntries": 1000,
+    "maxEntryBytes": 2097152
   }
 }
 ```
