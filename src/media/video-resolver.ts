@@ -438,11 +438,17 @@ export function extractInnertubeMembersOnlyReason(playability: unknown): string 
       : typeof errorScreen?.constructor?.type === "string"
         ? errorScreen.constructor.type
         : "";
+  const isYpcPaywallScreen =
+    errorScreenType === "PlayerLegacyDesktopYpcOffer" ||
+    errorScreenType === "PlayerLegacyDesktopYpcTrailer" ||
+    errorScreenType === "YpcTrailer";
 
   if (errorScreen && typeof errorScreen === "object") {
     pushText(errorScreen.reason);
     pushText(errorScreen.subreason);
-    pushText(errorScreen.title);
+    if (!isYpcPaywallScreen) {
+      pushText(errorScreen.title);
+    }
     pushText(errorScreen.description);
     pushText(errorScreen.offer_headline);
     pushText(errorScreen.offer_description);
@@ -455,10 +461,6 @@ export function extractInnertubeMembersOnlyReason(playability: unknown): string 
   }
 
   const combined = reasonParts.join(" ").trim();
-  const isYpcPaywallScreen =
-    errorScreenType === "PlayerLegacyDesktopYpcOffer" ||
-    errorScreenType === "PlayerLegacyDesktopYpcTrailer" ||
-    errorScreenType === "YpcTrailer";
   const isExplicitPaywallStatus = status === "MEMBERS_ONLY" || status === "PURCHASE_REQUIRED";
 
   if (
@@ -472,10 +474,11 @@ export function extractInnertubeMembersOnlyReason(playability: unknown): string 
       textOf(errorScreen?.subreason).trim() ||
       textOf(errorScreen?.content?.title).trim() ||
       textOf(errorScreen?.content?.description).trim() ||
-      textOf(errorScreen?.title).trim() ||
-      textOf(errorScreen?.description).trim() ||
       textOf(errorScreen?.offer_description).trim() ||
       textOf(errorScreen?.video_message).trim() ||
+      textOf(errorScreen?.offer_headline).trim() ||
+      (!isYpcPaywallScreen ? textOf(errorScreen?.title).trim() : "") ||
+      textOf(errorScreen?.description).trim() ||
       "This video requires channel membership or purchase."
     );
   }

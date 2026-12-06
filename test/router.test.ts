@@ -2336,10 +2336,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         reason: "",
         error_screen: {
           type: "PlayerLegacyDesktopYpcOffer",
-          offer_description: "Rent or buy to watch",
+          title: "Example movie",
+          offer_description: "Purchase required to watch this video.",
         },
       }),
-    ).toBe("Rent or buy to watch");
+    ).toBe("Purchase required to watch this video.");
     expect(
       extractInnertubeMembersOnlyReason({
         status: "PURCHASE_REQUIRED",
