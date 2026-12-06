@@ -4,8 +4,8 @@
 
 SteadyTube is a tiny background helper on your computer that keeps **FreeTube** playing YouTube videos smoothly — without SABR buffering loops, flaky public Invidious servers, switching to a web browser, or IPv6 bot blocks.
 
-- **Silent fallback** — if a video ever hits a bot-check, age gate, or mid-video `403`, SteadyTube tries to recover automatically in the background without popping up errors
-- **Watch members-only videos in FreeTube** — support creators with YouTube channel memberships? Enable the optional signed-in Tier 2 profile to play your members-only videos directly in FreeTube while keeping all browsing cookie-free and starting public videos anonymously
+- **Silent fallback** — if a video ever hits a bot-check, age gate, or mid-video `403`, SteadyTube recovers in the background without popping up errors
+- **Watch members-only videos in FreeTube** — support creators with YouTube channel memberships? Enable the optional signed-in Tier 2 profile to play your members-only videos directly in FreeTube while keeping all normal browsing and public videos 100% anonymous
 - **Works with stock FreeTube** — no fork, no browser extension, SponsorBlock stays intact
 - **100% local & privacy-first** — browsing, search, channels, comments, and RSS subscriptions go straight from your machine to YouTube with no third-party Invidious server and no cookies
 - **Pinned to IPv4** — avoids residential IPv6 *"YouTube has blocked your IP"* bans automatically
@@ -20,23 +20,23 @@ SteadyTube is a tiny background helper on your computer that keeps **FreeTube** 
   <img alt="SteadyTube Real-World Usage Stats (Nov 21 – Dec 5, 2026): 176 of 177 playback attempts succeeded (99.4%), 76 of 77 mid-video drops recovered silently (98.7%, 17 of 17 since v0.2.0), ~1.0 s typical start, and 0 mid-video stalls across 13,903 chunks after the Nov 28 v0.2.0 release (down from 58 before)." src="docs/usage-stats-light.svg" />
 </picture>
 
-> **Note:** These results come from my own local logs. SteadyTube **never sends any telemetry anywhere**.
+> Note: This is my **own usage** derived from the logs. SteadyTube **never sends any usage statistics anywhere**.
 
 ## How It Works
 
 ```mermaid
 flowchart LR
     FT["FreeTube<br/>(stock app)"] <-->|"http://127.0.0.1:8787<br/>(Invidious API)"| ST["SteadyTube<br/>(runs quietly in background)"]
-    ST <-->|"IPv4 only<br/>(anonymous by default)"| YT["YouTube<br/>Video • Search • Channels • RSS"]
+    ST <-->|"IPv4 only<br/>(anonymous)"| YT["YouTube<br/>Video • Search • Channels • RSS"]
 
-    style FT fill:#c92a35,color:#fff,stroke:none
-    style ST fill:#1f7a73,color:#fff,stroke:none
+    style FT fill:#e63946,color:#fff,stroke:none
+    style ST fill:#2a9d8f,color:#fff,stroke:none
     style YT fill:#264653,color:#fff,stroke:none
 ```
 
 ### Automatic Playback Recovery
 
-SteadyTube always tries **anonymous playback first**. It only steps down the ladder if YouTube blocks or throttles a stream (skipping Tier 2 if you leave it off):
+SteadyTube always tries **anonymous playback first**. It only steps down the ladder if YouTube blocks or throttles a stream:
 
 ```mermaid
 flowchart TD
@@ -47,7 +47,7 @@ flowchart TD
     T2 -->|"Still blocked or throttled"| T3["Tier 3 — Local Temporary Buffer<br/>Downloads to cache, streams locally, auto-cleans"]
     T3 --> Watch
 
-    style T1 fill:#1f7a73,color:#fff,stroke:none
+    style T1 fill:#2a9d8f,color:#fff,stroke:none
     style T2 fill:#e9c46a,color:#1d1d1d,stroke:#8a6a14,stroke-width:2px,stroke-dasharray:5 5
     style T3 fill:#f4a261,color:#1d1d1d,stroke:none
 ```
@@ -94,7 +94,7 @@ That's it — refresh your subscriptions and play any video!
 <details>
 <summary><strong>Optional: Signed-in fallback for members-only, age-gated, or bot-checked videos (Tier 2)</strong></summary>
 
-Tier 2 is **off by default** — all browsing is always cookie-free, and public videos start anonymously on Tier 1. Enabling Tier 2 lets SteadyTube:
+Tier 2 is **off by default** — all browsing and normal public videos stay completely anonymous on Tier 1. Enabling Tier 2 lets SteadyTube:
 
 - **Play members-only & paywalled videos inside FreeTube** — if you support creators with YouTube channel memberships, SteadyTube detects members-only videos immediately and escalates straight to your signed-in Tier 2 profile (returning a clean `403` without unnecessary buffering if that account doesn't have membership access).
 - **Silently recover** from age-restricted videos, sudden IP bot-checks, or playback errors without touching your everyday browser.
@@ -137,7 +137,7 @@ Tier 2 is **off by default** — all browsing is always cookie-free, and public 
 <details>
 <summary><strong>Optional: PO-token helper (bgutil-ytdlp-pot-provider)</strong></summary>
 
-If you install the [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) `yt-dlp` plugin and run its local HTTP server on `http://127.0.0.1:4416`, SteadyTube automatically detects the server and passes its address to `yt-dlp`. If the server isn't running, SteadyTube skips it after a short local check.
+If you install the [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) `yt-dlp` plugin and run its local HTTP server on `http://127.0.0.1:4416`, SteadyTube automatically detects the server and passes its address to `yt-dlp`. If the server isn't running, SteadyTube skips it with zero delay.
 
 </details>
 
@@ -167,7 +167,7 @@ brew uninstall steadytube
 ```
 
 <details>
-<summary>Common <code>config.json</code> options (with defaults)</summary>
+<summary>All available <code>config.json</code> options (with defaults)</summary>
 
 ```json
 {
@@ -175,6 +175,13 @@ brew uninstall steadytube
   "port": 8787,
   "allowRemoteBind": false,
   "logLevel": "info",
+  "cacheDir": "~/Library/Caches/steadytube",
+  "logDir": "~/Library/Logs/steadytube",
+  "binaries": {
+    "ytDlp": "yt-dlp",
+    "deno": "deno",
+    "ffmpeg": "ffmpeg"
+  },
   "playback": {
     "videoCacheTtlSec": 1800,
     "ytDlpTimeoutMs": 25000,
@@ -195,11 +202,13 @@ brew uninstall steadytube
   },
   "rss": {
     "cacheTtlSec": 300,
+    "negativeCacheTtlSec": 60,
     "maxConcurrentUpstream": 32
   },
   "thumbnails": {
     "cacheTtlSec": 1800,
-    "maxEntries": 1000
+    "maxEntries": 1000,
+    "maxEntryBytes": 2097152
   }
 }
 ```
