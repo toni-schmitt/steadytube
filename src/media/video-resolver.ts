@@ -286,6 +286,29 @@ function makeRangeKey(itag: number, isDrc: boolean, lang?: string | null): strin
   return `${itag}:${isDrc ? "drc" : "std"}:${(lang || "").toLowerCase()}`;
 }
 
+const AUDIO_TRACK_LANG_RE = /^([A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*)(?:\.|$)/;
+const XTAGS_LANG_RE = /(?:^|:)lang=([A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*)(?:$|:)/;
+
+function resolveAudioLanguage(
+  language?: string | null,
+  audioTrackId?: string | null,
+  xtags?: string | null,
+): string | undefined {
+  if (typeof language === "string") {
+    const trimmed = language.trim();
+    if (trimmed) return trimmed;
+  }
+  if (typeof audioTrackId === "string") {
+    const match = AUDIO_TRACK_LANG_RE.exec(audioTrackId.trim());
+    if (match?.[1]) return match[1];
+  }
+  if (typeof xtags === "string") {
+    const match = XTAGS_LANG_RE.exec(xtags);
+    if (match?.[1]) return match[1];
+  }
+  return undefined;
+}
+
 function isVisionOsClientUrl(url?: string): boolean {
   if (!url) return false;
   try {
@@ -2905,6 +2928,8 @@ export class VideoResolver {
         out.audioQuality = String(fmt.audio_quality || inferAudioQuality(Number(fmt.bitrate) / 1000));
         out.audioSampleRate = String(fmt.audio_sample_rate || 48000);
         out.audioChannels = Number(fmt.audio_channels) || 2;
+        const audioLang = resolveAudioLanguage(fmt.language, fmt.audio_track?.id, xtagsVal);
+        if (audioLang) out.language = audioLang;
       }
 
       adaptiveFormats.push(out);
@@ -3385,6 +3410,8 @@ export class VideoResolver {
         out.audioQuality = inferAudioQuality(fmt.abr || fmt.tbr, fmt.format_note);
         out.audioSampleRate = String(fmt.asr || 48000);
         out.audioChannels = Number(fmt.audio_channels) || 2;
+        const audioLang = resolveAudioLanguage(fmt.language, undefined, meta.xtags);
+        if (audioLang) out.language = audioLang;
       }
 
       adaptiveFormats.push(out);
@@ -3993,6 +4020,11 @@ export class VideoResolver {
           targetsByFid.set(audioFid, audioTarget);
           targetsByItag.set(aItag, audioTarget);
 
+          const audioLang = resolveAudioLanguage(
+            matchedAudioFmt?.language,
+            undefined,
+            effectiveAudioXtags,
+          );
           adaptiveFormats.push({
             index: audioRanges.index,
             init: audioRanges.init,
@@ -4019,6 +4051,7 @@ export class VideoResolver {
             audioQuality: "AUDIO_QUALITY_MEDIUM",
             audioSampleRate: String(matchedAudioFmt?.asr || 44100),
             audioChannels: Number(matchedAudioFmt?.audio_channels) || 2,
+            ...(audioLang ? { language: audioLang } : {}),
           });
 
           const captions = ytInfo ? this.collectCaptions(ytInfo, hints) : hints.captions;

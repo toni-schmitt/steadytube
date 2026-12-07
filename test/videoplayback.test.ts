@@ -4318,4 +4318,203 @@ describe("Mid-playback recovery state machine", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("DASH manifest emits separate lang-tagged audio AdaptationSets for multi-language videos (InnerTube and yt-dlp)", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-dash-lang-"));
+    try {
+      const mp4Bytes = makeMp4StreamBytes();
+      const webmFixture = makeWebmStreamBytes(200);
+
+      // 1) Fast InnerTube path with two audio languages (including audio_track.id fallback)
+      const multiLangInnertube = {
+        async getClient() {
+          return {
+            async getBasicInfo() {
+              return {
+                playability_status: { status: "OK" },
+                basic_info: {
+                  title: "Multi-Language Video",
+                  duration: 120,
+                  author: "Creator",
+                  channel_id: "UC1234567890123456789012",
+                },
+                streaming_data: {
+                  adaptive_formats: [
+                    {
+                      itag: 137,
+                      mime_type: 'video/mp4; codecs="avc1.640028"',
+                      width: 1920,
+                      height: 1080,
+                      fps: 30,
+                      bitrate: 2000000,
+                      content_length: mp4Bytes.byteLength,
+                      init_range: { start: 0, end: 231 },
+                      index_range: { start: 232, end: 303 },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=137&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+                    },
+                    {
+                      itag: 251,
+                      mime_type: 'audio/webm; codecs="opus"',
+                      bitrate: 128000,
+                      language: "en-US",
+                      audio_track: { id: "en-US.4", display_name: "English (US) original", audio_is_default: true },
+                      content_length: webmFixture.bytes.byteLength,
+                      init_range: { start: webmFixture.initStart, end: webmFixture.initEnd },
+                      index_range: { start: webmFixture.indexStart, end: webmFixture.indexEnd },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=251&dur=120&expire=1999999999&clen=${webmFixture.bytes.byteLength}`,
+                    },
+                    {
+                      itag: 249,
+                      mime_type: 'audio/webm; codecs="opus"',
+                      bitrate: 50000,
+                      language: "en-US",
+                      audio_track: { id: "en-US.4", display_name: "English (US) original", audio_is_default: true },
+                      content_length: webmFixture.bytes.byteLength,
+                      init_range: { start: webmFixture.initStart, end: webmFixture.initEnd },
+                      index_range: { start: webmFixture.indexStart, end: webmFixture.indexEnd },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=249&dur=120&expire=1999999999&clen=${webmFixture.bytes.byteLength}`,
+                    },
+                    {
+                      itag: 251,
+                      mime_type: 'audio/webm; codecs="opus"',
+                      bitrate: 128000,
+                      audio_track: { id: "es.3", display_name: "Spanish", audio_is_default: false },
+                      content_length: webmFixture.bytes.byteLength,
+                      init_range: { start: webmFixture.initStart, end: webmFixture.initEnd },
+                      index_range: { start: webmFixture.indexStart, end: webmFixture.indexEnd },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=251&dur=120&expire=1999999999&clen=${webmFixture.bytes.byteLength}`,
+                    },
+                  ],
+                },
+              };
+            },
+            async getInfo() {
+              return { streaming_data: { adaptive_formats: [] }, basic_info: {}, watch_next_feed: [] };
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
+
+      const unusedYtDlp: YtDlpRunner = {
+        async isBgutilAvailable() { return false; },
+        async extractVideoInfo() { throw new Error("should not call yt-dlp"); },
+        async downloadFormat() { throw new Error("unused"); },
+      };
+
+      const appIt = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+        logger: noopLogger,
+        ytDlp: unusedYtDlp,
+        innertube: multiLangInnertube,
+      });
+      const itRes = await appIt.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang01"));
+      expect(itRes.status).toBe(200);
+      const itMpd = await itRes.text();
+      const itAudioSets = [...itMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
+      expect(itAudioSets.length).toBe(2);
+      expect(itAudioSets[0]![1]).toContain('lang="en-US"');
+      expect(itAudioSets[0]![2]).toContain("itag=251");
+      expect(itAudioSets[0]![2]).toContain("itag=249");
+      expect(itAudioSets[0]![2]).not.toContain("es.3");
+      expect(itAudioSets[1]![1]).toContain('lang="es"');
+      expect(itAudioSets[1]![2]).toContain("es.3");
+      expect(itAudioSets[1]![2]).not.toContain("en-US");
+      const itRepIds = [...itMpd.matchAll(/<Representation\s+id="([^"]+)"/g)].map((m) => m[1]!);
+      expect(new Set(itRepIds).size).toBe(itRepIds.length);
+      appIt.stop();
+
+      // 2) yt-dlp path with two audio languages (explicit language field + xtags lang fallback)
+      const emptyInnertube = {
+        async getClient() {
+          return {
+            async getInfo() {
+              return {
+                streaming_data: {
+                  adaptive_formats: [
+                    { itag: 137, init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
+                    { itag: 140, language: "en", init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
+                    { itag: 140, language: "fr", init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
+                  ],
+                },
+                basic_info: {},
+                watch_next_feed: [],
+              };
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
+
+      const multiLangYtDlp: YtDlpRunner = {
+        async isBgutilAvailable() { return false; },
+        async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+          return {
+            id: videoId,
+            title: "Multi-Language yt-dlp Video",
+            duration: 120,
+            formats: [
+              {
+                format_id: "137",
+                ext: "mp4",
+                protocol: "https",
+                container: "mp4_dash",
+                vcodec: "avc1.640028",
+                acodec: "none",
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                tbr: 2000,
+                filesize: mp4Bytes.byteLength,
+                url: `https://rr1---sn-test.googlevideo.com/videoplayback?itag=137&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+              },
+              {
+                format_id: "140-0",
+                ext: "m4a",
+                protocol: "https",
+                container: "m4a_dash",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                tbr: 128,
+                language: "en",
+                filesize: mp4Bytes.byteLength,
+                url: `https://rr1---sn-test.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+              },
+              {
+                format_id: "140-1",
+                ext: "m4a",
+                protocol: "https",
+                container: "m4a_dash",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                tbr: 128,
+                filesize: mp4Bytes.byteLength,
+                url: `https://rr1---sn-test.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}&xtags=acont%3Ddubbed%3Alang%3Dfr`,
+              },
+            ],
+          };
+        },
+        async downloadFormat() { throw new Error("unused"); },
+      };
+
+      const appYt = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+        logger: noopLogger,
+        ytDlp: multiLangYtDlp,
+        innertube: emptyInnertube,
+      });
+      const ytRes = await appYt.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang02"));
+      expect(ytRes.status).toBe(200);
+      const ytMpd = await ytRes.text();
+      const ytAudioSets = [...ytMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
+      expect(ytAudioSets.length).toBe(2);
+      expect(ytAudioSets[0]![1]).toContain('lang="en"');
+      expect(ytAudioSets[0]![2]).toContain("fid=140-0");
+      expect(ytAudioSets[0]![2]).not.toContain("fid=140-1");
+      expect(ytAudioSets[1]![1]).toContain('lang="fr"');
+      expect(ytAudioSets[1]![2]).toContain("fid=140-1");
+      expect(ytAudioSets[1]![2]).not.toContain("fid=140-0");
+      appYt.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
