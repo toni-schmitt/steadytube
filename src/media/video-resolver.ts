@@ -3599,7 +3599,7 @@ export class VideoResolver {
     origin: string,
     hints: InnertubeMetaHints,
   ): Promise<ResolvedVideoRecord> {
-    const inflightKey = `${videoId}|${origin}`;
+    const inflightKey = videoId;
     const existingInflight = this.coldTier3Inflight.get(inflightKey);
     if (existingInflight) {
       return existingInflight;

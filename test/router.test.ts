@@ -2951,6 +2951,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
 
   test("rebinds cached and in-flight resolved video URLs to each caller's request origin", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-origin-vid-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       let extractCalls = 0;
       let releaseExtract!: () => void;
@@ -3009,7 +3010,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         reset() {},
       } as unknown as AnonymousInnertubeProvider;
 
-      const app = createApp(makeTestConfig(tmpDir, false), {
+      app = createApp(makeTestConfig(tmpDir, false), {
         logger: noopLogger,
         innertube: innertubeWithRecs,
         ytDlp: {
@@ -3120,15 +3121,15 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       expect(resA2.status).toBe(200);
       assertAllUrlsMatchOrigin(await resA2.json(), "http://127.0.0.1:8787");
       expect(extractCalls).toBe(1);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
-  test("prevents forged Host headers from poisoning cached video, search, channel search, and playlist responses when allowRemoteBind is enabled", async () => {
+  test("isolates cached video, search, channel search, and playlist origins across callers when allowRemoteBind is enabled", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-poison-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const makeVideoNode = (id: string, title: string) => ({
         type: "Video",
@@ -3266,7 +3267,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         host: "0.0.0.0",
         allowRemoteBind: true,
       };
-      const app = createApp(remoteConfig, {
+      app = createApp(remoteConfig, {
         logger: noopLogger,
         innertube: fakeInnertube,
         ytDlp: {
@@ -3388,21 +3389,25 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       expect((await app.fetch(new Request(`${evilOrigin}/api/v1/playlists/PLpoison123?index=50`))).status).toBe(200);
       expect((await app.fetch(new Request(`${evilOrigin}/api/v1/playlists/PLpoison123?index=150`))).status).toBe(200);
 
-      for (const idx of [51, 150, 6000]) {
+      for (const [idx, expectedCount] of [
+        [51, 100],
+        [150, 5],
+        [6000, 0],
+      ] as const) {
         const res = await app.fetch(new Request(`${lanOrigin}/api/v1/playlists/PLpoison123?index=${idx}`));
         expect(res.status).toBe(200);
         const text = await res.text();
         expect(text).not.toContain("evil.example");
         expect(text).not.toContain("steadytube.invalid");
         const json = JSON.parse(text) as any;
+        expect(json.videos.length).toBe(expectedCount);
         expect(json.authorThumbnails.every((t: any) => t.url.startsWith(`${lanOrigin}/ggpht/`))).toBe(true);
         for (const v of json.videos) {
           expect(v.videoThumbnails.every((t: any) => t.url.startsWith(`${lanOrigin}/vi/`))).toBe(true);
         }
       }
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
