@@ -366,18 +366,18 @@ export function loadConfig(overridePath?: string): AppConfig {
     fileConfig = parsed;
   }
 
-  const fileHost = readOptionalString(fileConfig, "host", "host", configPath);
   const envHost = readEnvNonEmptyString("STEADYTUBE_HOST", "host");
-  const host = (envHost ?? fileHost ?? "127.0.0.1").trim();
+  const host = (
+    envHost ??
+    readOptionalString(fileConfig, "host", "host", configPath) ??
+    "127.0.0.1"
+  ).trim();
 
-  const fileAllowRemoteBind = readOptionalBoolean(
-    fileConfig,
-    "allowRemoteBind",
-    "allowRemoteBind",
-    configPath,
-  );
   const envAllowRemoteBind = readEnvBoolean("STEADYTUBE_ALLOW_REMOTE_BIND", "allowRemoteBind");
-  const allowRemoteBind = envAllowRemoteBind ?? fileAllowRemoteBind ?? false;
+  const allowRemoteBind =
+    envAllowRemoteBind ??
+    readOptionalBoolean(fileConfig, "allowRemoteBind", "allowRemoteBind", configPath) ??
+    false;
 
   const isLoopbackHost =
     host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
@@ -387,21 +387,26 @@ export function loadConfig(overridePath?: string): AppConfig {
     );
   }
 
-  const filePort = readOptionalInt(fileConfig, "port", "port", configPath, 1, 65535);
   const envPort = readEnvPort("STEADYTUBE_PORT", "port");
-  const port = envPort ?? filePort ?? 8787;
+  const port = envPort ?? readOptionalInt(fileConfig, "port", "port", configPath, 1, 65535) ?? 8787;
 
-  const fileLogLevel = readOptionalLogLevel(fileConfig, "logLevel", "logLevel", configPath);
   const envLogLevel = readEnvLogLevel("STEADYTUBE_LOG_LEVEL", "logLevel");
-  const logLevel = envLogLevel ?? fileLogLevel ?? "info";
+  const logLevel =
+    envLogLevel ?? readOptionalLogLevel(fileConfig, "logLevel", "logLevel", configPath) ?? "info";
 
-  const fileCacheDir = readOptionalString(fileConfig, "cacheDir", "cacheDir", configPath);
   const envCacheDir = readEnvNonEmptyString("STEADYTUBE_CACHE_DIR", "cacheDir");
-  const cacheDir = expandHome(envCacheDir ?? fileCacheDir ?? getDefaultCacheDir());
+  const cacheDir = expandHome(
+    envCacheDir ??
+      readOptionalString(fileConfig, "cacheDir", "cacheDir", configPath) ??
+      getDefaultCacheDir(),
+  );
 
-  const fileLogDir = readOptionalString(fileConfig, "logDir", "logDir", configPath);
   const envLogDir = readEnvNonEmptyString("STEADYTUBE_LOG_DIR", "logDir");
-  const logDir = expandHome(envLogDir ?? fileLogDir ?? getDefaultLogDir());
+  const logDir = expandHome(
+    envLogDir ??
+      readOptionalString(fileConfig, "logDir", "logDir", configPath) ??
+      getDefaultLogDir(),
+  );
 
   const binariesFile = readOptionalObject(fileConfig, "binaries", "binaries", configPath);
   const configuredYtDlp = readOptionalString(binariesFile, "ytDlp", "binaries.ytDlp", configPath);
@@ -431,13 +436,6 @@ export function loadConfig(overridePath?: string): AppConfig {
     "playback.authFallback",
     configPath,
   );
-  const fileFirefoxProfile = readOptionalString(
-    authFile,
-    "firefoxProfile",
-    "playback.authFallback.firefoxProfile",
-    configPath,
-    true,
-  );
   const fileCookiesFromBrowser = readOptionalString(
     authFile,
     "cookiesFromBrowser",
@@ -452,7 +450,17 @@ export function loadConfig(overridePath?: string): AppConfig {
   );
 
   const envFirefoxProfile = process.env.STEADYTUBE_FIREFOX_PROFILE;
-  const firefoxProfile = (envFirefoxProfile ?? fileFirefoxProfile ?? "").trim();
+  const firefoxProfile = (
+    envFirefoxProfile ??
+    readOptionalString(
+      authFile,
+      "firefoxProfile",
+      "playback.authFallback.firefoxProfile",
+      configPath,
+      true,
+    ) ??
+    ""
+  ).trim();
   const cookiesFromBrowser = (fileCookiesFromBrowser ?? "firefox").trim();
   // Auto-enable auth fallback when firefoxProfile is explicitly provided unless enabled is explicitly false
   const authEnabled = fileAuthEnabled !== undefined

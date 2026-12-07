@@ -250,6 +250,46 @@ describe("config validation and loading", () => {
       const cfg = loadConfig(validCfgPath);
       expect(cfg.port).toBe(9090);
     });
+
+    // Valid env overrides succeed even when corresponding file values are invalid
+    const invalidEnvBackedCfg = writeConfigFile(
+      dir,
+      JSON.stringify({
+        host: 123,
+        port: "8787",
+        allowRemoteBind: "false",
+        logLevel: "verbose",
+        cacheDir: null,
+        logDir: 42,
+        playback: {
+          authFallback: {
+            firefoxProfile: 99,
+          },
+        },
+      }),
+    );
+    withEnv(
+      {
+        STEADYTUBE_HOST: "127.0.0.1",
+        STEADYTUBE_PORT: "9090",
+        STEADYTUBE_ALLOW_REMOTE_BIND: "0",
+        STEADYTUBE_LOG_LEVEL: "debug",
+        STEADYTUBE_CACHE_DIR: path.join(dir, "cache"),
+        STEADYTUBE_LOG_DIR: path.join(dir, "logs"),
+        STEADYTUBE_FIREFOX_PROFILE: "yt-fallback",
+      },
+      () => {
+        const cfg = loadConfig(invalidEnvBackedCfg);
+        expect(cfg.host).toBe("127.0.0.1");
+        expect(cfg.port).toBe(9090);
+        expect(cfg.allowRemoteBind).toBe(false);
+        expect(cfg.logLevel).toBe("debug");
+        expect(cfg.cacheDir).toBe(path.join(dir, "cache"));
+        expect(cfg.logDir).toBe(path.join(dir, "logs"));
+        expect(cfg.playback.authFallback.firefoxProfile).toBe("yt-fallback");
+        expect(cfg.playback.authFallback.enabled).toBe(true);
+      },
+    );
   });
 
   test("validates numeric limits, string/enum settings, and Semaphore constructor", () => {
