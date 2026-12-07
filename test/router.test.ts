@@ -3,7 +3,7 @@ import { Parser, YT } from "youtubei.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { AppConfig } from "../src/config.ts";
+import { loadConfig, type AppConfig } from "../src/config.ts";
 import { noopLogger } from "../src/logger.ts";
 import {
   createGuardedInnertubeFetch,
@@ -2926,69 +2926,75 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     }
   });
 
-  test("falls back to versioned default cacheDir when an unverified v0.1.0 default cache exists, while still refusing explicit unowned cacheDir", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-v010-upgrade-"));
+  test("loadConfig tracks cacheDirIsDefault and createApp adopts unmarked default cacheDir while refusing explicit non-empty cacheDir", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-default-vs-explicit-"));
+    const prevEnvCacheDir = process.env.STEADYTUBE_CACHE_DIR;
     try {
-      const legacyV010Dir = path.join(tmpDir, "steadytube");
-      const vidDir = path.join(legacyV010Dir, "dQw4w9WgXcQ");
-      fs.mkdirSync(vidDir, { recursive: true });
-      const oldMedia = path.join(vidDir, "137.mp4");
-      fs.writeFileSync(oldMedia, "legacy v0.1.0 media");
+      // 1) loadConfig sets cacheDirIsDefault=true when neither env nor config.json sets cacheDir, and false otherwise
+      delete process.env.STEADYTUBE_CACHE_DIR;
+      const defaultConfigPath = path.join(tmpDir, "default-config.json");
+      fs.writeFileSync(defaultConfigPath, JSON.stringify({}));
+      expect(loadConfig(defaultConfigPath).cacheDirIsDefault).toBe(true);
+
+      const explicitFileConfigPath = path.join(tmpDir, "explicit-config.json");
+      const explicitDir = path.join(tmpDir, "explicit-cache");
+      fs.writeFileSync(explicitFileConfigPath, JSON.stringify({ cacheDir: explicitDir }));
+      const loadedExplicitFile = loadConfig(explicitFileConfigPath);
+      expect(loadedExplicitFile.cacheDir).toBe(explicitDir);
+      expect(loadedExplicitFile.cacheDirIsDefault).toBe(false);
+
+      process.env.STEADYTUBE_CACHE_DIR = explicitDir;
+      const loadedExplicitEnv = loadConfig(defaultConfigPath);
+      expect(loadedExplicitEnv.cacheDir).toBe(explicitDir);
+      expect(loadedExplicitEnv.cacheDirIsDefault).toBe(false);
+
+      // 2) Explicitly configured non-empty unmarked cacheDir is refused without deleting files
       const oldTime = new Date(Date.now() - 2 * 3600_000);
-      fs.utimesSync(oldMedia, oldTime, oldTime);
+      fs.mkdirSync(path.join(explicitDir, "docs"), { recursive: true });
+      const userFile = path.join(explicitDir, "docs", "notes.txt");
+      fs.writeFileSync(userFile, "keep me");
+      fs.utimesSync(userFile, oldTime, oldTime);
 
-      const fallbackDir = `${path.resolve(legacyV010Dir)}-v2`;
-
-      // Explicit cacheDir (cacheDirIsDefault false/unset) must refuse without creating fallback
       expect(() =>
-        createApp(makeTestConfig(legacyV010Dir, false), {
+        createApp({ ...makeTestConfig(explicitDir, false), cacheDirIsDefault: false }, {
           logger: noopLogger,
           innertube: makeMockInnertube(),
         }),
-      ).toThrow(/Refusing to use non-empty cache directory/);
-      expect(fs.existsSync(fallbackDir)).toBe(false);
-      expect(fs.readFileSync(oldMedia, "utf8")).toBe("legacy v0.1.0 media");
+      ).toThrow(/empty directory or remove the setting/);
+      expect(fs.readFileSync(userFile, "utf8")).toBe("keep me");
+      expect(fs.existsSync(path.join(explicitDir, ".steadytube.cache-v1"))).toBe(false);
 
-      // Default cacheDir (cacheDirIsDefault: true) falls back to versioned path, leaving v0.1.0 dir untouched
-      const defaultCfg = { ...makeTestConfig(legacyV010Dir, false), cacheDirIsDefault: true };
-      const app1 = createApp(defaultCfg, {
-        logger: noopLogger,
-        fetchFn: async () => new Response("<feed/>", { status: 200 }),
-        innertube: makeMockInnertube(),
-      });
-      expect(app1.config.cacheDir).toBe(fallbackDir);
-      expect(app1.ephemeralStore.getStats().baseDir).toBe(fallbackDir);
-      expect(fs.existsSync(path.join(fallbackDir, ".steadytube.cache-v1"))).toBe(true);
-      expect(fs.readFileSync(oldMedia, "utf8")).toBe("legacy v0.1.0 media");
-      expect(fs.existsSync(path.join(legacyV010Dir, ".steadytube.cache-v1"))).toBe(false);
-      expect(fs.existsSync(path.join(legacyV010Dir, ".steadytube.flock"))).toBe(false);
+      // 3) Default cacheDir (cacheDirIsDefault: true) adopts existing unmarked cache from an earlier version and marks it
+      const legacyDefaultDir = path.join(tmpDir, "default-cache");
+      const vidDir = path.join(legacyDefaultDir, "dQw4w9WgXcQ");
+      fs.mkdirSync(vidDir, { recursive: true });
+      const warmMedia = path.join(vidDir, "137.mp4");
+      fs.writeFileSync(warmMedia, new Uint8Array(128).fill(7));
+      const rssPath = path.join(legacyDefaultDir, "rss-families.json");
+      fs.writeFileSync(
+        rssPath,
+        JSON.stringify({ version: 1, families: { UULF: [{ id: "UULFlegacy0001", requestedAt: Date.now() }] } }),
+      );
 
-      expect((await app1.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULFupgrade001"))).status).toBe(200);
-      app1.stop();
-      expect(fs.existsSync(path.join(fallbackDir, "rss-families.json"))).toBe(true);
-
-      // Subsequent restarts deterministically reuse the same fallback directory
-      const app2 = createApp(defaultCfg, {
-        logger: noopLogger,
-        fetchFn: async () => new Response("<feed/>", { status: 200 }),
-        innertube: makeMockInnertube(),
-      });
-      expect(app2.config.cacheDir).toBe(fallbackDir);
-      expect(app2.ephemeralStore.hasExclusiveLock()).toBe(true);
-      app2.stop();
-
-      // Removing the old unverified default dir must NOT switch the daemon away from the migrated -v2 cache
-      fs.rmSync(legacyV010Dir, { recursive: true, force: true });
-      const app3 = createApp(defaultCfg, {
-        logger: noopLogger,
-        fetchFn: async () => new Response("<feed/>", { status: 200 }),
-        innertube: makeMockInnertube(),
-      });
-      expect(app3.config.cacheDir).toBe(fallbackDir);
-      expect(fs.existsSync(legacyV010Dir)).toBe(false);
-      expect(fs.existsSync(path.join(fallbackDir, "rss-families.json"))).toBe(true);
-      app3.stop();
+      const app = createApp(
+        { ...makeTestConfig(legacyDefaultDir, false), cacheDirIsDefault: true },
+        {
+          logger: noopLogger,
+          fetchFn: async () => new Response("<feed/>", { status: 200 }),
+          innertube: makeMockInnertube(),
+        },
+      );
+      expect(app.config.cacheDir).toBe(legacyDefaultDir);
+      expect(fs.existsSync(path.join(legacyDefaultDir, ".steadytube.cache-v1"))).toBe(true);
+      expect(app.ephemeralStore.get("dQw4w9WgXcQ", "137")?.filePath).toBe(warmMedia);
+      expect(fs.existsSync(rssPath)).toBe(true);
+      app.stop();
     } finally {
+      if (prevEnvCacheDir === undefined) {
+        delete process.env.STEADYTUBE_CACHE_DIR;
+      } else {
+        process.env.STEADYTUBE_CACHE_DIR = prevEnvCacheDir;
+      }
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

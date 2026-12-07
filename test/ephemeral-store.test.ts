@@ -35,7 +35,7 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(() => store.getPathFor("../../../etc", "137", "mp4")).toThrow();
       expect(() => store.getPathFor("..", "137", "mp4")).toThrow();
       const safe = store.getPathFor("abc123XYZ99", "140-drc", "m4a");
-      expect(safe.startsWith(fs.realpathSync(tmpDir) + path.sep)).toBe(true);
+      expect(safe.startsWith(path.resolve(tmpDir) + path.sep)).toBe(true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -724,6 +724,7 @@ describe("EphemeralStore & HTTP Range parsing", () => {
   test("stale lockfile reclamation rejects live PIDs and takes over dead PIDs cleanly via atomic link", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-lock-stale-"));
     try {
+      new EphemeralStore(tmpDir, 10_000, 60_000).close();
       const lockPath = path.join(tmpDir, ".steadytube.lock");
       // Write a dead-PID lockfile (PID 99999999 is non-existent)
       fs.writeFileSync(lockPath, JSON.stringify({ pid: 99999999, lockId: "dead-owner", ts: 1 }));
@@ -863,12 +864,11 @@ describe("EphemeralStore & HTTP Range parsing", () => {
     }
   });
 
-  test("refuses non-empty unowned cacheDir without deleting or creating any files", () => {
+  test("explicit cacheDir refuses non-empty unmarked directory without deleting or creating any files", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-unowned-"));
     try {
       const oldTime = new Date(Date.now() - 2 * 3600_000);
 
-      // Populate arbitrary user data one level down matching every destructive startup-scan branch
       const docsDir = path.join(tmpDir, "docs");
       const downloadsDir = path.join(tmpDir, "downloads");
       const moviesDir = path.join(tmpDir, "movies");
@@ -897,16 +897,16 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       fs.writeFileSync(dashFile, "user dash render");
       fs.writeFileSync(oldMovie, "home movie");
       fs.writeFileSync(freshNote, "x".repeat(500));
-
       fs.utimesSync(oldDoc, oldTime, oldTime);
       fs.utimesSync(oldMovie, oldTime, oldTime);
 
-      expect(() => new EphemeralStore(tmpDir, 100, 60_000)).toThrow(/Refusing to use non-empty cache directory/);
-      expect(() => new EphemeralStore(tmpDir, 100, 60_000, undefined, { deferScan: true })).toThrow(
-        /Refusing to use non-empty cache directory/,
+      const expectedError = new RegExp(
+        `${path.resolve(tmpDir).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*empty directory or remove the setting`,
       );
+      expect(() => new EphemeralStore(tmpDir, 100, 60_000)).toThrow(expectedError);
+      expect(() => new EphemeralStore(tmpDir, 100, 60_000, undefined, { deferScan: true })).toThrow(expectedError);
 
-      // Every existing file, content, and empty subdirectory must remain untouched
+      // Every existing file and empty subdirectory remains untouched
       expect(fs.readFileSync(oldDoc, "utf8")).toBe("important tax notes");
       expect(fs.readFileSync(partFile, "utf8")).toBe("in-progress browser download");
       expect(fs.readFileSync(tmpFile, "utf8")).toBe("scratch work");
@@ -917,80 +917,32 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(fs.readFileSync(freshNote, "utf8")).toBe("x".repeat(500));
       expect(fs.existsSync(emptySubdir)).toBe(true);
 
-      // No SteadyTube metadata or lockfiles may be created in an unowned directory
+      // No marker or lockfiles are created
       expect(fs.existsSync(path.join(tmpDir, ".steadytube.cache-v1"))).toBe(false);
       expect(fs.existsSync(path.join(tmpDir, ".steadytube.flock"))).toBe(false);
       expect(fs.existsSync(path.join(tmpDir, ".steadytube.lock"))).toBe(false);
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
 
-  test("rejects spoofed markers, invalid rss-families.json, and non-directory cache paths", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-bad-markers-"));
-    try {
-      // Another app's CACHEDIR.TAG must not be treated as SteadyTube ownership
-      const otherCacheDir = path.join(tmpDir, "other-app-cache");
-      const dataDir = path.join(otherCacheDir, "blobs");
-      fs.mkdirSync(dataDir, { recursive: true });
-      fs.writeFileSync(path.join(otherCacheDir, "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n");
-      const blobFile = path.join(dataDir, "entry.tmp");
-      fs.writeFileSync(blobFile, "keep me");
-      expect(() => new EphemeralStore(otherCacheDir, 10_000, 60_000)).toThrow(/Refusing to use non-empty cache directory/);
-      expect(fs.existsSync(blobFile)).toBe(true);
+      // Leftover .steadytube.flock or invalid/symlink marker still does not authorize an explicit unmarked cacheDir
+      const flockOnlyDir = path.join(tmpDir, "explicit-with-flock");
+      fs.mkdirSync(flockOnlyDir, { recursive: true });
+      fs.writeFileSync(path.join(flockOnlyDir, ".steadytube.flock"), "");
+      expect(() => new EphemeralStore(flockOnlyDir, 10_000, 60_000)).toThrow(/empty directory or remove the setting/);
 
-      // Malformed / unrelated rss-families.json must not unlock ownership
-      const badRssDir = path.join(tmpDir, "bad-rss");
-      const subDir = path.join(badRssDir, "sub");
-      fs.mkdirSync(subDir, { recursive: true });
-      fs.writeFileSync(path.join(badRssDir, "rss-families.json"), JSON.stringify({ version: 2, families: [] }));
-      const subFile = path.join(subDir, "keep.tmp");
-      fs.writeFileSync(subFile, "keep me");
-      expect(() => new EphemeralStore(badRssDir, 10_000, 60_000)).toThrow(/Refusing to use non-empty cache directory/);
-      expect(fs.existsSync(subFile)).toBe(true);
-
-      // Invalid .steadytube.cache-v1 (directory or non-empty file) must be rejected even if legacy flock exists
       const badMarkerDir = path.join(tmpDir, "bad-marker");
-      fs.mkdirSync(path.join(badMarkerDir, ".steadytube.cache-v1"), { recursive: true });
-      fs.writeFileSync(path.join(badMarkerDir, ".steadytube.flock"), "");
-      expect(() => new EphemeralStore(badMarkerDir, 10_000, 60_000)).toThrow(/Refusing to use non-empty cache directory/);
+      fs.mkdirSync(badMarkerDir, { recursive: true });
+      fs.writeFileSync(path.join(badMarkerDir, ".steadytube.cache-v1"), "non-empty");
+      expect(() => new EphemeralStore(badMarkerDir, 10_000, 60_000)).toThrow(/empty directory or remove the setting/);
 
-      const wrongMarkerDir = path.join(tmpDir, "wrong-marker");
-      fs.mkdirSync(wrongMarkerDir, { recursive: true });
-      const wrongMarkerPath = path.join(wrongMarkerDir, ".steadytube.cache-v1");
-      fs.writeFileSync(wrongMarkerPath, "unexpected-data");
-      fs.writeFileSync(path.join(wrongMarkerDir, ".steadytube.flock"), "");
-      expect(() => new EphemeralStore(wrongMarkerDir, 10_000, 60_000)).toThrow(/Refusing to use non-empty cache directory/);
-      // Existing invalid marker must NOT be overwritten
-      expect(fs.readFileSync(wrongMarkerPath, "utf8")).toBe("unexpected-data");
-
-      // Future/incompatible marker version must also be rejected even alongside legacy flock
-      const futureMarkerDir = path.join(tmpDir, "future-marker");
-      fs.mkdirSync(futureMarkerDir, { recursive: true });
-      fs.writeFileSync(path.join(futureMarkerDir, ".steadytube.cache-v2"), "");
-      fs.writeFileSync(path.join(futureMarkerDir, ".steadytube.flock"), "");
-      expect(() => new EphemeralStore(futureMarkerDir, 10_000, 60_000)).toThrow(
-        /Refusing to use non-empty cache directory/,
-      );
-      expect(fs.existsSync(path.join(futureMarkerDir, ".steadytube.cache-v1"))).toBe(false);
-
-      // Symlinked .steadytube.cache-v1 must not bypass ownership check or be overwritten
-      const realMarkerDir = path.join(tmpDir, "real-owned");
-      new EphemeralStore(realMarkerDir, 10_000, 60_000).close();
+      const validMarkedDir = path.join(tmpDir, "valid-marked");
+      new EphemeralStore(validMarkedDir, 10_000, 60_000).close();
       const symlinkMarkerDir = path.join(tmpDir, "symlink-marker");
-      fs.mkdirSync(path.join(symlinkMarkerDir, "sub"), { recursive: true });
-      fs.writeFileSync(path.join(symlinkMarkerDir, ".steadytube.flock"), "");
-      const symlinkMarkerPath = path.join(symlinkMarkerDir, ".steadytube.cache-v1");
+      fs.mkdirSync(symlinkMarkerDir, { recursive: true });
       fs.symlinkSync(
-        path.join(realMarkerDir, ".steadytube.cache-v1"),
-        symlinkMarkerPath,
+        path.join(validMarkedDir, ".steadytube.cache-v1"),
+        path.join(symlinkMarkerDir, ".steadytube.cache-v1"),
       );
-      expect(() => new EphemeralStore(symlinkMarkerDir, 10_000, 60_000)).toThrow(
-        /Refusing to use non-empty cache directory/,
-      );
-      expect(fs.lstatSync(symlinkMarkerPath).isSymbolicLink()).toBe(true);
+      expect(() => new EphemeralStore(symlinkMarkerDir, 10_000, 60_000)).toThrow(/empty directory or remove the setting/);
 
-      // Regular file passed as cacheDir must fail
       const regularFile = path.join(tmpDir, "not-a-dir");
       fs.writeFileSync(regularFile, "file");
       expect(() => new EphemeralStore(regularFile, 10_000, 60_000)).toThrow(/not a directory/);
@@ -999,18 +951,23 @@ describe("EphemeralStore & HTTP Range parsing", () => {
     }
   });
 
-  test("marks new/empty cache directories and seamlessly upgrades existing legacy cache directories", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-upgrade-"));
+  test("marks missing/empty explicit cacheDirs, adopts unmarked default cacheDirs, and ignores non-media files", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-ownership-rules-"));
     try {
       const oldTime = new Date(Date.now() - 2 * 3600_000);
 
-      // 1) New nonexistent dir and .DS_Store-only dir are claimed and marked
+      // 1) Missing explicit dir is created and marked, then accepted on restart
       const freshDir = path.join(tmpDir, "brand-new", "cache");
       const freshStore = new EphemeralStore(freshDir, 10_000, 60_000);
       expect(fs.existsSync(path.join(freshDir, ".steadytube.cache-v1"))).toBe(true);
       expect(fs.statSync(path.join(freshDir, ".steadytube.cache-v1")).size).toBe(0);
       freshStore.close();
 
+      const reopened = new EphemeralStore(freshDir, 10_000, 60_000);
+      expect(reopened.hasExclusiveLock()).toBe(true);
+      reopened.close();
+
+      // 2) Empty (or .DS_Store-only) explicit dir is claimed and marked
       const dsStoreDir = path.join(tmpDir, "ds-store-only");
       fs.mkdirSync(dsStoreDir, { recursive: true });
       fs.writeFileSync(path.join(dsStoreDir, ".DS_Store"), "finder");
@@ -1019,50 +976,36 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(fs.existsSync(path.join(dsStoreDir, ".DS_Store"))).toBe(true);
       dsStore.close();
 
-      // 2) Existing cache dir from earlier version (.steadytube.flock + cached media + expired + stage, no .steadytube.cache-v1)
-      const legacyFlockDir = path.join(tmpDir, "legacy-flock");
-      const warmVidDir = path.join(legacyFlockDir, "dQw4w9WgXcQ");
-      const expiredVidDir = path.join(legacyFlockDir, "oldVid12345");
-      const orphanStageDir = path.join(legacyFlockDir, "crashedVid1", ".stage-999999-1-1");
+      // 3) Default cacheDir (adoptUnmarked: true) always adopts an existing unmarked cache and writes the marker
+      const defaultDir = path.join(tmpDir, "default-legacy");
+      const warmVidDir = path.join(defaultDir, "dQw4w9WgXcQ");
+      const expiredVidDir = path.join(defaultDir, "oldVid12345");
+      const orphanStageDir = path.join(defaultDir, "crashedVid1", ".stage-999999-1-1");
       fs.mkdirSync(warmVidDir, { recursive: true });
       fs.mkdirSync(expiredVidDir, { recursive: true });
       fs.mkdirSync(orphanStageDir, { recursive: true });
-      fs.writeFileSync(path.join(legacyFlockDir, ".steadytube.flock"), "");
 
       const warmMedia = path.join(warmVidDir, "137.mp4");
       fs.writeFileSync(warmMedia, new Uint8Array(256).fill(1));
-      fs.writeFileSync(`${warmMedia}.meta.json`, JSON.stringify({ formatId: "137", mimeType: "video/mp4" }));
       const expiredMedia = path.join(expiredVidDir, "140.m4a");
       fs.writeFileSync(expiredMedia, new Uint8Array(128).fill(2));
-      fs.writeFileSync(`${expiredMedia}.meta.json`, JSON.stringify({ formatId: "140", mimeType: "audio/mp4" }));
       fs.utimesSync(expiredMedia, oldTime, oldTime);
       fs.writeFileSync(path.join(orphanStageDir, "media.mp4-Frag1"), new Uint8Array(64));
 
-      // With deferScan: true, constructor verifies ownership without writing marker until initialize() acquires lock
-      const legacyStore = new EphemeralStore(legacyFlockDir, 50_000, 60_000, undefined, { deferScan: true });
-      expect(fs.existsSync(path.join(legacyFlockDir, ".steadytube.cache-v1"))).toBe(false);
-      legacyStore.initialize();
-      expect(fs.existsSync(path.join(legacyFlockDir, ".steadytube.cache-v1"))).toBe(true);
-      expect(legacyStore.get("dQw4w9WgXcQ", "137")?.filePath).toBe(fs.realpathSync(warmMedia));
+      const defaultStore = new EphemeralStore(defaultDir, 50_000, 60_000, undefined, {
+        deferScan: true,
+        adoptUnmarked: true,
+      });
+      expect(fs.existsSync(path.join(defaultDir, ".steadytube.cache-v1"))).toBe(false);
+      defaultStore.initialize();
+      expect(fs.existsSync(path.join(defaultDir, ".steadytube.cache-v1"))).toBe(true);
+      expect(defaultStore.get("dQw4w9WgXcQ", "137")?.filePath).toBe(warmMedia);
       expect(fs.existsSync(expiredMedia)).toBe(false);
       expect(fs.existsSync(expiredVidDir)).toBe(false);
       expect(fs.existsSync(orphanStageDir)).toBe(false);
-      legacyStore.close();
+      defaultStore.close();
 
-      // 3) Existing cache dir with only rss-families.json (no .steadytube.flock or .steadytube.cache-v1)
-      const legacyRssDir = path.join(tmpDir, "legacy-rss");
-      fs.mkdirSync(legacyRssDir, { recursive: true });
-      const rssPath = path.join(legacyRssDir, "rss-families.json");
-      fs.writeFileSync(
-        rssPath,
-        JSON.stringify({ version: 1, families: { UULF: [{ id: "UULFaaaaaaaaaa", requestedAt: Date.now() }] } }),
-      );
-      const rssStore = new EphemeralStore(legacyRssDir, 50_000, 60_000);
-      expect(fs.existsSync(path.join(legacyRssDir, ".steadytube.cache-v1"))).toBe(true);
-      expect(fs.existsSync(rssPath)).toBe(true);
-      rssStore.close();
-
-      // 4) Inside an owned cache dir, non-media files, hidden files, and hidden empty dirs are ignored
+      // 4) Inside an owned cacheDir, non-media files, hidden files, and hidden empty dirs are ignored
       const ownedDir = path.join(tmpDir, "owned-nonmedia");
       new EphemeralStore(ownedDir, 50_000, 60_000).close();
       const subDir = path.join(ownedDir, "vid1");
@@ -1087,231 +1030,6 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(ownedStore.get("vid1", "notes")).toBeNull();
       expect(fs.existsSync(customWithMeta)).toBe(false);
       ownedStore.close();
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  test("refuses lock takeover, marker write, and cleanup if cacheDir symlink is redirected after construction", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-symlink-swap-"));
-    try {
-      const oldTime = new Date(Date.now() - 2 * 3600_000);
-      const realCache = path.join(tmpDir, "real-cache");
-      const otherData = path.join(tmpDir, "other-data");
-      const cacheLink = path.join(tmpDir, "cache-link");
-
-      fs.mkdirSync(realCache, { recursive: true });
-      fs.mkdirSync(path.join(otherData, "movies"), { recursive: true });
-      fs.mkdirSync(path.join(otherData, "downloads"), { recursive: true });
-      const victimMovie = path.join(otherData, "movies", "vacation.mp4");
-      const victimTmp = path.join(otherData, "downloads", "draft.tmp");
-      fs.writeFileSync(victimMovie, "keep this movie");
-      fs.writeFileSync(victimTmp, "keep this temp");
-      fs.utimesSync(victimMovie, oldTime, oldTime);
-
-      fs.symlinkSync(realCache, cacheLink);
-
-      // Start primary and standby (plus a deferScan store) against the validated symlink
-      const primary = new EphemeralStore(cacheLink, 10_000, 60_000);
-      const standby = new EphemeralStore(cacheLink, 10_000, 60_000);
-      const deferred = new EphemeralStore(cacheLink, 10_000, 60_000, undefined, { deferScan: true });
-      expect(primary.hasExclusiveLock()).toBe(true);
-      expect(standby.hasExclusiveLock()).toBe(false);
-
-      // Paths returned to workers are rooted in the validated physical directory, not through the symlink
-      const workerPath = primary.getPathFor("vid1", "137", "mp4");
-      expect(workerPath.startsWith(fs.realpathSync(realCache) + path.sep)).toBe(true);
-      fs.writeFileSync(workerPath, "real cached bytes");
-      const entry = primary.register("vid1", "137", workerPath, "video/mp4");
-
-      // Also create a same-name file inside the replacement directory to verify active owner cannot serve/register it
-      fs.mkdirSync(path.join(otherData, "vid1"), { recursive: true });
-      const otherSameName = path.join(otherData, "vid1", "137.mp4");
-      fs.writeFileSync(otherSameName, "secret replacement file");
-
-      // Redirect the symlink WHILE primary is still the active owner
-      fs.unlinkSync(cacheLink);
-      fs.symlinkSync(otherData, cacheLink);
-
-      expect(primary.hasExclusiveLock()).toBe(false);
-      expect(primary.reserveBytes("vid2:137", 100)).toBe(false);
-      expect(primary.getAvailableBudgetFor("vid2:137")).toBe(0);
-      expect(primary.get("vid1", "137")).toBeNull();
-      expect(() => primary.register("vid1", "137", workerPath, "video/mp4")).toThrow(/replaced base directory/);
-      expect(() => primary.getPathFor("vid2", "137", "mp4")).toThrow(/replaced base directory/);
-      const blockedServe = primary.serveFile(entry, new Request("http://127.0.0.1/videoplayback"));
-      expect(blockedServe.status).toBe(503);
-
-      // Now close primary; standby takeover and deferred init must also refuse the replacement directory
-      primary.close();
-
-      expect(standby.reserveBytes("vid1:137", 100)).toBe(false);
-      expect(standby.hasExclusiveLock()).toBe(false);
-      expect(standby.cleanup()).toEqual({ removedCount: 0, freedBytes: 0 });
-      expect(() => standby.getPathFor("vid1", "137", "mp4")).toThrow(/replaced base directory/);
-
-      deferred.initialize();
-      expect(deferred.hasExclusiveLock()).toBe(false);
-
-      // Replacement directory must remain completely untouched
-      expect(fs.readFileSync(victimMovie, "utf8")).toBe("keep this movie");
-      expect(fs.readFileSync(victimTmp, "utf8")).toBe("keep this temp");
-      expect(fs.readFileSync(otherSameName, "utf8")).toBe("secret replacement file");
-      expect(fs.existsSync(`${otherSameName}.meta.json`)).toBe(false);
-      expect(fs.existsSync(path.join(otherData, ".steadytube.cache-v1"))).toBe(false);
-      expect(fs.existsSync(path.join(otherData, ".steadytube.flock"))).toBe(false);
-      expect(fs.existsSync(path.join(otherData, ".steadytube.lock"))).toBe(false);
-
-      standby.close();
-      deferred.close();
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  test("refuses shared directory with leftover .steadytube.flock alongside personal media or unrelated files", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-shared-flock-"));
-    try {
-      const oldTime = new Date(Date.now() - 2 * 3600_000);
-
-      // Case 1: Shared folder with .steadytube.flock + expired personal MP4 (no .meta.json) + unrelated .tmp
-      const sharedMediaDir = path.join(tmpDir, "shared-media");
-      fs.mkdirSync(path.join(sharedMediaDir, "movies"), { recursive: true });
-      fs.mkdirSync(path.join(sharedMediaDir, "work"), { recursive: true });
-      fs.writeFileSync(path.join(sharedMediaDir, ".steadytube.flock"), "");
-      const personalMp4 = path.join(sharedMediaDir, "movies", "vacation.mp4");
-      const unrelatedTmp = path.join(sharedMediaDir, "work", "draft.tmp");
-      fs.writeFileSync(personalMp4, "personal movie");
-      fs.writeFileSync(unrelatedTmp, "user temp");
-      fs.utimesSync(personalMp4, oldTime, oldTime);
-
-      expect(() => new EphemeralStore(sharedMediaDir, 10_000, 60_000)).toThrow(
-        /Refusing to use non-empty cache directory/,
-      );
-      expect(fs.readFileSync(personalMp4, "utf8")).toBe("personal movie");
-      expect(fs.readFileSync(unrelatedTmp, "utf8")).toBe("user temp");
-      expect(fs.existsSync(path.join(sharedMediaDir, ".steadytube.cache-v1"))).toBe(false);
-
-      // Case 2: Shared folder with .steadytube.flock + valid SteadyTube entry + unrelated root file
-      const mixedRootDir = path.join(tmpDir, "mixed-root");
-      const vidDir = path.join(mixedRootDir, "dQw4w9WgXcQ");
-      fs.mkdirSync(vidDir, { recursive: true });
-      fs.writeFileSync(path.join(mixedRootDir, ".steadytube.flock"), "");
-      fs.writeFileSync(path.join(mixedRootDir, "README.md"), "user repo");
-      const mediaPath = path.join(vidDir, "137.mp4");
-      fs.writeFileSync(mediaPath, new Uint8Array(64));
-      fs.writeFileSync(`${mediaPath}.meta.json`, JSON.stringify({ formatId: "137", mimeType: "video/mp4" }));
-      fs.utimesSync(mediaPath, oldTime, oldTime);
-
-      expect(() => new EphemeralStore(mixedRootDir, 10_000, 60_000)).toThrow(
-        /Refusing to use non-empty cache directory/,
-      );
-      expect(fs.existsSync(mediaPath)).toBe(true);
-      expect(fs.existsSync(path.join(mixedRootDir, ".steadytube.cache-v1"))).toBe(false);
-
-      // Case 3: Shared folder with .steadytube.flock + empty user folder must not adopt or prune it
-      const emptyFolderDir = path.join(tmpDir, "shared-empty-sub");
-      const userEmptySub = path.join(emptyFolderDir, "projects");
-      fs.mkdirSync(userEmptySub, { recursive: true });
-      fs.writeFileSync(path.join(emptyFolderDir, ".steadytube.flock"), "");
-
-      expect(() => new EphemeralStore(emptyFolderDir, 10_000, 60_000)).toThrow(
-        /Refusing to use non-empty cache directory/,
-      );
-      expect(fs.existsSync(userEmptySub)).toBe(true);
-
-      // Case 4: Leftover flock + .stage-<digits>-* containing unrelated files or nested dirs must NOT be deleted
-      const badStageDir = path.join(tmpDir, "shared-bad-stage");
-      const stageWithUserData = path.join(badStageDir, "vid1", ".stage-12345-1700000000-1");
-      fs.mkdirSync(stageWithUserData, { recursive: true });
-      fs.writeFileSync(path.join(badStageDir, ".steadytube.flock"), "");
-      const userFileInStage = path.join(stageWithUserData, "important.txt");
-      fs.writeFileSync(userFileInStage, "do not rm -rf");
-
-      expect(() => new EphemeralStore(badStageDir, 10_000, 60_000)).toThrow(
-        /Refusing to use non-empty cache directory/,
-      );
-      expect(fs.readFileSync(userFileInStage, "utf8")).toBe("do not rm -rf");
-
-      // Case 5: Leftover flock + generic .meta.json (missing formatId or extra unknown keys) must NOT adopt or delete
-      const genericMetaDir = path.join(tmpDir, "shared-generic-meta");
-      const mediaSub = path.join(genericMetaDir, "movies");
-      fs.mkdirSync(mediaSub, { recursive: true });
-      fs.writeFileSync(path.join(genericMetaDir, ".steadytube.flock"), "");
-      const clipPath = path.join(mediaSub, "clip.mp4");
-      fs.writeFileSync(clipPath, "personal clip");
-      fs.writeFileSync(`${clipPath}.meta.json`, JSON.stringify({ mimeType: "video/mp4" }));
-      fs.utimesSync(clipPath, oldTime, oldTime);
-
-      expect(() => new EphemeralStore(genericMetaDir, 10_000, 60_000)).toThrow(
-        /Refusing to use non-empty cache directory/,
-      );
-      expect(fs.readFileSync(clipPath, "utf8")).toBe("personal clip");
-
-      // Extra unknown keys in .meta.json must also be rejected
-      fs.writeFileSync(
-        `${clipPath}.meta.json`,
-        JSON.stringify({ formatId: "137", mimeType: "video/mp4", cameraModel: "Sony" }),
-      );
-      expect(() => new EphemeralStore(genericMetaDir, 10_000, 60_000)).toThrow(
-        /Refusing to use non-empty cache directory/,
-      );
-      expect(fs.readFileSync(clipPath, "utf8")).toBe("personal clip");
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  test("revalidates unmarked legacy cacheDir under lock on takeover and aborts if foreign files or invalid marker appear", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-takeover-reval-"));
-    try {
-      const oldTime = new Date(Date.now() - 2 * 3600_000);
-
-      // Case 1: Deferred init on a valid legacy dir where a foreign file is added before initialize() acquires lock
-      const dirForeign = path.join(tmpDir, "legacy-foreign-race");
-      fs.mkdirSync(dirForeign, { recursive: true });
-      fs.writeFileSync(path.join(dirForeign, ".steadytube.flock"), "");
-
-      const deferred1 = new EphemeralStore(dirForeign, 10_000, 60_000, undefined, { deferScan: true });
-
-      // Foreign file + expired personal video appear before lock acquisition
-      fs.mkdirSync(path.join(dirForeign, "movies"), { recursive: true });
-      const personalMp4 = path.join(dirForeign, "movies", "vacation.mp4");
-      fs.writeFileSync(personalMp4, "personal video");
-      fs.utimesSync(personalMp4, oldTime, oldTime);
-
-      deferred1.initialize();
-      expect(deferred1.hasExclusiveLock()).toBe(false);
-      expect(deferred1.reserveBytes("vid1:137", 100)).toBe(false);
-      expect(fs.readFileSync(personalMp4, "utf8")).toBe("personal video");
-      expect(fs.existsSync(path.join(dirForeign, ".steadytube.cache-v1"))).toBe(false);
-      expect(fs.existsSync(path.join(dirForeign, ".steadytube.lock"))).toBe(false);
-      deferred1.close();
-
-      // Case 2: Invalid marker appears while waiting for lock takeover -> marker publication fails and lock is released
-      const dirBadMarker = path.join(tmpDir, "legacy-invalid-marker-race");
-      fs.mkdirSync(dirBadMarker, { recursive: true });
-      fs.writeFileSync(path.join(dirBadMarker, ".steadytube.flock"), "");
-      const vidDir = path.join(dirBadMarker, "dQw4w9WgXcQ");
-      fs.mkdirSync(vidDir, { recursive: true });
-      const expiredMedia = path.join(vidDir, "137.mp4");
-      fs.writeFileSync(expiredMedia, "existing bytes");
-      fs.writeFileSync(`${expiredMedia}.meta.json`, JSON.stringify({ formatId: "137", mimeType: "video/mp4" }));
-      fs.utimesSync(expiredMedia, oldTime, oldTime);
-
-      const deferred2 = new EphemeralStore(dirBadMarker, 10_000, 60_000, undefined, { deferScan: true });
-
-      // An invalid non-empty marker appears before lock acquisition
-      const invalidMarker = path.join(dirBadMarker, ".steadytube.cache-v1");
-      fs.writeFileSync(invalidMarker, "not-valid-v1");
-
-      deferred2.initialize();
-      expect(deferred2.hasExclusiveLock()).toBe(false);
-      expect(deferred2.cleanup()).toEqual({ removedCount: 0, freedBytes: 0 });
-      expect(fs.readFileSync(invalidMarker, "utf8")).toBe("not-valid-v1");
-      expect(fs.readFileSync(expiredMedia, "utf8")).toBe("existing bytes");
-      expect(fs.existsSync(path.join(dirBadMarker, ".steadytube.lock"))).toBe(false);
-      deferred2.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

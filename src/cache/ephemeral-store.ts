@@ -59,28 +59,8 @@ export interface ProgressiveStreamSource {
 const MAX_PROGRESSIVE_SEEK_AHEAD_BYTES = 64 * 1024 * 1024; // 64 MiB
 const LOCK_FILENAME = ".steadytube.lock";
 const FLOCK_FILENAME = ".steadytube.flock";
-const CACHE_MARKER_PREFIX = ".steadytube.cache";
-const CACHE_MARKER_FILENAME = `${CACHE_MARKER_PREFIX}-v1`;
-const LEGACY_FEED_FAMILIES_FILENAME = "rss-families.json";
+const CACHE_MARKER_FILENAME = ".steadytube.cache-v1";
 const KNOWN_MEDIA_FILE_RE = /\.(?:mp4|webm|m4a)$/i;
-const SANITIZED_VIDEO_DIR_RE = /^[A-Za-z0-9_-]{1,80}$/;
-const LEGACY_LOCK_TMP_RE = /^\.steadytube\.lock\.tmp-\d+-\d+-[0-9a-f]+$/;
-const LEGACY_FEED_TMP_RE = /^rss-families\.json\.\d+\.[0-9a-f]+\.tmp$/;
-const LEGACY_META_TMP_RE = /\.meta\.json\.\d+\.[0-9a-f]+\.tmp$/;
-const LEGACY_STAGE_DIR_RE = /^\.stage-\d+-\d+-(?:remux-)?\d+$/;
-const LEGACY_STAGE_FILE_RE = /^(?:media\.(?:mp4|webm|m4a|bin)(?:[-.].+)?|remux\.dash\.mp4(?:\..+)?)$/;
-const LEGACY_DASH_PID_RE = /\.pid-\d+\.dash\.mp4$/;
-const ALLOWED_META_SIDECAR_KEYS = new Set([
-  "formatId",
-  "mimeType",
-  "layout",
-  "rev",
-  "sourceRev",
-  "sourceClen",
-  "xtags",
-  "initHash",
-  "indexHash",
-]);
 const LOCK_EX_NB = 2 | 4; // POSIX LOCK_EX | LOCK_NB on macOS and Linux
 const KNOWN_WEBM_AUDIO_ITAG_RE = /^(?:171|172|249|250|251|338|380|600)(?:\D|$)/;
 
@@ -222,6 +202,8 @@ function sanitizeSegment(input: string, label: string): string {
 export interface EphemeralStoreOptions {
   /** Skip initial startup scan in constructor (call `initialize()` after binding server port) */
   deferScan?: boolean;
+  /** Adopt an existing non-empty unmarked directory (used only for the unconfigured default cacheDir) */
+  adoptUnmarked?: boolean;
 }
 
 const META_SIDECAR_SUFFIX = ".meta.json";
@@ -299,223 +281,8 @@ function hasValidCacheMarker(dir: string): boolean {
   }
 }
 
-export function hasCacheOwnershipMarker(dir: string): boolean {
-  try {
-    const physical = fs.realpathSync(path.resolve(dir));
-    return hasValidCacheMarker(physical);
-  } catch {
-    return false;
-  }
-}
-
-function hasAnyCacheMarkerEntry(entries: fs.Dirent[]): boolean {
-  return entries.some(
-    (entry) => entry.name === CACHE_MARKER_PREFIX || entry.name.startsWith(`${CACHE_MARKER_PREFIX}-`),
-  );
-}
-
-function hasValidLegacyFeedFamiliesFile(dir: string): boolean {
-  const familiesPath = path.join(dir, LEGACY_FEED_FAMILIES_FILENAME);
-  try {
-    const st = fs.lstatSync(familiesPath);
-    if (!st.isFile() || st.size > 16 * 1024 * 1024) return false;
-    const parsed = JSON.parse(fs.readFileSync(familiesPath, "utf8")) as {
-      version?: unknown;
-      families?: unknown;
-    };
-    return (
-      parsed?.version === 1 &&
-      Boolean(parsed.families) &&
-      typeof parsed.families === "object" &&
-      !Array.isArray(parsed.families)
-    );
-  } catch {
-    return false;
-  }
-}
-
-function hasValidLegacyLockFile(lockPath: string): boolean {
-  try {
-    const st = fs.lstatSync(lockPath);
-    if (!st.isFile() || st.size > 1024) return false;
-    const parsed = JSON.parse(fs.readFileSync(lockPath, "utf8")) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-    return (
-      typeof parsed.pid === "number" &&
-      Number.isInteger(parsed.pid) &&
-      parsed.pid > 0 &&
-      typeof parsed.lockId === "string" &&
-      parsed.lockId.length > 0 &&
-      typeof parsed.ts === "number" &&
-      Number.isFinite(parsed.ts)
-    );
-  } catch {
-    return false;
-  }
-}
-
-function hasValidMetaSidecar(metaPath: string): boolean {
-  try {
-    const st = fs.lstatSync(metaPath);
-    if (!st.isFile() || st.size > 64 * 1024) return false;
-    const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8")) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-    for (const key of Object.keys(parsed)) {
-      if (!ALLOWED_META_SIDECAR_KEYS.has(key)) return false;
-    }
-    if (typeof parsed.formatId !== "string" || parsed.formatId.length === 0 || parsed.formatId.length > 80) {
-      return false;
-    }
-    if (typeof parsed.mimeType !== "string" || !/^(?:video|audio)\/[a-z0-9.+-]+$/i.test(parsed.mimeType)) {
-      return false;
-    }
-    for (const key of ["layout", "rev", "sourceRev", "xtags"] as const) {
-      if (key in parsed && parsed[key] !== null && typeof parsed[key] !== "string") {
-        return false;
-      }
-    }
-    if ("sourceClen" in parsed && (typeof parsed.sourceClen !== "number" || !Number.isFinite(parsed.sourceClen))) {
-      return false;
-    }
-    for (const key of ["initHash", "indexHash"] as const) {
-      if (key in parsed && typeof parsed[key] !== "string") {
-        return false;
-      }
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function isLegacyStageDir(stageDirPath: string): boolean {
-  let children: fs.Dirent[];
-  try {
-    children = fs.readdirSync(stageDirPath, { withFileTypes: true });
-  } catch {
-    return false;
-  }
-  for (const child of children) {
-    if (!child.isFile()) return false;
-    if (child.name === ".DS_Store") continue;
-    if (!LEGACY_STAGE_FILE_RE.test(child.name)) return false;
-  }
-  return true;
-}
-
-function isLegacyVideoSubdir(dirPath: string): boolean {
-  let children: fs.Dirent[];
-  try {
-    children = fs.readdirSync(dirPath, { withFileTypes: true });
-  } catch {
-    return false;
-  }
-  let hasSteadyTubeChild = false;
-  for (const child of children) {
-    const childPath = path.join(dirPath, child.name);
-    if (child.isDirectory()) {
-      if (!LEGACY_STAGE_DIR_RE.test(child.name) || !isLegacyStageDir(childPath)) return false;
-      hasSteadyTubeChild = true;
-      continue;
-    }
-    if (!child.isFile()) return false;
-    if (child.name === ".DS_Store") continue;
-    if (child.name.endsWith(META_SIDECAR_SUFFIX)) {
-      if (!hasValidMetaSidecar(childPath)) return false;
-      hasSteadyTubeChild = true;
-      continue;
-    }
-    if (LEGACY_META_TMP_RE.test(child.name) || LEGACY_DASH_PID_RE.test(child.name)) {
-      hasSteadyTubeChild = true;
-      continue;
-    }
-    // Every completed entry written since v0.2.0 carries a SteadyTube .meta.json sidecar.
-    // Requiring both a known media extension and a full SteadyTube sidecar prevents adopting
-    // a shared folder where a prior run left .steadytube.flock alongside unrelated files.
-    if (KNOWN_MEDIA_FILE_RE.test(child.name) && hasValidMetaSidecar(getMetaSidecarPath(childPath))) {
-      hasSteadyTubeChild = true;
-      continue;
-    }
-    return false;
-  }
-  return hasSteadyTubeChild;
-}
-
-function isLegacySteadyTubeCacheDir(dir: string, entries: fs.Dirent[]): boolean {
-  let hasLegacyProof = false;
-  for (const entry of entries) {
-    const entryPath = path.join(dir, entry.name);
-    if (entry.isFile()) {
-      if (entry.name === FLOCK_FILENAME) {
-        try {
-          const st = fs.lstatSync(entryPath);
-          if (!st.isFile() || st.size !== 0) return false;
-        } catch {
-          return false;
-        }
-        hasLegacyProof = true;
-        continue;
-      }
-      if (entry.name === LOCK_FILENAME) {
-        if (!hasValidLegacyLockFile(entryPath)) return false;
-        hasLegacyProof = true;
-        continue;
-      }
-      if (entry.name === LEGACY_FEED_FAMILIES_FILENAME) {
-        if (!hasValidLegacyFeedFamiliesFile(dir)) return false;
-        hasLegacyProof = true;
-        continue;
-      }
-      if (
-        entry.name === ".DS_Store" ||
-        LEGACY_LOCK_TMP_RE.test(entry.name) ||
-        LEGACY_FEED_TMP_RE.test(entry.name)
-      ) {
-        continue;
-      }
-      return false;
-    }
-    if (entry.isDirectory()) {
-      if (entry.name === `${LOCK_FILENAME}.guard`) {
-        try {
-          const guardEntries = fs.readdirSync(entryPath, { withFileTypes: true });
-          if (!guardEntries.every((ge) => ge.isFile() && ge.name === "owner")) {
-            return false;
-          }
-        } catch {
-          return false;
-        }
-        continue;
-      }
-      if (
-        !entry.name.startsWith(".") &&
-        SANITIZED_VIDEO_DIR_RE.test(entry.name) &&
-        !/^_+$/.test(entry.name) &&
-        isLegacyVideoSubdir(entryPath)
-      ) {
-        continue;
-      }
-      return false;
-    }
-    return false;
-  }
-  return hasLegacyProof;
-}
-
-export class CacheDirOwnershipError extends Error {
-  constructor(readonly cacheDir: string) {
-    super(
-      `Refusing to use non-empty cache directory "${cacheDir}" without a SteadyTube cache marker (${CACHE_MARKER_FILENAME}). Point cacheDir or STEADYTUBE_CACHE_DIR to an empty or dedicated SteadyTube cache directory, or migrate to a fresh cache path and remove the old directory separately.`,
-    );
-    this.name = "CacheDirOwnershipError";
-  }
-}
-
 export class EphemeralStore {
   private readonly resolvedBaseDir: string;
-  private physicalBaseDir!: string;
-  private baseDirDev = -1;
-  private baseDirIno = -1;
   private readonly entries = new Map<string, EphemeralFileEntry>();
   private readonly retiredEntriesByKey = new Map<string, EphemeralFileEntry[]>();
   private readonly failedUnlinkEntries = new Map<string, EphemeralFileEntry>();
@@ -539,82 +306,49 @@ export class EphemeralStore {
     options: EphemeralStoreOptions = {},
   ) {
     this.resolvedBaseDir = path.resolve(this.baseDir);
-    this.ensureOwnedCacheDir();
+    this.ensureOwnedCacheDir(Boolean(options.adoptUnmarked));
     if (!options.deferScan) {
       this.initialize();
     }
   }
 
-  private isExpectedBaseDir(): boolean {
-    try {
-      const configuredStat = fs.statSync(this.resolvedBaseDir);
-      if (
-        !configuredStat.isDirectory() ||
-        configuredStat.dev !== this.baseDirDev ||
-        configuredStat.ino !== this.baseDirIno
-      ) {
-        return false;
-      }
-      const physicalStat = fs.statSync(this.physicalBaseDir);
-      return (
-        physicalStat.isDirectory() &&
-        physicalStat.dev === this.baseDirDev &&
-        physicalStat.ino === this.baseDirIno
-      );
-    } catch {
-      return false;
-    }
-  }
-
   private ensureCacheMarker(): void {
-    if (!this.isExpectedBaseDir()) return;
-    const markerPath = path.join(this.physicalBaseDir, CACHE_MARKER_FILENAME);
+    const markerPath = path.join(this.resolvedBaseDir, CACHE_MARKER_FILENAME);
     try {
       const fd = fs.openSync(markerPath, "wx");
       fs.closeSync(fd);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === "EEXIST" && hasValidCacheMarker(this.physicalBaseDir)) {
+      if ((err as NodeJS.ErrnoException)?.code === "EEXIST" && hasValidCacheMarker(this.resolvedBaseDir)) {
         return;
       }
       throw err;
     }
   }
 
-  private ensureOwnedCacheDir(): void {
-    let baseStat: fs.Stats | null = null;
+  private ensureOwnedCacheDir(adoptUnmarked: boolean): void {
+    let dirExists = false;
     try {
       const st = fs.statSync(this.resolvedBaseDir);
       if (!st.isDirectory()) {
         throw new Error(`Refusing cache directory path that is not a directory: ${this.resolvedBaseDir}`);
       }
-      baseStat = st;
+      dirExists = true;
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
         throw err;
       }
     }
 
-    if (!baseStat) {
+    if (!dirExists) {
       fs.mkdirSync(this.resolvedBaseDir, { recursive: true });
-      baseStat = fs.statSync(this.resolvedBaseDir);
-      if (!baseStat.isDirectory()) {
-        throw new Error(`Refusing cache directory path that is not a directory: ${this.resolvedBaseDir}`);
-      }
     }
-    this.physicalBaseDir = fs.realpathSync(this.resolvedBaseDir);
-    const physicalStat = fs.statSync(this.physicalBaseDir);
-    if (!physicalStat.isDirectory() || physicalStat.dev !== baseStat.dev || physicalStat.ino !== baseStat.ino) {
-      throw new Error(`Cache directory changed during validation: ${this.resolvedBaseDir}`);
-    }
-    this.baseDirDev = physicalStat.dev;
-    this.baseDirIno = physicalStat.ino;
 
-    if (hasValidCacheMarker(this.physicalBaseDir)) {
+    if (hasValidCacheMarker(this.resolvedBaseDir)) {
       return;
     }
 
-    const entries = fs.readdirSync(this.physicalBaseDir, { withFileTypes: true });
-    if (hasValidCacheMarker(this.physicalBaseDir)) {
+    const entries = fs.readdirSync(this.resolvedBaseDir, { withFileTypes: true });
+    if (hasValidCacheMarker(this.resolvedBaseDir)) {
       return;
     }
 
@@ -624,20 +358,21 @@ export class EphemeralStore {
       return;
     }
 
-    if (!hasAnyCacheMarkerEntry(entries) && isLegacySteadyTubeCacheDir(this.physicalBaseDir, entries)) {
+    if (adoptUnmarked) {
       return;
     }
 
-    // Recheck once more in case a concurrent first start published the marker while scanning entries
-    if (hasValidCacheMarker(this.physicalBaseDir)) {
+    if (hasValidCacheMarker(this.resolvedBaseDir)) {
       return;
     }
 
-    throw new CacheDirOwnershipError(this.resolvedBaseDir);
+    throw new Error(
+      `Refusing to use non-empty cache directory "${this.resolvedBaseDir}" without a SteadyTube cache marker (${CACHE_MARKER_FILENAME}). Point cacheDir at an empty directory or remove the setting.`,
+    );
   }
 
   hasExclusiveLock(): boolean {
-    return this.ownsCleanupLock && !this.closed && this.isExpectedBaseDir();
+    return this.ownsCleanupLock && !this.closed;
   }
 
   isClosed(): boolean {
@@ -684,73 +419,26 @@ export class EphemeralStore {
 
   private tryAcquireCleanupLock(isInitialScan = false): boolean {
     if (this.closed) return false;
-    if (!this.isExpectedBaseDir()) return false;
     if (this.ownsCleanupLock) return true;
-    const existingToken = activeStoreLocks.get(this.physicalBaseDir);
+    const existingToken = activeStoreLocks.get(this.resolvedBaseDir);
     if (existingToken && existingToken !== this.lockToken) {
       return false;
     }
 
-    const lockPath = path.join(this.physicalBaseDir, LOCK_FILENAME);
-    const flockPath = path.join(this.physicalBaseDir, FLOCK_FILENAME);
+    const lockPath = path.join(this.resolvedBaseDir, LOCK_FILENAME);
+    const flockPath = path.join(this.resolvedBaseDir, FLOCK_FILENAME);
     const tmpPath = `${lockPath}.tmp-${this.lockId}`;
     const payload = JSON.stringify({ pid: process.pid, lockId: this.lockId, ts: Date.now() });
 
-    const abortOwnership = (heldFd: number | null): false => {
-      try {
-        if (this.isExpectedBaseDir() && fs.existsSync(lockPath)) {
-          const raw = fs.readFileSync(lockPath, "utf8");
-          const parsed = JSON.parse(raw) as { lockId?: string };
-          if (parsed.lockId === this.lockId) {
-            fs.unlinkSync(lockPath);
-          }
-        }
-      } catch {
-        // Ignore
-      }
-      if (heldFd !== null) {
-        try {
-          fs.closeSync(heldFd);
-        } catch {
-          // Ignore
-        }
-      }
-      return false;
-    };
-
     const finalizeOwnership = (heldFd: number | null): boolean => {
-      if (!this.isExpectedBaseDir()) {
-        return abortOwnership(heldFd);
-      }
-      // If the cache marker is not yet published (legacy adoption / standby takeover),
-      // revalidate the unmarked directory under the lock and require marker publication
-      // to succeed before enabling cleanup or admitting writes.
-      if (!hasValidCacheMarker(this.physicalBaseDir)) {
-        let validUnderLock = false;
-        try {
-          const entries = fs.readdirSync(this.physicalBaseDir, { withFileTypes: true });
-          const isEmpty = entries.every((entry) => entry.isFile() && entry.name === ".DS_Store");
-          validUnderLock =
-            isEmpty ||
-            (!hasAnyCacheMarkerEntry(entries) && isLegacySteadyTubeCacheDir(this.physicalBaseDir, entries));
-        } catch {
-          validUnderLock = false;
-        }
-        if (!validUnderLock) {
-          return abortOwnership(heldFd);
-        }
-        try {
-          this.ensureCacheMarker();
-        } catch {
-          return abortOwnership(heldFd);
-        }
-        if (!hasValidCacheMarker(this.physicalBaseDir)) {
-          return abortOwnership(heldFd);
-        }
-      }
       this.lockFd = heldFd;
-      activeStoreLocks.set(this.physicalBaseDir, this.lockToken);
+      activeStoreLocks.set(this.resolvedBaseDir, this.lockToken);
       this.ownsCleanupLock = true;
+      try {
+        this.ensureCacheMarker();
+      } catch {
+        // Best-effort marker write when adopting the default cache directory under lock
+      }
       // Standby takeover after startup: rebuild disk inventory under the newly acquired lock
       // and ensure periodic cleanup is running BEFORE admitting any new writes.
       if (!isInitialScan && this.initialized) {
@@ -822,7 +510,7 @@ export class EphemeralStore {
         const parsed = JSON.parse(raw) as { pid?: number; lockId?: string };
         if (typeof parsed.pid === "number" && parsed.pid > 0) {
           if (parsed.pid !== process.pid && isPidAlive(parsed.pid)) return false;
-          if (parsed.pid === process.pid && activeStoreLocks.has(this.physicalBaseDir)) return false;
+          if (parsed.pid === process.pid && activeStoreLocks.has(this.resolvedBaseDir)) return false;
           return true;
         }
       } catch {
@@ -908,9 +596,9 @@ export class EphemeralStore {
   private releaseCleanupLock(): void {
     if (!this.ownsCleanupLock && this.lockFd === null) return;
     this.ownsCleanupLock = false;
-    const lockPath = path.join(this.physicalBaseDir, LOCK_FILENAME);
+    const lockPath = path.join(this.resolvedBaseDir, LOCK_FILENAME);
     try {
-      if (this.isExpectedBaseDir() && fs.existsSync(lockPath)) {
+      if (fs.existsSync(lockPath)) {
         const raw = fs.readFileSync(lockPath, "utf8");
         const parsed = JSON.parse(raw) as { lockId?: string };
         // Remove owner metadata BEFORE releasing the kernel flock
@@ -930,37 +618,24 @@ export class EphemeralStore {
         // Ignore
       }
     }
-    if (activeStoreLocks.get(this.physicalBaseDir) === this.lockToken) {
-      activeStoreLocks.delete(this.physicalBaseDir);
+    if (activeStoreLocks.get(this.resolvedBaseDir) === this.lockToken) {
+      activeStoreLocks.delete(this.resolvedBaseDir);
     }
   }
 
   private assertContainedPath(candidatePath: string): string {
     const resolved = path.resolve(candidatePath);
-    if (!resolved.startsWith(this.physicalBaseDir + path.sep)) {
+    if (!resolved.startsWith(this.resolvedBaseDir + path.sep)) {
       throw new Error(`Refusing cache path outside base directory: ${candidatePath}`);
-    }
-    try {
-      const real = fs.realpathSync(resolved);
-      if (!real.startsWith(this.physicalBaseDir + path.sep)) {
-        throw new Error(`Refusing cache path escaping base directory via symlink: ${candidatePath}`);
-      }
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
-        throw err;
-      }
     }
     return resolved;
   }
 
   getPathFor(videoId: string, formatId: string, ext: string): string {
-    if (!this.isExpectedBaseDir()) {
-      throw new Error(`Refusing cache path in replaced base directory: ${this.resolvedBaseDir}`);
-    }
     const safeVideo = sanitizeSegment(videoId, "videoId");
     const safeFormat = sanitizeSegment(formatId, "formatId");
     const safeExt = ext.replace(/^\./, "").replace(/[^A-Za-z0-9]/g, "").slice(0, 12) || "bin";
-    const videoDir = this.assertContainedPath(path.join(this.physicalBaseDir, safeVideo));
+    const videoDir = this.assertContainedPath(path.join(this.resolvedBaseDir, safeVideo));
     fs.mkdirSync(videoDir, { recursive: true });
     return this.assertContainedPath(path.join(videoDir, `${safeFormat}.${safeExt}`));
   }
@@ -986,13 +661,13 @@ export class EphemeralStore {
         for (const entry of retired) {
           this.retiredPaths.delete(entry.filePath);
           if (liveEntry && liveEntry.filePath === entry.filePath) continue;
-          if (this.ownsCleanupLock && this.isExpectedBaseDir()) {
+          if (this.ownsCleanupLock) {
             if (!unlinkWithMetaSidecar(entry.filePath)) {
               this.failedUnlinkEntries.set(entry.filePath, entry);
             }
           }
         }
-        if (this.ownsCleanupLock && this.isExpectedBaseDir()) {
+        if (this.ownsCleanupLock) {
           this.pruneEmptySubdirs();
         }
       }
@@ -1041,7 +716,7 @@ export class EphemeralStore {
    * evict or over-subscribe the primary daemon's cache.
    */
   reserveBytes(key: string, bytes: number): boolean {
-    if (this.closed || !this.isExpectedBaseDir()) return false;
+    if (this.closed) return false;
     if (!this.ownsCleanupLock && !this.tryAcquireCleanupLock()) {
       return false;
     }
@@ -1098,7 +773,7 @@ export class EphemeralStore {
    * entries, retired pinned entries, and other active reservations.
    */
   getAvailableBudgetFor(key: string): number {
-    if (this.closed || !this.isExpectedBaseDir()) return 0;
+    if (this.closed) return 0;
     if (!this.ownsCleanupLock && !this.tryAcquireCleanupLock()) {
       return 0;
     }
@@ -1123,9 +798,6 @@ export class EphemeralStore {
     if (this.closed) {
       throw new Error("EphemeralStore is closed");
     }
-    if (!this.isExpectedBaseDir()) {
-      throw new Error(`Refusing to register cache entry in replaced base directory: ${this.resolvedBaseDir}`);
-    }
     const safePath = this.assertContainedPath(filePath);
     if (this.retiredPaths.has(safePath)) {
       throw new Error(`Refusing to re-register retired cache path: ${safePath}`);
@@ -1140,7 +812,7 @@ export class EphemeralStore {
         list.push(prev);
         this.retiredEntriesByKey.set(key, list);
         this.retiredPaths.add(prev.filePath);
-      } else if (this.ownsCleanupLock && this.isExpectedBaseDir()) {
+      } else if (this.ownsCleanupLock) {
         // Unpinned replacement at a different path: unlink previous file so it is never orphaned
         this.removeEntry(key, prev);
       }
@@ -1150,7 +822,7 @@ export class EphemeralStore {
       mimeType,
       ...(meta ?? {}),
     };
-    if (this.ownsCleanupLock && this.isExpectedBaseDir()) {
+    if (this.ownsCleanupLock) {
       writeMetaSidecar(safePath, mergedMeta);
     }
     const entry: EphemeralFileEntry = {
@@ -1197,7 +869,6 @@ export class EphemeralStore {
   }
 
   getByKey(key: string): EphemeralFileEntry | null {
-    if (!this.isExpectedBaseDir()) return null;
     const entry = this.entries.get(key);
     if (!entry) return null;
     if (this.retiredPaths.has(entry.filePath) || !fs.existsSync(entry.filePath)) {
@@ -1213,7 +884,6 @@ export class EphemeralStore {
    * across immutable per-representation storage keys).
    */
   findEntriesForVideo(videoId: string): EphemeralFileEntry[] {
-    if (!this.isExpectedBaseDir()) return [];
     const safeVideo = videoId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
     const prefix = `${safeVideo}:`;
     const out: EphemeralFileEntry[] = [];
@@ -1282,9 +952,6 @@ export class EphemeralStore {
     // evicted/unlinked files return a clean 503 instead of a truncated 206 stream.
     let openFd: number;
     try {
-      if (!this.isExpectedBaseDir()) {
-        return new Response("Cached stream expired; reload required", { status: 503 });
-      }
       this.assertContainedPath(entry.filePath);
       openFd = fs.openSync(entry.filePath, "r");
     } catch {
@@ -1488,20 +1155,12 @@ export class EphemeralStore {
     // Open FD safely, retrying once if an atomic rename to the final path raced with openSync
     let openFd: number;
     try {
-      if (!this.isExpectedBaseDir()) {
-        endReaderTracking();
-        return new Response("Tier 3 progressive file unavailable", { status: 503 });
-      }
       const firstPath = source.getReadablePath();
       this.assertContainedPath(firstPath);
       openFd = fs.openSync(firstPath, "r");
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
         try {
-          if (!this.isExpectedBaseDir()) {
-            endReaderTracking();
-            return new Response("Tier 3 progressive file unavailable", { status: 503 });
-          }
           const retryPath = source.getReadablePath();
           this.assertContainedPath(retryPath);
           openFd = fs.openSync(retryPath, "r");
@@ -1686,7 +1345,7 @@ export class EphemeralStore {
 
   cleanup(extraReservedBytes = this.getReservedBytes()): { removedCount: number; freedBytes: number } {
     // Never evict or unlink files from disk unless this instance owns the exclusive cacheDir lock.
-    if (!this.ownsCleanupLock || this.closed || !this.isExpectedBaseDir()) {
+    if (!this.ownsCleanupLock || this.closed) {
       return { removedCount: 0, freedBytes: 0 };
     }
     const now = Date.now();
@@ -1757,7 +1416,7 @@ export class EphemeralStore {
 
   private removeEntry(key: string, entry: EphemeralFileEntry): number {
     this.entries.delete(key);
-    if (!this.ownsCleanupLock || !this.isExpectedBaseDir()) {
+    if (!this.ownsCleanupLock) {
       return 0;
     }
     if (!unlinkWithMetaSidecar(entry.filePath)) {
@@ -1773,12 +1432,6 @@ export class EphemeralStore {
   }
 
   private scanExistingFiles(): void {
-    if (!this.isExpectedBaseDir()) {
-      this.logger.warn("Cache directory identity changed before startup scan; skipping scan and lock acquisition", {
-        baseDir: this.resolvedBaseDir,
-      });
-      return;
-    }
     const canCleanStaging = this.tryAcquireCleanupLock(true);
     if (!canCleanStaging) {
       this.logger.warn("Another SteadyTube instance owns cacheDir; running read-only without evicting or cleaning staging files", {
@@ -1793,7 +1446,6 @@ export class EphemeralStore {
   }
 
   private performDiskScan(canCleanStaging: boolean, preservePinnedExisting: boolean): void {
-    if (!this.isExpectedBaseDir()) return;
     if (preservePinnedExisting) {
       for (const key of [...this.entries.keys()]) {
         if (!this.isPinned(key)) {
@@ -1802,12 +1454,12 @@ export class EphemeralStore {
       }
     }
     try {
-      const videoDirs = fs.readdirSync(this.physicalBaseDir, { withFileTypes: true });
+      const videoDirs = fs.readdirSync(this.resolvedBaseDir, { withFileTypes: true });
       const now = Date.now();
       for (const dirent of videoDirs) {
         if (!dirent.isDirectory()) continue;
         if (dirent.name.startsWith(".")) continue;
-        const dirPath = path.join(this.physicalBaseDir, dirent.name);
+        const dirPath = path.join(this.resolvedBaseDir, dirent.name);
         const files = fs.readdirSync(dirPath, { withFileTypes: true });
         for (const f of files) {
           const filePath = path.join(dirPath, f.name);
@@ -1949,14 +1601,13 @@ export class EphemeralStore {
   }
 
   private pruneEmptySubdirs(): void {
-    if (!this.isExpectedBaseDir()) return;
     try {
-      const dirents = fs.readdirSync(this.physicalBaseDir, { withFileTypes: true });
+      const dirents = fs.readdirSync(this.resolvedBaseDir, { withFileTypes: true });
       for (const d of dirents) {
         if (!d.isDirectory()) continue;
         if (d.name.startsWith(".")) continue;
         if (this.isVideoDirActive(d.name)) continue;
-        const full = path.join(this.physicalBaseDir, d.name);
+        const full = path.join(this.resolvedBaseDir, d.name);
         try {
           if (fs.readdirSync(full).length === 0) {
             fs.rmdirSync(full);
