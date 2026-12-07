@@ -2176,7 +2176,11 @@ export class VideoResolver {
               h.cancel(reason);
               await withTimeoutNull(h.done.catch(() => {}), 500);
               if (fs.existsSync(outPath) && !this.ephemeralStore.getByKey(storeKey)) {
-                this.ephemeralStore.unlinkOwnedFile(outPath);
+                try {
+                  fs.unlinkSync(outPath);
+                } catch {
+                  // Ignore
+                }
               }
             };
 
@@ -2329,7 +2333,11 @@ export class VideoResolver {
                 handle.done
                   .then(({ filePath }) => {
                     if (this.stopped || this.ephemeralStore.isClosed()) {
-                      this.ephemeralStore.unlinkOwnedFile(filePath);
+                      try {
+                        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+                      } catch {
+                        // Ignore
+                      }
                       return;
                     }
                     // Verify final file DASH ranges + hashes before registering/promoting
@@ -2337,7 +2345,11 @@ export class VideoResolver {
                       verifiedDashRanges &&
                       !doesLocalFileMatchDashRanges(filePath, failedTarget.mimeType, verifiedDashRanges)
                     ) {
-                      this.ephemeralStore.unlinkOwnedFile(filePath);
+                      try {
+                        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+                      } catch {
+                        // Ignore
+                      }
                       for (const binding of activeEntry.bindings) {
                         this.invalidateVideoIfTargetMatches(
                           videoId,
@@ -2532,7 +2544,11 @@ export class VideoResolver {
               }
 
               if (this.stopped || this.ephemeralStore.isClosed()) {
-                this.ephemeralStore.unlinkOwnedFile(outPath);
+                try {
+                  if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+                } catch {
+                  // Ignore
+                }
                 return null;
               }
 
@@ -2547,7 +2563,11 @@ export class VideoResolver {
                   maxCacheBytes,
                   allowedBytes,
                 });
-                this.ephemeralStore.unlinkOwnedFile(outPath);
+                try {
+                  if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+                } catch {
+                  // Ignore
+                }
                 failedTarget.tier3CooldownUntil = Date.now() + 5 * 60_000;
                 return null;
               }
@@ -2563,7 +2583,11 @@ export class VideoResolver {
                   actualSize: downloadedSize,
                   expectedLayout: formatDashLayoutKey(failedTarget.dashRanges),
                 });
-                this.ephemeralStore.unlinkOwnedFile(outPath);
+                try {
+                  if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+                } catch {
+                  // Ignore
+                }
                 this.markNeedsMetadataRefresh(videoId, cacheFormatId, failedTarget);
                 return null;
               }
@@ -4329,12 +4353,12 @@ export class VideoResolver {
             storyboards: hints.storyboards,
           };
         } catch (err) {
-          // Clean up untracked files if one download failed mid-way (only while cache ownership holds)
-          if (downloadedVideo && !this.ephemeralStore.getByKey(videoStoreKey)) {
-            this.ephemeralStore.unlinkOwnedFile(videoPath);
+          // Clean up untracked files if one download failed mid-way
+          if (downloadedVideo && !this.ephemeralStore.getByKey(videoStoreKey) && fs.existsSync(videoPath)) {
+            try { fs.unlinkSync(videoPath); } catch { /* ignore */ }
           }
-          if (downloadedAudio && !this.ephemeralStore.getByKey(audioStoreKey)) {
-            this.ephemeralStore.unlinkOwnedFile(audioPath);
+          if (downloadedAudio && !this.ephemeralStore.getByKey(audioStoreKey) && fs.existsSync(audioPath)) {
+            try { fs.unlinkSync(audioPath); } catch { /* ignore */ }
           }
           throw err;
         } finally {
@@ -4429,12 +4453,6 @@ export class VideoResolver {
       }
     }
 
-    if (!this.ephemeralStore.hasValidOwnership()) {
-      if (remuxReserveKey) {
-        this.ephemeralStore.releaseReservation(remuxReserveKey);
-      }
-      throw new Error("Cache ownership marker missing");
-    }
     const parentDir = path.dirname(filePath);
     const remuxStageDir = path.join(parentDir, `.stage-${process.pid}-${Date.now()}-remux-${++this.remuxSeq}`);
     fs.mkdirSync(remuxStageDir, { recursive: true });
@@ -4444,14 +4462,12 @@ export class VideoResolver {
     let code = -1;
     let timedOut = false;
     let budgetExceeded = false;
-    let ownershipRevoked = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let sizePollTimer: ReturnType<typeof setInterval> | null = null;
     let trackedRemux: { killSync: () => void; exited: Promise<unknown> } | null = null;
 
     const cleanupRemuxStage = () => {
       unregisterActiveStagingDir(remuxStageDir);
-      if (!this.ephemeralStore.hasValidOwnership()) return;
       try {
         fs.rmSync(remuxStageDir, { recursive: true, force: true });
       } catch {
@@ -4500,36 +4516,28 @@ export class VideoResolver {
       }, remuxTimeoutMs);
       timer.unref?.();
 
-      let highWater = inputSize;
-      sizePollTimer = setInterval(() => {
-        if (!this.ephemeralStore.hasValidOwnership()) {
-          ownershipRevoked = true;
-          proc.killGroupSync();
-          return;
-        }
-        if (!remuxReserveKey) return;
-        try {
-          const st = fs.statSync(remuxPath);
-          if (st.size > highWater) {
-            highWater = st.size;
-            if (!this.ephemeralStore.reserveBytes(remuxReserveKey, st.size)) {
-              budgetExceeded = true;
-              proc.killGroupSync();
+      if (remuxReserveKey) {
+        let highWater = inputSize;
+        sizePollTimer = setInterval(() => {
+          try {
+            const st = fs.statSync(remuxPath);
+            if (st.size > highWater) {
+              highWater = st.size;
+              if (!this.ephemeralStore.reserveBytes(remuxReserveKey, st.size)) {
+                budgetExceeded = true;
+                proc.killGroupSync();
+              }
             }
+          } catch {
+            // File not yet created
           }
-        } catch {
-          // File not yet created
-        }
-      }, 100);
-      sizePollTimer.unref?.();
+        }, 100);
+        sizePollTimer.unref?.();
+      }
 
       code = await proc.exited;
       proc.killGroupSync();
-      await withTimeoutNull(proc.stderrPromise, timedOut || budgetExceeded || ownershipRevoked ? 100 : 500);
-
-      if (ownershipRevoked || !this.ephemeralStore.hasValidOwnership()) {
-        throw new Error("Cache ownership marker missing");
-      }
+      await withTimeoutNull(proc.stderrPromise, timedOut || budgetExceeded ? 100 : 500);
 
       if (budgetExceeded) {
         const budgetErr = new Error(`Remux output exceeded shared ephemeral disk budget for ${filePath}`);
@@ -4552,9 +4560,6 @@ export class VideoResolver {
           throw budgetErr;
         }
         if (hasValidGlobalMp4Sidx(remuxPath) && probeLocalFileDashRanges(remuxPath, "video/mp4")) {
-          if (!this.ephemeralStore.hasValidOwnership()) {
-            throw new Error("Cache ownership marker missing");
-          }
           fs.renameSync(remuxPath, filePath);
           return filePath;
         }

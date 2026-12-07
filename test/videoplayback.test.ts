@@ -4321,52 +4321,6 @@ describe("Mid-playback recovery state machine", () => {
     }
   });
 
-  test("in-flight remux cancels promptly when explicit cache ownership marker is lost", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-remux-own-"));
-    try {
-      const cacheDir = path.join(tmpDir, "cache");
-      const fakeFfmpeg = path.join(tmpDir, "fake-ffmpeg.sh");
-      fs.writeFileSync(fakeFfmpeg, "#!/bin/sh\nexec sleep 5\n", { mode: 0o755 });
-      const cfg = makeTestConfig(cacheDir, { authEnabled: false });
-      cfg.binaries.ffmpeg = fakeFfmpeg;
-      const app = createApp(cfg, {
-        logger: noopLogger,
-        innertube: makeMockInnertube(),
-      });
-      try {
-        const inputPath = app.ephemeralStore.getPathFor("vidRemuxOwn", "137", "mp4");
-        fs.writeFileSync(inputPath, new Uint8Array(64).fill(7));
-        const markerPath = path.join(cacheDir, ".steadytube.cache-v1");
-        const start = Date.now();
-        const revokeTimer = setTimeout(() => {
-          if (fs.existsSync(markerPath)) fs.unlinkSync(markerPath);
-        }, 60);
-        try {
-          const resolverInternal = app.resolver as unknown as {
-            ensureDashIndexedFile: (
-              filePath: string,
-              mimeType: string,
-              reserveKey?: string,
-              alreadyRegisteredSize?: number,
-            ) => Promise<string>;
-          };
-          await expect(
-            resolverInternal.ensureDashIndexedFile(inputPath, "video/mp4", "vidRemuxOwn:137", 64),
-          ).rejects.toThrow(/Cache ownership marker missing/);
-        } finally {
-          clearTimeout(revokeTimer);
-        }
-        expect(Date.now() - start).toBeLessThan(2000);
-        expect(app.ephemeralStore.hasValidOwnership()).toBe(false);
-        expect(app.ephemeralStore.getReservedBytes()).toBe(0);
-      } finally {
-        app.stop();
-      }
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
   test("mid-playback Tier 3 skips download when fresh yt-dlp lookup fails to match seeded selector", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-unmatched-selector-"));
     try {

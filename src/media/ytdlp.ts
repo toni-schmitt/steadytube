@@ -487,16 +487,10 @@ function getDirectoryBytes(dirPath: string): number {
   return total;
 }
 
-export interface YtDlpRunnerOptions {
-  canAccessCacheDir?: () => boolean;
-}
-
 export function createYtDlpRunner(
   config: AppConfig,
   logger: Logger = noopLogger,
-  options: YtDlpRunnerOptions = {},
 ): YtDlpRunner {
-  const canAccessCacheDir = options.canAccessCacheDir ?? (() => true);
   let bgutilCheckCache: { available: boolean; expiresAt: number } | null = null;
   let stagingSeq = 0;
   let stopped = false;
@@ -510,9 +504,6 @@ export function createYtDlpRunner(
   const activeJobs = new Set<TrackedJob>();
 
   function createStagingLocation(outputPath: string): { stagingDir: string; stagingFile: string } {
-    if (!canAccessCacheDir()) {
-      throw new YtDlpError("Cache ownership marker missing", "unknown", "", null);
-    }
     const parentDir = path.dirname(outputPath);
     fs.mkdirSync(parentDir, { recursive: true });
     const ext = path.extname(outputPath).replace(/[^.A-Za-z0-9]/g, "") || ".bin";
@@ -528,7 +519,6 @@ export function createYtDlpRunner(
 
   function removeStagingDir(stagingDir: string): void {
     unregisterActiveStagingDir(stagingDir);
-    if (!canAccessCacheDir()) return;
     try {
       fs.rmSync(stagingDir, { recursive: true, force: true });
     } catch {
@@ -643,16 +633,9 @@ export function createYtDlpRunner(
     timer.unref?.();
 
     let sizePollTimer: ReturnType<typeof setInterval> | null = null;
-    if (monitor) {
+    if (monitor && ((monitor.maxBytes && monitor.maxBytes > 0) || monitor.onStagingBytes)) {
       let highWater = 0;
       sizePollTimer = setInterval(() => {
-        if (!canAccessCacheDir()) {
-          killProc(new YtDlpError("Cache ownership marker missing", "unknown", "", null));
-          return;
-        }
-        if (!((monitor.maxBytes && monitor.maxBytes > 0) || monitor.onStagingBytes)) {
-          return;
-        }
         const dirBytes = getDirectoryBytes(monitor.stagingDir);
         if (monitor.maxBytes && monitor.maxBytes > 0 && dirBytes > monitor.maxBytes) {
           const budgetErr = new Error(
@@ -860,10 +843,6 @@ export function createYtDlpRunner(
         });
         const elapsedMs = Date.now() - startMs;
 
-        if (!canAccessCacheDir()) {
-          throw new YtDlpError("Cache ownership marker missing", "unknown", "", null);
-        }
-
         if (exitCode !== 0 || !fs.existsSync(stagingFile)) {
           const kind = classifyYtDlpError(stderr);
           throw new YtDlpError(
@@ -892,9 +871,6 @@ export function createYtDlpRunner(
           throw budgetErr;
         }
 
-        if (!canAccessCacheDir()) {
-          throw new YtDlpError("Cache ownership marker missing", "unknown", "", null);
-        }
         fs.renameSync(stagingFile, outputPath);
         logger.info("Tier 3 ephemeral buffer download completed", {
           videoId,
@@ -1020,10 +996,6 @@ export function createYtDlpRunner(
       let stagingHighWater = 0;
       const pollTimer = setInterval(() => {
         if (status !== "downloading") return;
-        if (!canAccessCacheDir()) {
-          terminateProc(new YtDlpError("Cache ownership marker missing", "unknown", "", null));
-          return;
-        }
         const now = Date.now();
         try {
           const stat = fs.statSync(stagingFile);
@@ -1119,10 +1091,6 @@ export function createYtDlpRunner(
 
           const stderr = await awaitWithGrace(proc.stderrPromise, 500, "");
 
-          if (!canAccessCacheDir()) {
-            throw new YtDlpError("Cache ownership marker missing", "unknown", "", null);
-          }
-
           if (exitCode !== 0 || !fs.existsSync(stagingFile)) {
             const kind = classifyYtDlpError(stderr);
             throw new YtDlpError(
@@ -1160,9 +1128,6 @@ export function createYtDlpRunner(
             throw mismatchErr;
           }
 
-          if (!canAccessCacheDir()) {
-            throw new YtDlpError("Cache ownership marker missing", "unknown", "", null);
-          }
           fs.renameSync(stagingFile, outputPath);
           promoted = true;
           readablePath = outputPath;

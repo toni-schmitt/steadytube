@@ -53,20 +53,13 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): Runn
       adoptUnmarked: config.cacheDirIsDefault,
     },
   );
-  const validatedCacheDir = ephemeralStore.getStats().baseDir;
-  const effectiveConfig =
-    validatedCacheDir === config.cacheDir ? config : { ...config, cacheDir: validatedCacheDir };
 
   const innertube = overrides.innertube ?? new AnonymousInnertubeProvider(logger);
-  const ytDlp =
-    overrides.ytDlp ??
-    createYtDlpRunner(effectiveConfig, logger, {
-      canAccessCacheDir: () => ephemeralStore.hasValidOwnership(),
-    });
-  const resolver = new VideoResolver(effectiveConfig, ytDlp, innertube, ephemeralStore, fetchRawFn, logger);
+  const ytDlp = overrides.ytDlp ?? createYtDlpRunner(config, logger);
+  const resolver = new VideoResolver(config, ytDlp, innertube, ephemeralStore, fetchRawFn, logger);
 
   const mediaProxy = new MediaProxyRoutes(
-    effectiveConfig,
+    config,
     fetchFn,
     fetchRawFn,
     logger,
@@ -76,7 +69,7 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): Runn
     },
   );
   const videoRoutes = new VideoRoutes(resolver, fetchFn, logger);
-  const playbackRoute = new VideoPlaybackRoute(effectiveConfig, resolver, ephemeralStore, fetchRawFn, logger);
+  const playbackRoute = new VideoPlaybackRoute(config, resolver, ephemeralStore, fetchRawFn, logger);
   const browseRoutes = new BrowseRoutes(innertube, logger);
 
   const startedAtSec = Math.floor(Date.now() / 1000);
