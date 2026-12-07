@@ -299,6 +299,15 @@ function hasValidCacheMarker(dir: string): boolean {
   }
 }
 
+export function hasCacheOwnershipMarker(dir: string): boolean {
+  try {
+    const physical = fs.realpathSync(path.resolve(dir));
+    return hasValidCacheMarker(physical);
+  } catch {
+    return false;
+  }
+}
+
 function hasAnyCacheMarkerEntry(entries: fs.Dirent[]): boolean {
   return entries.some(
     (entry) => entry.name === CACHE_MARKER_PREFIX || entry.name.startsWith(`${CACHE_MARKER_PREFIX}-`),
@@ -496,7 +505,7 @@ function isLegacySteadyTubeCacheDir(dir: string, entries: fs.Dirent[]): boolean 
 export class CacheDirOwnershipError extends Error {
   constructor(readonly cacheDir: string) {
     super(
-      `Refusing to use non-empty cache directory "${cacheDir}" without a SteadyTube cache marker (${CACHE_MARKER_FILENAME}). Point cacheDir or STEADYTUBE_CACHE_DIR to an empty or dedicated SteadyTube cache directory.`,
+      `Refusing to use non-empty cache directory "${cacheDir}" without a SteadyTube cache marker (${CACHE_MARKER_FILENAME}). Point cacheDir or STEADYTUBE_CACHE_DIR to an empty or dedicated SteadyTube cache directory, or migrate to a fresh cache path and remove the old directory separately.`,
     );
     this.name = "CacheDirOwnershipError";
   }

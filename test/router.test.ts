@@ -2976,6 +2976,18 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       expect(app2.config.cacheDir).toBe(fallbackDir);
       expect(app2.ephemeralStore.hasExclusiveLock()).toBe(true);
       app2.stop();
+
+      // Removing the old unverified default dir must NOT switch the daemon away from the migrated -v2 cache
+      fs.rmSync(legacyV010Dir, { recursive: true, force: true });
+      const app3 = createApp(defaultCfg, {
+        logger: noopLogger,
+        fetchFn: async () => new Response("<feed/>", { status: 200 }),
+        innertube: makeMockInnertube(),
+      });
+      expect(app3.config.cacheDir).toBe(fallbackDir);
+      expect(fs.existsSync(legacyV010Dir)).toBe(false);
+      expect(fs.existsSync(path.join(fallbackDir, "rss-families.json"))).toBe(true);
+      app3.stop();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

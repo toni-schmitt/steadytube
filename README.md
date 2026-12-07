@@ -150,6 +150,8 @@ If you install the [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgu
 | Temporary video cache (auto-cleaned) & remembered RSS feed list (`rss-families.json`) | `~/Library/Caches/steadytube/` |
 | Logs | `~/Library/Logs/steadytube/daemon.log` |
 
+> **Cache directory ownership:** SteadyTube marks its cache directory with `.steadytube.cache-v1` and refuses to scan non-empty directories it cannot verify as its own. If you configured a custom `cacheDir` / `STEADYTUBE_CACHE_DIR` and startup refuses it after an upgrade (for example due to interrupted legacy files), point it at a fresh empty directory and remove the old directory separately.
+
 **Check status:**
 ```sh
 curl -s http://127.0.0.1:8787/api/v1/stats

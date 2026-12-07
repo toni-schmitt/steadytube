@@ -1,7 +1,11 @@
 import path from "node:path";
 import type { AppConfig } from "./config.ts";
 import { createLogger, type Logger } from "./logger.ts";
-import { CacheDirOwnershipError, EphemeralStore } from "./cache/ephemeral-store.ts";
+import {
+  CacheDirOwnershipError,
+  EphemeralStore,
+  hasCacheOwnershipMarker,
+} from "./cache/ephemeral-store.ts";
 import { AnonymousInnertubeProvider } from "./innertube/client.ts";
 import { createYtDlpRunner, type YtDlpRunner } from "./media/ytdlp.ts";
 import { VideoResolver } from "./media/video-resolver.ts";
@@ -44,7 +48,16 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): Runn
   const fetchFn = overrides.fetchFn ?? ipv4Fetch;
   const fetchRawFn = overrides.fetchRawFn ?? ipv4FetchRaw;
 
+  const resolvedConfiguredCacheDir = path.resolve(config.cacheDir);
+  const fallbackDefaultCacheDir = `${resolvedConfiguredCacheDir}-v2`;
   let effectiveCacheDir = config.cacheDir;
+  if (
+    config.cacheDirIsDefault &&
+    !hasCacheOwnershipMarker(resolvedConfiguredCacheDir) &&
+    hasCacheOwnershipMarker(fallbackDefaultCacheDir)
+  ) {
+    effectiveCacheDir = fallbackDefaultCacheDir;
+  }
   let ephemeralStore: EphemeralStore;
   try {
     ephemeralStore = new EphemeralStore(
@@ -55,13 +68,16 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): Runn
       { deferScan: overrides.deferCacheScan },
     );
   } catch (err) {
-    if (err instanceof CacheDirOwnershipError && config.cacheDirIsDefault) {
-      const fallbackCacheDir = `${path.resolve(effectiveCacheDir)}-v2`;
+    if (
+      err instanceof CacheDirOwnershipError &&
+      config.cacheDirIsDefault &&
+      effectiveCacheDir === config.cacheDir
+    ) {
       logger.warn(
         "Default cache directory is non-empty and unverified; leaving it untouched and using versioned default cache directory",
-        { previousCacheDir: effectiveCacheDir, cacheDir: fallbackCacheDir },
+        { previousCacheDir: effectiveCacheDir, cacheDir: fallbackDefaultCacheDir },
       );
-      effectiveCacheDir = fallbackCacheDir;
+      effectiveCacheDir = fallbackDefaultCacheDir;
       ephemeralStore = new EphemeralStore(
         effectiveCacheDir,
         config.playback.ephemeralBuffer.maxCacheBytes,
