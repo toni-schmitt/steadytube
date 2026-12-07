@@ -375,13 +375,14 @@ function resolveAudioTrackMeta(input: {
     /\bdescriptive\b/.test(displayNameLower) ||
     /\bdescriptive\b/.test(noteLower) ||
     (typeof input.languagePreference === "number" && input.languagePreference <= -10);
-  const isDubbed =
-    Boolean(input.isDubbed || input.isAutoDubbed) ||
+  const isAutoDubbed =
+    Boolean(input.isAutoDubbed) || acont === "dubbed-auto" || trackSuffix === "10";
+  const isManualDubbed =
+    Boolean(input.isDubbed) ||
     acont === "dubbed" ||
-    acont === "dubbed-auto" ||
     trackSuffix === "3" ||
-    trackSuffix === "10" ||
-    /\bdubbed\b/.test(noteLower);
+    (!isAutoDubbed && /\bdubbed\b/.test(noteLower));
+  const isDubbed = isManualDubbed || isAutoDubbed;
   const isSecondary =
     Boolean(input.isSecondary) || acont === "secondary" || trackSuffix === "6";
   const hasExplicitOriginal =
@@ -408,7 +409,9 @@ function resolveAudioTrackMeta(input: {
     trackIdParts.push(rawTrackId);
   } else if (isDescriptive) {
     trackIdParts.push("desc");
-  } else if (isDubbed) {
+  } else if (isAutoDubbed) {
+    trackIdParts.push("dub-auto");
+  } else if (isManualDubbed) {
     trackIdParts.push("dub");
   } else if (isSecondary) {
     trackIdParts.push("secondary");

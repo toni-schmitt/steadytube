@@ -5014,6 +5014,76 @@ describe("Mid-playback recovery state machine", () => {
       expect(hsMpd).toContain("fid=140-drc-es");
       expect(hsMpd).toContain('indexRange="211-280"');
       appHintSafety.stop();
+
+      // 7) Same-language manual dub (acont=dubbed) and automatic dub (acont=dubbed-auto) stay in separate sets
+      const dubKindsYtDlp: YtDlpRunner = {
+        async isBgutilAvailable() { return false; },
+        async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+          return {
+            id: videoId,
+            title: "Manual vs Auto Dub",
+            duration: 120,
+            formats: [
+              {
+                format_id: "137",
+                ext: "mp4",
+                protocol: "https",
+                container: "mp4_dash",
+                vcodec: "avc1.640028",
+                acodec: "none",
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                tbr: 2000,
+                filesize: mp4Bytes.byteLength,
+                url: `https://rr1---sn-test.googlevideo.com/videoplayback?itag=137&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+              },
+              {
+                format_id: "140-fr-man",
+                ext: "m4a",
+                protocol: "https",
+                container: "m4a_dash",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                tbr: 128,
+                language: "fr",
+                filesize: mp4Bytes.byteLength,
+                url: `https://rr1---sn-fr-man.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}&xtags=acont%3Ddubbed%3Alang%3Dfr`,
+              },
+              {
+                format_id: "140-fr-auto",
+                ext: "m4a",
+                protocol: "https",
+                container: "m4a_dash",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                tbr: 128,
+                language: "fr",
+                filesize: mp4Bytes.byteLength,
+                url: `https://rr1---sn-fr-auto.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}&xtags=acont%3Ddubbed-auto%3Alang%3Dfr`,
+              },
+            ],
+          };
+        },
+        async downloadFormat() { throw new Error("unused"); },
+      };
+
+      const appDubKinds = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+        logger: noopLogger,
+        ytDlp: dubKindsYtDlp,
+        innertube: emptyInnertube,
+      });
+      const dkMpd = await (await appDubKinds.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang08"))).text();
+      const dkAudioSets = [...dkMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
+      expect(dkAudioSets.length).toBe(2);
+      expect(dkAudioSets[0]![1]).toContain('lang="fr"');
+      expect(dkAudioSets[0]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="dub"/>');
+      expect(dkAudioSets[0]![2]).toContain("fid=140-fr-man");
+      expect(dkAudioSets[0]![2]).not.toContain("fid=140-fr-auto");
+      expect(dkAudioSets[1]![1]).toContain('lang="fr"');
+      expect(dkAudioSets[1]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="dub"/>');
+      expect(dkAudioSets[1]![2]).toContain("fid=140-fr-auto");
+      appDubKinds.stop();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
