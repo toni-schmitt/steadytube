@@ -690,6 +690,36 @@ exec sleep 10
           await Promise.allSettled(activeAndQueued);
         }
       }
+
+      // 3) startProgressiveDownload waitForBytes deadline -> YtDlpError("timeout")
+      {
+        const cfg = makeTestConfig();
+        cfg.binaries.ytDlp = sleepStub;
+        cfg.playback.enableBgutilPot = false;
+        const runner = createYtDlpRunner(cfg);
+        const outPath = path.join(tmpRoot, "prog-wait-timeout.mp4");
+        const handle = await runner.startProgressiveDownload!("progWait001", "137", outPath, {
+          useAuth: false,
+          mimeType: "video/mp4",
+          expectedSize: 1024,
+          maxBytes: 1024 * 1024,
+        });
+        try {
+          let waitErr: unknown = null;
+          try {
+            await handle.waitForBytes(64, undefined, 80);
+          } catch (err) {
+            waitErr = err;
+          }
+          expect(waitErr).toBeInstanceOf(YtDlpError);
+          expect((waitErr as YtDlpError).kind).toBe("timeout");
+        } finally {
+          handle.cancel("test cleanup");
+          await handle.done.catch(() => {});
+          runner.stop?.();
+          await runner.awaitShutdown?.(1000);
+        }
+      }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

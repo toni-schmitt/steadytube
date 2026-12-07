@@ -1214,7 +1214,14 @@ export function createYtDlpRunner(
             const timer = setTimeout(() => {
               waiters.delete(waiter);
               waiter.cleanup();
-              reject(new Error(`Timed out waiting ${timeoutMs}ms for Tier 3 bytes (${minBytes})`));
+              reject(
+                new YtDlpError(
+                  `Timed out waiting ${timeoutMs}ms for Tier 3 bytes (${minBytes})`,
+                  "timeout",
+                  "",
+                  null,
+                ),
+              );
             }, timeoutMs);
             timer.unref?.();
 
