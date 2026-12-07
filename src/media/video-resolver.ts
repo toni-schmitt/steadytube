@@ -282,31 +282,167 @@ function isDirectMuxedFormat(f: YtDlpFormat): boolean {
   return hasVideo && hasAudio && Boolean(f.width && f.height);
 }
 
-function makeRangeKey(itag: number, isDrc: boolean, lang?: string | null): string {
-  return `${itag}:${isDrc ? "drc" : "std"}:${(lang || "").toLowerCase()}`;
+function makeRangeKey(
+  itag: number,
+  isDrc: boolean,
+  lang?: string | null,
+  variant?: string | null,
+): string {
+  const base = `${itag}:${isDrc ? "drc" : "std"}:${(lang || "").toLowerCase()}`;
+  return variant ? `${base}:${variant.toLowerCase()}` : base;
 }
 
 const AUDIO_TRACK_LANG_RE = /^([A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*)(?:\.|$)/;
 const XTAGS_LANG_RE = /(?:^|:)lang=([A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*)(?:$|:)/;
+const XTAGS_ACONT_RE = /(?:^|:)acont=([^:]+)(?:$|:)/;
+const XTAGS_DRC_RE = /(?:^|:)drc=1(?:$|:)/;
+const XTAGS_VB_RE = /(?:^|:)vb=1(?:$|:)/;
 
-function resolveAudioLanguage(
-  language?: string | null,
-  audioTrackId?: string | null,
-  xtags?: string | null,
-): string | undefined {
-  if (typeof language === "string") {
-    const trimmed = language.trim();
-    if (trimmed) return trimmed;
+interface ResolvedAudioTrackMeta {
+  language?: string;
+  audioTrackId?: string;
+  audioRoles?: string[];
+  isDrc: boolean;
+  isVb: boolean;
+  isDescriptive: boolean;
+  isDubbed: boolean;
+  isSecondary: boolean;
+  isOriginal: boolean;
+  isDefault: boolean;
+  rangeVariant?: string;
+}
+
+function stripYtDlpDescSuffix(rawLang?: string | null): {
+  language?: string;
+  hadDescSuffix: boolean;
+} {
+  if (typeof rawLang !== "string") return { hadDescSuffix: false };
+  const trimmed = rawLang.trim();
+  if (!trimmed) return { hadDescSuffix: false };
+  const lower = trimmed.toLowerCase();
+  if (lower === "desc") {
+    return { language: undefined, hadDescSuffix: true };
   }
-  if (typeof audioTrackId === "string") {
-    const match = AUDIO_TRACK_LANG_RE.exec(audioTrackId.trim());
-    if (match?.[1]) return match[1];
+  if (lower.endsWith("-desc")) {
+    const stripped = trimmed.slice(0, -5).trim();
+    return { language: stripped || undefined, hadDescSuffix: true };
   }
-  if (typeof xtags === "string") {
-    const match = XTAGS_LANG_RE.exec(xtags);
-    if (match?.[1]) return match[1];
+  return { language: trimmed, hadDescSuffix: false };
+}
+
+function resolveAudioTrackMeta(input: {
+  language?: string | null;
+  languagePreference?: number | null;
+  audioTrackId?: string | null;
+  audioTrackDisplayName?: string | null;
+  audioIsDefault?: boolean | null;
+  formatId?: string | null;
+  formatNote?: string | null;
+  xtags?: string | null;
+  isDrc?: boolean | null;
+  isVb?: boolean | null;
+  isDescriptive?: boolean | null;
+  isDubbed?: boolean | null;
+  isAutoDubbed?: boolean | null;
+  isSecondary?: boolean | null;
+  isOriginal?: boolean | null;
+}): ResolvedAudioTrackMeta {
+  const { language: explicitLang, hadDescSuffix } = stripYtDlpDescSuffix(input.language);
+  const rawTrackId = typeof input.audioTrackId === "string" ? input.audioTrackId.trim() : "";
+  const trackLangMatch = rawTrackId ? AUDIO_TRACK_LANG_RE.exec(rawTrackId) : null;
+  const xtags = typeof input.xtags === "string" ? input.xtags : "";
+  const xtagsLangMatch = xtags ? XTAGS_LANG_RE.exec(xtags) : null;
+  const acont = xtags ? XTAGS_ACONT_RE.exec(xtags)?.[1]?.toLowerCase() : undefined;
+
+  const language = explicitLang || trackLangMatch?.[1] || xtagsLangMatch?.[1] || undefined;
+
+  const dotIdx = rawTrackId.lastIndexOf(".");
+  const trackSuffix = dotIdx >= 0 ? rawTrackId.slice(dotIdx + 1) : "";
+  const displayNameLower = String(input.audioTrackDisplayName || "").toLowerCase();
+  const noteLower = String(input.formatNote || "").toLowerCase();
+  const formatId = String(input.formatId || "");
+
+  const isDrc = Boolean(input.isDrc) || (xtags ? XTAGS_DRC_RE.test(xtags) : false);
+  const isVb =
+    Boolean(input.isVb) ||
+    /(?:^|-)vb(?:$|-)/i.test(formatId) ||
+    (xtags ? XTAGS_VB_RE.test(xtags) : false);
+  const isDescriptive =
+    Boolean(input.isDescriptive) ||
+    hadDescSuffix ||
+    acont === "descriptive" ||
+    trackSuffix === "2" ||
+    /\bdescriptive\b/.test(displayNameLower) ||
+    /\bdescriptive\b/.test(noteLower) ||
+    (typeof input.languagePreference === "number" && input.languagePreference <= -10);
+  const isDubbed =
+    Boolean(input.isDubbed || input.isAutoDubbed) ||
+    acont === "dubbed" ||
+    acont === "dubbed-auto" ||
+    trackSuffix === "3" ||
+    trackSuffix === "10" ||
+    /\bdubbed\b/.test(noteLower);
+  const isSecondary =
+    Boolean(input.isSecondary) || acont === "secondary" || trackSuffix === "6";
+  const hasExplicitOriginal =
+    acont === "original" ||
+    trackSuffix === "4" ||
+    /\boriginal\b/.test(displayNameLower) ||
+    /\boriginal\b/.test(noteLower) ||
+    (typeof input.languagePreference === "number" && input.languagePreference >= 10);
+  const isOriginal =
+    !isDescriptive && !isDubbed && !isSecondary && (Boolean(input.isOriginal) || hasExplicitOriginal);
+  const isDefault =
+    !isDescriptive &&
+    !isDubbed &&
+    !isSecondary &&
+    !isDrc &&
+    !isVb &&
+    (hasExplicitOriginal ||
+      Boolean(input.audioIsDefault) ||
+      /\(default\)/.test(noteLower) ||
+      (typeof input.languagePreference === "number" && input.languagePreference >= 5));
+
+  const trackIdParts: string[] = [];
+  if (rawTrackId) {
+    trackIdParts.push(rawTrackId);
+  } else if (isDescriptive) {
+    trackIdParts.push("desc");
+  } else if (isDubbed) {
+    trackIdParts.push("dub");
+  } else if (isSecondary) {
+    trackIdParts.push("secondary");
+  } else if (hasExplicitOriginal) {
+    trackIdParts.push("orig");
   }
-  return undefined;
+  if (isDrc) trackIdParts.push("drc");
+  if (isVb) trackIdParts.push("vb");
+  const audioTrackId = trackIdParts.length > 0 ? trackIdParts.join(":") : undefined;
+
+  const roles: string[] = [];
+  if (isDescriptive) roles.push("description");
+  if (isDubbed) roles.push("dub");
+  if (isDrc || isVb) roles.push("enhanced-audio-intelligibility");
+  const audioRoles = roles.length > 0 ? roles : undefined;
+
+  const rangeVariantParts: string[] = [];
+  if (isDescriptive) rangeVariantParts.push("desc");
+  if (isVb) rangeVariantParts.push("vb");
+  const rangeVariant = rangeVariantParts.length > 0 ? rangeVariantParts.join(":") : undefined;
+
+  return {
+    language,
+    audioTrackId,
+    audioRoles,
+    isDrc,
+    isVb,
+    isDescriptive,
+    isDubbed,
+    isSecondary,
+    isOriginal,
+    isDefault,
+    rangeVariant,
+  };
 }
 
 function isVisionOsClientUrl(url?: string): boolean {
@@ -2928,8 +3064,23 @@ export class VideoResolver {
         out.audioQuality = String(fmt.audio_quality || inferAudioQuality(Number(fmt.bitrate) / 1000));
         out.audioSampleRate = String(fmt.audio_sample_rate || 48000);
         out.audioChannels = Number(fmt.audio_channels) || 2;
-        const audioLang = resolveAudioLanguage(fmt.language, fmt.audio_track?.id, xtagsVal);
-        if (audioLang) out.language = audioLang;
+        const audioMeta = resolveAudioTrackMeta({
+          language: fmt.language,
+          audioTrackId: fmt.audio_track?.id,
+          audioTrackDisplayName: fmt.audio_track?.display_name,
+          audioIsDefault: fmt.audio_track?.audio_is_default,
+          xtags: xtagsVal,
+          isDrc: fmt.is_drc,
+          isVb: fmt.is_vb,
+          isDescriptive: fmt.is_descriptive,
+          isDubbed: fmt.is_dubbed,
+          isAutoDubbed: fmt.is_auto_dubbed,
+          isSecondary: fmt.is_secondary,
+          isOriginal: fmt.is_original,
+        });
+        if (audioMeta.language) out.language = audioMeta.language;
+        if (audioMeta.audioTrackId) out.audioTrackId = audioMeta.audioTrackId;
+        if (audioMeta.audioRoles) out.audioRoles = audioMeta.audioRoles;
       }
 
       adaptiveFormats.push(out);
@@ -3172,12 +3323,32 @@ export class VideoResolver {
               };
               const hintXtags =
                 extractUrlMeta(fmt.url, 0).xtags || (typeof fmt.xtags === "string" ? fmt.xtags : null);
-              const hintLang = resolveAudioLanguage(fmt.language, fmt.audio_track?.id, hintXtags);
-              const key = makeRangeKey(itag, Boolean(fmt.is_drc), hintLang);
+              const hintMeta = resolveAudioTrackMeta({
+                language: fmt.language,
+                audioTrackId: fmt.audio_track?.id,
+                audioTrackDisplayName: fmt.audio_track?.display_name,
+                audioIsDefault: fmt.audio_track?.audio_is_default,
+                xtags: hintXtags,
+                isDrc: fmt.is_drc,
+                isVb: fmt.is_vb,
+                isDescriptive: fmt.is_descriptive,
+                isDubbed: fmt.is_dubbed,
+                isAutoDubbed: fmt.is_auto_dubbed,
+                isSecondary: fmt.is_secondary,
+                isOriginal: fmt.is_original,
+              });
+              const key = makeRangeKey(
+                itag,
+                hintMeta.isDrc,
+                hintMeta.language,
+                hintMeta.rangeVariant,
+              );
               empty.rangesByKey.set(key, rangeObj);
-              if (!fmt.is_drc) {
+              if (!hintMeta.isDrc) {
                 const langs = seenStdLangsByItag.get(itag) ?? new Set<string>();
-                langs.add((hintLang || "").toLowerCase());
+                langs.add(
+                  `${(hintMeta.language || "").toLowerCase()}:${hintMeta.rangeVariant || ""}`,
+                );
                 seenStdLangsByItag.set(itag, langs);
                 if (langs.size > 1) {
                   empty.rangesByItag.delete(itag);
@@ -3313,16 +3484,26 @@ export class VideoResolver {
     const probeDeadline = Date.now() + 15_000;
     const rangeTasks = directDash.map(async (fmt) => {
       const itag = parseNumericItag(fmt.format_id, fmt.url);
-      const isDrc = fmt.format_id.includes("drc") || (fmt.format_note || "").includes("DRC");
+      const isDrcFormat = fmt.format_id.includes("drc") || (fmt.format_note || "").includes("DRC");
       const mimeType = buildMimeTypeFromYtDlp(fmt);
       const isVideo = mimeType.startsWith("video/");
 
       const fmtMeta = extractUrlMeta(fmt.url, durationSec);
       const fmtClen = fmtMeta.clen || Number(fmt.filesize || 0);
-      const resolvedLang = isVideo
-        ? undefined
-        : resolveAudioLanguage(fmt.language, undefined, fmtMeta.xtags);
-      const exactHint = hints.rangesByKey.get(makeRangeKey(itag, isDrc, resolvedLang));
+      const audioMeta = isVideo
+        ? null
+        : resolveAudioTrackMeta({
+            language: fmt.language,
+            languagePreference: fmt.language_preference,
+            formatId: fmt.format_id,
+            formatNote: fmt.format_note,
+            xtags: fmtMeta.xtags,
+            isDrc: isDrcFormat,
+          });
+      const isDrc = audioMeta?.isDrc ?? isDrcFormat;
+      const exactHint = hints.rangesByKey.get(
+        makeRangeKey(itag, isDrc, audioMeta?.language, audioMeta?.rangeVariant),
+      );
       const itagHint = hints.rangesByItag.get(itag);
       const hintMatchesLayout = (h: HintedRange | undefined): h is HintedRange => {
         if (!h) return false;
@@ -3333,7 +3514,9 @@ export class VideoResolver {
 
       let ranges: DashByteRanges | null =
         (hintMatchesLayout(exactHint) ? exactHint : null) ||
-        (!isDrc && !resolvedLang && hintMatchesLayout(itagHint) ? itagHint : null);
+        (!isDrc && !audioMeta?.language && !audioMeta?.rangeVariant && hintMatchesLayout(itagHint)
+          ? itagHint
+          : null);
 
       if (!ranges && fmt.url && Date.now() < probeDeadline) {
         const remainingMs = probeDeadline - Date.now();
@@ -3353,12 +3536,12 @@ export class VideoResolver {
         }
       }
 
-      return { fmt, itag, mimeType, ranges, resolvedLang };
+      return { fmt, itag, mimeType, ranges, audioMeta };
     });
 
     const probedFormats = await Promise.all(rangeTasks);
 
-    for (const { fmt, itag, mimeType, ranges, resolvedLang } of probedFormats) {
+    for (const { fmt, itag, mimeType, ranges, audioMeta } of probedFormats) {
       if (!fmt.url || !ranges) continue;
 
       const meta = extractUrlMeta(fmt.url, durationSec);
@@ -3427,7 +3610,9 @@ export class VideoResolver {
         out.audioQuality = inferAudioQuality(fmt.abr || fmt.tbr, fmt.format_note);
         out.audioSampleRate = String(fmt.asr || 48000);
         out.audioChannels = Number(fmt.audio_channels) || 2;
-        if (resolvedLang) out.language = resolvedLang;
+        if (audioMeta?.language) out.language = audioMeta.language;
+        if (audioMeta?.audioTrackId) out.audioTrackId = audioMeta.audioTrackId;
+        if (audioMeta?.audioRoles) out.audioRoles = audioMeta.audioRoles;
       }
 
       adaptiveFormats.push(out);
@@ -4036,11 +4221,14 @@ export class VideoResolver {
           targetsByFid.set(audioFid, audioTarget);
           targetsByItag.set(aItag, audioTarget);
 
-          const audioLang = resolveAudioLanguage(
-            matchedAudioFmt?.language,
-            undefined,
-            effectiveAudioXtags,
-          );
+          const audioMeta = resolveAudioTrackMeta({
+            language: matchedAudioFmt?.language,
+            languagePreference: matchedAudioFmt?.language_preference,
+            formatId: matchedAudioFmt?.format_id,
+            formatNote: matchedAudioFmt?.format_note,
+            xtags: effectiveAudioXtags,
+            isDrc: matchedAudioFmt ? isYtDlpFormatDrc(matchedAudioFmt) : false,
+          });
           adaptiveFormats.push({
             index: audioRanges.index,
             init: audioRanges.init,
@@ -4067,7 +4255,9 @@ export class VideoResolver {
             audioQuality: "AUDIO_QUALITY_MEDIUM",
             audioSampleRate: String(matchedAudioFmt?.asr || 44100),
             audioChannels: Number(matchedAudioFmt?.audio_channels) || 2,
-            ...(audioLang ? { language: audioLang } : {}),
+            ...(audioMeta.language ? { language: audioMeta.language } : {}),
+            ...(audioMeta.audioTrackId ? { audioTrackId: audioMeta.audioTrackId } : {}),
+            ...(audioMeta.audioRoles ? { audioRoles: audioMeta.audioRoles } : {}),
           });
 
           const captions = ytInfo ? this.collectCaptions(ytInfo, hints) : hints.captions;

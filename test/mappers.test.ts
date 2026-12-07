@@ -229,6 +229,48 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
     expect(new Set(repIds).size).toBe(repIds.length);
   });
 
+  test("buildStaticDashMpdXml separates same-language audio variants (original, descriptive, DRC, VB) and emits DASH Roles", () => {
+    const baseAudio = {
+      index: "601-1000",
+      init: "0-600",
+      bitrate: "128000",
+      itag: "251",
+      type: 'audio/webm; codecs="opus"',
+      clen: "1000000",
+      lmt: "0",
+      projectionType: "RECTANGULAR",
+      container: "webm",
+      encoding: "opus",
+      audioQuality: "AUDIO_QUALITY_MEDIUM",
+      audioSampleRate: "48000",
+      audioChannels: 2,
+      language: "en-US",
+    };
+
+    const xml = buildStaticDashMpdXml(120, [
+      { ...baseAudio, url: "http://127.0.0.1:8787/videoplayback?v=abc&fid=orig-hi", audioTrackId: "en-US.4" },
+      { ...baseAudio, itag: "249", bitrate: "50000", url: "http://127.0.0.1:8787/videoplayback?v=abc&fid=orig-lo", audioTrackId: "en-US.4" },
+      { ...baseAudio, url: "http://127.0.0.1:8787/videoplayback?v=abc&fid=desc", audioTrackId: "en-US.2", audioRoles: ["description"] },
+      { ...baseAudio, url: "http://127.0.0.1:8787/videoplayback?v=abc&fid=drc", audioTrackId: "en-US.4:drc", audioRoles: ["enhanced-audio-intelligibility"] },
+      { ...baseAudio, url: "http://127.0.0.1:8787/videoplayback?v=abc&fid=vb", audioTrackId: "en-US.4:vb", audioRoles: ["enhanced-audio-intelligibility"] },
+    ]);
+
+    const sets = [...xml.matchAll(/<AdaptationSet\b([^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
+    expect(sets.length).toBe(4);
+    expect(sets[0]![1]).toContain('lang="en-US"');
+    expect(sets[0]![2]).toContain("fid=orig-hi");
+    expect(sets[0]![2]).toContain("fid=orig-lo");
+    expect(sets[0]![2]).not.toContain("fid=desc");
+    expect(sets[1]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="description"/>');
+    expect(sets[1]![2]).toContain("fid=desc");
+    expect(sets[1]![2]!.indexOf("<Role")).toBeLessThan(sets[1]![2]!.indexOf("<Representation"));
+    expect(sets[2]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="enhanced-audio-intelligibility"/>');
+    expect(sets[2]![2]).toContain("fid=drc");
+    expect(sets[2]![2]).not.toContain("fid=vb");
+    expect(sets[3]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="enhanced-audio-intelligibility"/>');
+    expect(sets[3]![2]).toContain("fid=vb");
+  });
+
   test("buildStoryboardWebVtt generates WebVTT cues with rewritten IPv4 proxy URLs", () => {
     const vtt = buildStoryboardWebVtt(
       [

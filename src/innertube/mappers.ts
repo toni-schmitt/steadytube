@@ -1638,6 +1638,8 @@ export interface AdaptiveFormatOutput {
   audioSampleRate?: string;
   audioChannels?: number;
   language?: string;
+  audioTrackId?: string;
+  audioRoles?: string[];
   colorInfo?: {
     primaries?: string;
     transferCharacteristics?: string;
@@ -1719,16 +1721,23 @@ export function buildStaticDashMpdXml(
   };
 
   const groupAudio = (list: AdaptiveFormatOutput[]) => {
-    const groups = new Map<string, { mime: string; lang?: string; items: AdaptiveFormatOutput[] }>();
+    const groups = new Map<
+      string,
+      { mime: string; lang?: string; roles: string[]; items: AdaptiveFormatOutput[] }
+    >();
     for (const item of list) {
       const mime = item.type.split(";")[0]!.trim();
       const lang = item.language?.trim() || undefined;
-      const key = `${mime}\0${lang ? lang.toLowerCase() : ""}`;
+      const trackId = item.audioTrackId?.trim() || "";
+      const roles = item.audioRoles?.length
+        ? [...new Set(item.audioRoles.map((r) => r.trim()).filter(Boolean))]
+        : [];
+      const key = `${mime}\0${lang ? lang.toLowerCase() : ""}\0${trackId}\0${roles.join(",")}`;
       const existing = groups.get(key);
       if (existing) {
         existing.items.push(item);
       } else {
-        groups.set(key, { mime, lang, items: [item] });
+        groups.set(key, { mime, lang, roles, items: [item] });
       }
     }
     return groups.values();
@@ -1742,10 +1751,14 @@ export function buildStaticDashMpdXml(
       `    <AdaptationSet id="${setId++}" mimeType="${xmlEscape(mime)}" subsegmentAlignment="true" startWithSAP="1">\n${items.map((f) => renderRep(f, repIdx++, true)).join("\n")}\n    </AdaptationSet>`,
     );
   }
-  for (const { mime, lang, items } of groupAudio(audios)) {
+  for (const { mime, lang, roles, items } of groupAudio(audios)) {
     const langAttr = lang ? ` lang="${xmlEscape(lang)}"` : "";
+    const roleLines = roles.map(
+      (role) => `      <Role schemeIdUri="urn:mpeg:dash:role:2011" value="${xmlEscape(role)}"/>`,
+    );
+    const body = [...roleLines, ...items.map((f) => renderRep(f, repIdx++, false))].join("\n");
     sets.push(
-      `    <AdaptationSet id="${setId++}" mimeType="${xmlEscape(mime)}"${langAttr} subsegmentAlignment="true" startWithSAP="1">\n${items.map((f) => renderRep(f, repIdx++, false)).join("\n")}\n    </AdaptationSet>`,
+      `    <AdaptationSet id="${setId++}" mimeType="${xmlEscape(mime)}"${langAttr} subsegmentAlignment="true" startWithSAP="1">\n${body}\n    </AdaptationSet>`,
     );
   }
 
