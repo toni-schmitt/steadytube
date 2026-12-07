@@ -19,9 +19,7 @@ import {
   buildMimeTypeFromYtDlp,
   buildProxyPlaybackUrl,
   buildStoryboardWebVtt,
-  buildVideoThumbnails,
   CACHE_ORIGIN,
-  descriptionToHtml,
   formatCompactCount,
   inferAudioQuality,
   mapYoutubeiVideoNode,
@@ -47,6 +45,7 @@ import {
   type HintedRange,
   type InnertubeMetaHints,
 } from "./innertube-hints.ts";
+import { assembleInvidiousVideoPayload, collectCaptions } from "./invidious-payload.ts";
 import {
   type CaptionTrackRef,
   computeRepresentationRev,
@@ -2764,7 +2763,7 @@ export class VideoResolver {
       }));
     }
 
-    const payload = this.assembleInvidiousVideoPayload({
+    const payload = assembleInvidiousVideoPayload({
       videoId,
       origin,
       title: String(basic.title || hints.title || ""),
@@ -3345,9 +3344,9 @@ export class VideoResolver {
     }
 
     // Captions: merge yt-dlp subtitles with InnerTube captions
-    const captions = this.collectCaptions(ytInfo, hints);
+    const captions = collectCaptions(ytInfo, hints);
 
-    const payload = this.assembleInvidiousVideoPayload({
+    const payload = assembleInvidiousVideoPayload({
       videoId,
       origin,
       title: ytInfo.title || "",
@@ -3913,8 +3912,8 @@ export class VideoResolver {
               : {}),
           });
 
-          const captions = ytInfo ? this.collectCaptions(ytInfo, hints) : hints.captions;
-          const payload = this.assembleInvidiousVideoPayload({
+          const captions = ytInfo ? collectCaptions(ytInfo, hints) : hints.captions;
+          const payload = assembleInvidiousVideoPayload({
             videoId,
             origin,
             title: ytInfo?.title || videoId,
@@ -4177,116 +4176,5 @@ export class VideoResolver {
         this.ephemeralStore.releaseReservation(remuxReserveKey);
       }
     }
-  }
-
-  private collectCaptions(ytInfo: YtDlpVideoInfo, hints: InnertubeMetaHints): CaptionTrackRef[] {
-    const out: CaptionTrackRef[] = [];
-    const seen = new Set<string>();
-
-    const addFromMap = (map: Record<string, Array<{ ext?: string; url?: string; name?: string }>> | undefined, isAuto: boolean) => {
-      if (!map) return;
-      for (const [lang, tracks] of Object.entries(map)) {
-        if (!Array.isArray(tracks)) continue;
-        const vtt = tracks.find((t) => t.ext === "vtt" && t.url) || tracks.find((t) => t.url);
-        if (!vtt?.url) continue;
-        const label = vtt.name || (isAuto ? `${lang} (auto-generated)` : lang);
-        const key = `${lang}:${label}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({ label, languageCode: lang, url: vtt.url });
-      }
-    };
-
-    // Prefer manual subtitles first, then InnerTube tracks
-    addFromMap(ytInfo.subtitles, false);
-    for (const c of hints.captions) {
-      const key = `${c.languageCode}:${c.label}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        out.push(c);
-      }
-    }
-    // Limit auto-generated captions to common original/English tracks if none present
-    if (out.length === 0 && ytInfo.automatic_captions) {
-      const subset: Record<string, Array<{ ext?: string; url?: string; name?: string }>> = {};
-      for (const lang of ["en", "en-orig", "de", "es", "fr", "ja"]) {
-        if (ytInfo.automatic_captions[lang]) {
-          subset[lang] = ytInfo.automatic_captions[lang]!;
-        }
-      }
-      addFromMap(subset, true);
-    }
-
-    return out;
-  }
-
-  private assembleInvidiousVideoPayload(input: {
-    videoId: string;
-    origin: string;
-    title: string;
-    description: string;
-    durationSec: number;
-    author: string;
-    authorId: string;
-    viewCount: number;
-    likeCount: number;
-    published: number;
-    subCountText: string;
-    genre: string;
-    isFamilyFriendly: boolean;
-    isListed: boolean;
-    hints: InnertubeMetaHints;
-    adaptiveFormats: AdaptiveFormatOutput[];
-    formatStreams: Array<Record<string, unknown>>;
-    captions: CaptionTrackRef[];
-  }): Record<string, unknown> {
-    const authorThumbnails =
-      input.hints.authorThumbnails.length >= 4
-        ? input.hints.authorThumbnails
-        : normalizeAuthorThumbnails([], input.origin);
-
-    return {
-      type: "video",
-      title: input.title,
-      videoId: input.videoId,
-      videoThumbnails: buildVideoThumbnails(input.videoId, input.origin),
-      storyboards: [],
-      description: input.description,
-      descriptionHtml: descriptionToHtml(input.description),
-      published: input.published,
-      publishedText: "",
-      keywords: [],
-      viewCount: input.viewCount,
-      likeCount: input.likeCount,
-      dislikeCount: 0,
-      paid: false,
-      premium: false,
-      isFamilyFriendly: input.isFamilyFriendly,
-      allowedRegions: [],
-      genre: input.genre,
-      genreUrl: "",
-      author: input.author,
-      authorId: input.authorId,
-      authorUrl: input.authorId ? `/channel/${input.authorId}` : "",
-      authorVerified: false,
-      authorThumbnails,
-      subCountText: input.subCountText,
-      lengthSeconds: input.durationSec,
-      allowRatings: true,
-      rating: 0,
-      isListed: input.isListed,
-      liveNow: false,
-      isPostLiveDvr: false,
-      isUpcoming: false,
-      dashUrl: `${input.origin}/api/manifest/dash/id/${encodeURIComponent(input.videoId)}`,
-      adaptiveFormats: input.adaptiveFormats,
-      formatStreams: input.formatStreams,
-      captions: input.captions.map((c) => ({
-        label: c.label,
-        language_code: c.languageCode,
-        url: `/api/v1/captions/${encodeURIComponent(input.videoId)}?label=${encodeURIComponent(c.label)}&lang=${encodeURIComponent(c.languageCode)}`,
-      })),
-      recommendedVideos: input.hints.recommendedVideos,
-    };
   }
 }
