@@ -730,10 +730,24 @@ export function createYtDlpRunner(
         throw new YtDlpError("yt-dlp runner stopped", "unknown", "", null);
       }
       const watchUrl = buildWatchUrl(videoId);
-      const release = await extractSemaphore.acquirePermit(
-        config.playback.ytDlpTimeoutMs,
-        stopController.signal,
-      );
+      let release: () => void;
+      try {
+        release = await extractSemaphore.acquirePermit(
+          config.playback.ytDlpTimeoutMs,
+          stopController.signal,
+        );
+      } catch (err) {
+        if (err instanceof YtDlpError) throw err;
+        if (stopped || stopController.signal.aborted) {
+          throw new YtDlpError("yt-dlp runner stopped", "unknown", "", null);
+        }
+        throw new YtDlpError(
+          `yt-dlp extraction queue busy: ${err instanceof Error ? err.message : String(err)}`,
+          "timeout",
+          "",
+          null,
+        );
+      }
       try {
         if (stopped) {
           throw new YtDlpError("yt-dlp runner stopped", "unknown", "", null);
@@ -1200,7 +1214,14 @@ export function createYtDlpRunner(
             const timer = setTimeout(() => {
               waiters.delete(waiter);
               waiter.cleanup();
-              reject(new Error(`Timed out waiting ${timeoutMs}ms for Tier 3 bytes (${minBytes})`));
+              reject(
+                new YtDlpError(
+                  `Timed out waiting ${timeoutMs}ms for Tier 3 bytes (${minBytes})`,
+                  "timeout",
+                  "",
+                  null,
+                ),
+              );
             }, timeoutMs);
             timer.unref?.();
 

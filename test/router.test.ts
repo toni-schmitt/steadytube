@@ -10,7 +10,7 @@ import {
   type AnonymousInnertubeProvider,
 } from "../src/innertube/client.ts";
 import { extractInnertubeMembersOnlyReason } from "../src/media/video-resolver.ts";
-import { YtDlpError, type YtDlpRunner, type YtDlpVideoInfo } from "../src/media/ytdlp.ts";
+import { createYtDlpRunner, YtDlpError, type YtDlpRunner, type YtDlpVideoInfo } from "../src/media/ytdlp.ts";
 import { createApp } from "../src/server.ts";
 
 function makeMp4StreamBytes(): Uint8Array<ArrayBuffer> {
@@ -2943,6 +2943,208 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         expect(downloadCalls).toBe(0);
 
         app.stop();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("yt-dlp extraction timeout skips Tier 2 cookies and Tier 3 ephemeral buffer", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-timeout-skip-"));
+    try {
+      // Subcase A: Anonymous Tier 1b timeout must skip BOTH Tier 2 (cookies) and Tier 3 (ephemeral download)
+      {
+        const extractCalls: boolean[] = [];
+        let downloadCalls = 0;
+
+        const app = createApp(makeTestConfig(tmpDir, true), {
+          logger: noopLogger,
+          innertube: makeMockInnertube(),
+          ytDlp: {
+            async isBgutilAvailable() { return false; },
+            async extractVideoInfo(_id, { useAuth }) {
+              extractCalls.push(useAuth);
+              throw new YtDlpError("yt-dlp timed out after 10000ms", "timeout", "", null);
+            },
+            async downloadFormat() {
+              downloadCalls++;
+              throw new Error("Should not call Tier 3 after timeout");
+            },
+          },
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/anonTimeout1"));
+        expect(vidRes.status).toBe(500);
+        const vidBody = (await vidRes.json()) as { error: string };
+        expect(vidBody.error).toContain("timed out");
+        expect(extractCalls).toEqual([false]);
+        expect(downloadCalls).toBe(0);
+
+        const dashRes = await app.fetch(
+          new Request("http://127.0.0.1:8787/api/manifest/dash/id/anonTimeout1"),
+        );
+        expect(dashRes.status).toBe(500);
+        expect(extractCalls).toEqual([false, false]);
+        expect(downloadCalls).toBe(0);
+
+        app.stop();
+      }
+
+      // Subcase B: Tier 2 timeout (after Tier 1 bot_check) must also skip Tier 3
+      {
+        const extractCalls: boolean[] = [];
+        let downloadCalls = 0;
+
+        const app = createApp(makeTestConfig(tmpDir, true), {
+          logger: noopLogger,
+          innertube: makeMockInnertube(),
+          ytDlp: {
+            async isBgutilAvailable() { return false; },
+            async extractVideoInfo(_id, { useAuth }) {
+              extractCalls.push(useAuth);
+              if (!useAuth) {
+                throw new YtDlpError("Sign in to confirm you're not a bot", "bot_check", "", 1);
+              }
+              throw new YtDlpError("yt-dlp timed out after 10000ms", "timeout", "", null);
+            },
+            async downloadFormat() {
+              downloadCalls++;
+              throw new Error("Should not call Tier 3 after Tier 2 timeout");
+            },
+          },
+        });
+
+        const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/tier2Time01"));
+        expect(res.status).toBe(500);
+        const body = (await res.json()) as { error: string };
+        expect(body.error).toContain("timed out");
+        expect(extractCalls).toEqual([false, true]);
+        expect(downloadCalls).toBe(0);
+
+        app.stop();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("saturated yt-dlp extraction queue is treated as a timeout and does not escalate to Tier 2 or Tier 3", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-queue-sat-"));
+    try {
+      const startedDir = path.join(tmpDir, "started");
+      fs.mkdirSync(startedDir, { recursive: true });
+      const stubPath = path.join(tmpDir, "stub-sleep-ytdlp.sh");
+      fs.writeFileSync(
+        stubPath,
+        `#!/bin/sh
+touch "${startedDir}/active-$$"
+exec sleep 10
+`,
+        { mode: 0o755 },
+      );
+
+      // Subcase A: Queue wait timeout on real createYtDlpRunner stays at Tier 1 (no Tier 2 / Tier 3 escalation)
+      {
+        const cfg = makeTestConfig(path.join(tmpDir, "wait-timeout"), true);
+        cfg.binaries.ytDlp = stubPath;
+        cfg.playback.ytDlpTimeoutMs = 10_000;
+        const realRunner = createYtDlpRunner(cfg, noopLogger);
+        const extractCalls: boolean[] = [];
+        let downloadCalls = 0;
+
+        const spyRunner: YtDlpRunner = {
+          isBgutilAvailable: () => realRunner.isBgutilAvailable(),
+          extractVideoInfo: (videoId, opts) => {
+            extractCalls.push(opts.useAuth);
+            return realRunner.extractVideoInfo(videoId, opts);
+          },
+          downloadFormat: async () => {
+            downloadCalls++;
+            throw new Error("Should not call Tier 3 when extraction queue is saturated");
+          },
+          stop: () => realRunner.stop?.(),
+          awaitShutdown: (timeoutMs) => realRunner.awaitShutdown?.(timeoutMs) ?? Promise.resolve(),
+        };
+
+        const app = createApp(cfg, {
+          logger: noopLogger,
+          innertube: makeMockInnertube(),
+          ytDlp: spyRunner,
+        });
+
+        // Occupy all 4 extraction permits with a long (10s) subprocess deadline first
+        const blockers = Array.from({ length: 4 }, (_, i) =>
+          realRunner.extractVideoInfo(`blkWait000${i}`, { useAuth: false }).catch(() => {}),
+        );
+        try {
+          const waitDeadline = Date.now() + 3_000;
+          while (fs.readdirSync(startedDir).length < 4 && Date.now() < waitDeadline) {
+            await new Promise((r) => setTimeout(r, 15));
+          }
+          expect(fs.readdirSync(startedDir).length).toBe(4);
+
+          // Lower the timeout only for the queued request so blockers never release early
+          cfg.playback.ytDlpTimeoutMs = 120;
+          const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/waitSat0001"));
+          expect(res.status).toBe(500);
+          const body = (await res.json()) as { error: string };
+          expect(body.error).toContain("Semaphore acquire timed out");
+          expect(extractCalls).toEqual([false]);
+          expect(downloadCalls).toBe(0);
+        } finally {
+          app.stop();
+          await app.awaitShutdown(1000);
+          await Promise.allSettled(blockers);
+        }
+      }
+
+      // Subcase B: Full extraction queue (4 active + 256 queued) fails fast as timeout without Tier 2 / Tier 3
+      {
+        const cfg = makeTestConfig(path.join(tmpDir, "queue-full"), true);
+        cfg.binaries.ytDlp = stubPath;
+        cfg.playback.ytDlpTimeoutMs = 10_000;
+        const realRunner = createYtDlpRunner(cfg, noopLogger);
+        const extractCalls: boolean[] = [];
+        let downloadCalls = 0;
+
+        const spyRunner: YtDlpRunner = {
+          isBgutilAvailable: () => realRunner.isBgutilAvailable(),
+          extractVideoInfo: (videoId, opts) => {
+            extractCalls.push(opts.useAuth);
+            return realRunner.extractVideoInfo(videoId, opts);
+          },
+          downloadFormat: async () => {
+            downloadCalls++;
+            throw new Error("Should not call Tier 3 when extraction queue is saturated");
+          },
+          stop: () => realRunner.stop?.(),
+          awaitShutdown: (timeoutMs) => realRunner.awaitShutdown?.(timeoutMs) ?? Promise.resolve(),
+        };
+
+        const app = createApp(cfg, {
+          logger: noopLogger,
+          innertube: makeMockInnertube(),
+          ytDlp: spyRunner,
+        });
+
+        // Fill all 4 active permits plus all 256 queue slots
+        const fillers = Array.from({ length: 260 }, (_, i) =>
+          realRunner
+            .extractVideoInfo(`blkQ${String(i).padStart(7, "0")}`, { useAuth: false })
+            .catch(() => {}),
+        );
+        try {
+          const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/fullQueue01"));
+          expect(res.status).toBe(500);
+          const body = (await res.json()) as { error: string };
+          expect(body.error).toContain("Semaphore queue full");
+          expect(extractCalls).toEqual([false]);
+          expect(downloadCalls).toBe(0);
+        } finally {
+          app.stop();
+          await app.awaitShutdown(1000);
+          await Promise.allSettled(fillers);
+        }
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
