@@ -4921,6 +4921,116 @@ describe("Mid-playback recovery state machine", () => {
 
         app.stop();
       }
+
+      // Part H: Fresh (<20s) Tier 1 target where signed-in Step 2 freshly matched must prefer
+      // the verified signed-in selector over the unchecked cached anonymous selector
+      {
+        const origBytes = Buffer.alloc(1000, 0xee);
+        const downloadCalls: Array<{ useAuth: boolean; selector: string }> = [];
+
+        const ytDlpPreferVerifiedAuth: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            return {
+              id: videoId,
+              title: "Prefer Verified Auth",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: useAuth ? "m3u8_native" : "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origBytes.byteLength,
+                  url: `https://rr1---${useAuth ? "auth" : "anon"}.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origBytes.byteLength}&lmt=1700000100`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, selector, outPath, { useAuth }) {
+            downloadCalls.push({ useAuth, selector });
+            fs.writeFileSync(outPath, origBytes);
+            return outPath;
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "prefer-verified-auth"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpPreferVerifiedAuth,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/prefAuth001"));
+        const muxedUrl = ((await vidRes.json()) as any).formatStreams[0].url as string;
+
+        // Target is <20s old so Step 1b is skipped (anon stays unchecked), Step 2 verifies selector 18
+        const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(206);
+        expect(downloadCalls).toEqual([{ useAuth: true, selector: "18" }]);
+        app.stop();
+      }
+
+      // Part I: When signed-in Step 2 errors (unchecked) and anonymous download fails, Tier 3
+      // must verify the selector in signed-in mode before switching modes
+      {
+        const mp4Bytes = makeMp4StreamBytes(800);
+        const downloadCalls: Array<{ useAuth: boolean; selector: string }> = [];
+
+        const ytDlpVerifyBeforeSwitch: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            if (useAuth) {
+              throw new Error("signed-in lookup failed");
+            }
+            return {
+              id: videoId,
+              title: "Verify Before Auth Switch",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "137",
+                  ext: "mp4",
+                  protocol: "https",
+                  container: "mp4_dash",
+                  vcodec: "avc1.640028",
+                  acodec: "none",
+                  width: 1920,
+                  height: 1080,
+                  fps: 30,
+                  tbr: 2000,
+                  filesize: mp4Bytes.byteLength,
+                  url: `https://rr1---anon.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, selector, _outPath, { useAuth }) {
+            downloadCalls.push({ useAuth, selector });
+            throw new Error("download failed");
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "verify-before-switch"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpVerifyBeforeSwitch,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/verifySw001"));
+        const videoUrl = ((await vidRes.json()) as any).adaptiveFormats.find((f: any) => f.itag === "137").url as string;
+
+        const segRes = await app.fetch(new Request(videoUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(503);
+        expect(downloadCalls).toEqual([{ useAuth: false, selector: "137" }]);
+        app.stop();
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

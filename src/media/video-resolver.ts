@@ -1957,12 +1957,13 @@ export class VideoResolver {
           if (authEnabled && authState.status !== "unmatched") {
             authFallbackAllowed = true;
             authFallbackSelector =
-              authState.status === "matched" ? authState.selector : anonState.selector;
+              authState.status === "matched" ? authState.selector : undefined;
           }
+        } else if (authEnabled && authState.status === "matched") {
+          // Prefer a freshly matched signed-in selector over an unchecked cached anonymous one
+          primaryAttempt = { useAuth: true, selector: authState.selector };
         } else if (anonState.status === "unmatched") {
-          if (authEnabled && authState.status === "matched") {
-            primaryAttempt = { useAuth: true, selector: authState.selector };
-          }
+          // Anon was checked and unmatched, and auth did not match -> skip Tier 3
         } else if (anonState.selector) {
           if (authState.status === "unmatched") {
             const verifiedAnon = await this.resolveYtDlpFormatIdForMode(
@@ -1979,12 +1980,9 @@ export class VideoResolver {
             primaryAttempt = { useAuth: false, selector: anonState.selector };
             if (authEnabled) {
               authFallbackAllowed = true;
-              authFallbackSelector =
-                authState.status === "matched" ? authState.selector : anonState.selector;
+              authFallbackSelector = undefined;
             }
           }
-        } else if (authEnabled && authState.status === "matched") {
-          primaryAttempt = { useAuth: true, selector: authState.selector };
         } else if (authState.status !== "unmatched") {
           const resolved = await this.resolveYtDlpFormatIdForTarget(videoId, failedTarget);
           if (resolved === "timeout") {
@@ -1993,7 +1991,7 @@ export class VideoResolver {
             primaryAttempt = resolved;
             if (!resolved.useAuth && authEnabled) {
               authFallbackAllowed = true;
-              authFallbackSelector = resolved.selector;
+              authFallbackSelector = undefined;
             }
           }
         }
@@ -2015,6 +2013,21 @@ export class VideoResolver {
           return null;
         }
         const ytDlpSelector = primaryAttempt.selector;
+
+        // Verify the selector in the destination auth mode before switching from anonymous to signed-in
+        const resolveVerifiedAuthFallbackSelector = async (): Promise<string | null> => {
+          if (!authFallbackAllowed) return null;
+          if (authFallbackSelector) return authFallbackSelector;
+          const matchedAuthSel = await this.resolveYtDlpFormatIdForMode(
+            videoId,
+            failedTarget,
+            true,
+          );
+          if (!matchedAuthSel || matchedAuthSel === "timeout") {
+            return null;
+          }
+          return matchedAuthSel;
+        };
 
         const ext = failedTarget.mimeType.includes("webm")
           ? "webm"
@@ -2180,10 +2193,13 @@ export class VideoResolver {
                   !isLayoutErr &&
                   !isBudgetErr &&
                   !isTimeoutErr &&
-                  authFallbackAllowed &&
-                  authFallbackSelector
+                  authFallbackAllowed
                 ) {
-                  handle = await startAttempt(true, authFallbackSelector);
+                  const retryAuthSelector = await resolveVerifiedAuthFallbackSelector();
+                  if (!retryAuthSelector) {
+                    throw firstErr;
+                  }
+                  handle = await startAttempt(true, retryAuthSelector);
                 } else {
                   throw firstErr;
                 }
@@ -2426,24 +2442,11 @@ export class VideoResolver {
                   !this.stopped &&
                   !isBudgetErr &&
                   !isTimeoutErr &&
-                  authFallbackAllowed &&
-                  authFallbackSelector
+                  authFallbackAllowed
                 ) {
-                  let retryAuthSelector = authFallbackSelector;
-                  if (
-                    authState.status !== "matched" &&
-                    !failedTarget.dashRanges &&
-                    (failedTarget.rev || failedTarget.xtags)
-                  ) {
-                    const matchedAuthSel = await this.resolveYtDlpFormatIdForMode(
-                      videoId,
-                      failedTarget,
-                      true,
-                    );
-                    if (!matchedAuthSel || matchedAuthSel === "timeout") {
-                      throw firstErr;
-                    }
-                    retryAuthSelector = matchedAuthSel;
+                  const retryAuthSelector = await resolveVerifiedAuthFallbackSelector();
+                  if (!retryAuthSelector) {
+                    throw firstErr;
                   }
                   await this.ytDlp.downloadFormat(videoId, retryAuthSelector, outPath, {
                     useAuth: true,
