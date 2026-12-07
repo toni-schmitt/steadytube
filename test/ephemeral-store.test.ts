@@ -1195,6 +1195,44 @@ describe("EphemeralStore & HTTP Range parsing", () => {
         /Refusing to use non-empty cache directory/,
       );
       expect(fs.existsSync(userEmptySub)).toBe(true);
+
+      // Case 4: Leftover flock + .stage-<digits>-* containing unrelated files or nested dirs must NOT be deleted
+      const badStageDir = path.join(tmpDir, "shared-bad-stage");
+      const stageWithUserData = path.join(badStageDir, "vid1", ".stage-12345-1700000000-1");
+      fs.mkdirSync(stageWithUserData, { recursive: true });
+      fs.writeFileSync(path.join(badStageDir, ".steadytube.flock"), "");
+      const userFileInStage = path.join(stageWithUserData, "important.txt");
+      fs.writeFileSync(userFileInStage, "do not rm -rf");
+
+      expect(() => new EphemeralStore(badStageDir, 10_000, 60_000)).toThrow(
+        /Refusing to use non-empty cache directory/,
+      );
+      expect(fs.readFileSync(userFileInStage, "utf8")).toBe("do not rm -rf");
+
+      // Case 5: Leftover flock + generic .meta.json (missing formatId or extra unknown keys) must NOT adopt or delete
+      const genericMetaDir = path.join(tmpDir, "shared-generic-meta");
+      const mediaSub = path.join(genericMetaDir, "movies");
+      fs.mkdirSync(mediaSub, { recursive: true });
+      fs.writeFileSync(path.join(genericMetaDir, ".steadytube.flock"), "");
+      const clipPath = path.join(mediaSub, "clip.mp4");
+      fs.writeFileSync(clipPath, "personal clip");
+      fs.writeFileSync(`${clipPath}.meta.json`, JSON.stringify({ mimeType: "video/mp4" }));
+      fs.utimesSync(clipPath, oldTime, oldTime);
+
+      expect(() => new EphemeralStore(genericMetaDir, 10_000, 60_000)).toThrow(
+        /Refusing to use non-empty cache directory/,
+      );
+      expect(fs.readFileSync(clipPath, "utf8")).toBe("personal clip");
+
+      // Extra unknown keys in .meta.json must also be rejected
+      fs.writeFileSync(
+        `${clipPath}.meta.json`,
+        JSON.stringify({ formatId: "137", mimeType: "video/mp4", cameraModel: "Sony" }),
+      );
+      expect(() => new EphemeralStore(genericMetaDir, 10_000, 60_000)).toThrow(
+        /Refusing to use non-empty cache directory/,
+      );
+      expect(fs.readFileSync(clipPath, "utf8")).toBe("personal clip");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

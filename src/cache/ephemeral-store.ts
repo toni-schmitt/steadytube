@@ -67,8 +67,20 @@ const SANITIZED_VIDEO_DIR_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const LEGACY_LOCK_TMP_RE = /^\.steadytube\.lock\.tmp-\d+-\d+-[0-9a-f]+$/;
 const LEGACY_FEED_TMP_RE = /^rss-families\.json\.\d+\.[0-9a-f]+\.tmp$/;
 const LEGACY_META_TMP_RE = /\.meta\.json\.\d+\.[0-9a-f]+\.tmp$/;
-const LEGACY_STAGE_DIR_RE = /^\.stage-\d+-/;
+const LEGACY_STAGE_DIR_RE = /^\.stage-\d+-\d+-(?:remux-)?\d+$/;
+const LEGACY_STAGE_FILE_RE = /^(?:media\.(?:mp4|webm|m4a|bin)(?:[-.].+)?|remux\.dash\.mp4(?:\..+)?)$/;
 const LEGACY_DASH_PID_RE = /\.pid-\d+\.dash\.mp4$/;
+const ALLOWED_META_SIDECAR_KEYS = new Set([
+  "formatId",
+  "mimeType",
+  "layout",
+  "rev",
+  "sourceRev",
+  "sourceClen",
+  "xtags",
+  "initHash",
+  "indexHash",
+]);
 const LOCK_EX_NB = 2 | 4; // POSIX LOCK_EX | LOCK_NB on macOS and Linux
 const KNOWN_WEBM_AUDIO_ITAG_RE = /^(?:171|172|249|250|251|338|380|600)(?:\D|$)/;
 
@@ -313,22 +325,73 @@ function hasValidLegacyFeedFamiliesFile(dir: string): boolean {
   }
 }
 
-function hasValidMetaSidecar(metaPath: string): boolean {
+function hasValidLegacyLockFile(lockPath: string): boolean {
   try {
-    const st = fs.lstatSync(metaPath);
-    if (!st.isFile() || st.size > 64 * 1024) return false;
-    const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8")) as {
-      formatId?: unknown;
-      mimeType?: unknown;
-    };
+    const st = fs.lstatSync(lockPath);
+    if (!st.isFile() || st.size > 1024) return false;
+    const parsed = JSON.parse(fs.readFileSync(lockPath, "utf8")) as Record<string, unknown>;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
     return (
-      (typeof parsed.formatId === "string" && parsed.formatId.length > 0) ||
-      (typeof parsed.mimeType === "string" && /^(?:video|audio)\//i.test(parsed.mimeType))
+      typeof parsed.pid === "number" &&
+      Number.isInteger(parsed.pid) &&
+      parsed.pid > 0 &&
+      typeof parsed.lockId === "string" &&
+      parsed.lockId.length > 0 &&
+      typeof parsed.ts === "number" &&
+      Number.isFinite(parsed.ts)
     );
   } catch {
     return false;
   }
+}
+
+function hasValidMetaSidecar(metaPath: string): boolean {
+  try {
+    const st = fs.lstatSync(metaPath);
+    if (!st.isFile() || st.size > 64 * 1024) return false;
+    const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8")) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    for (const key of Object.keys(parsed)) {
+      if (!ALLOWED_META_SIDECAR_KEYS.has(key)) return false;
+    }
+    if (typeof parsed.formatId !== "string" || parsed.formatId.length === 0 || parsed.formatId.length > 80) {
+      return false;
+    }
+    if (typeof parsed.mimeType !== "string" || !/^(?:video|audio)\/[a-z0-9.+-]+$/i.test(parsed.mimeType)) {
+      return false;
+    }
+    for (const key of ["layout", "rev", "sourceRev", "xtags"] as const) {
+      if (key in parsed && parsed[key] !== null && typeof parsed[key] !== "string") {
+        return false;
+      }
+    }
+    if ("sourceClen" in parsed && (typeof parsed.sourceClen !== "number" || !Number.isFinite(parsed.sourceClen))) {
+      return false;
+    }
+    for (const key of ["initHash", "indexHash"] as const) {
+      if (key in parsed && typeof parsed[key] !== "string") {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isLegacyStageDir(stageDirPath: string): boolean {
+  let children: fs.Dirent[];
+  try {
+    children = fs.readdirSync(stageDirPath, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  for (const child of children) {
+    if (!child.isFile()) return false;
+    if (child.name === ".DS_Store") continue;
+    if (!LEGACY_STAGE_FILE_RE.test(child.name)) return false;
+  }
+  return true;
 }
 
 function isLegacyVideoSubdir(dirPath: string): boolean {
@@ -342,7 +405,7 @@ function isLegacyVideoSubdir(dirPath: string): boolean {
   for (const child of children) {
     const childPath = path.join(dirPath, child.name);
     if (child.isDirectory()) {
-      if (!LEGACY_STAGE_DIR_RE.test(child.name)) return false;
+      if (!LEGACY_STAGE_DIR_RE.test(child.name) || !isLegacyStageDir(childPath)) return false;
       hasSteadyTubeChild = true;
       continue;
     }
@@ -358,9 +421,9 @@ function isLegacyVideoSubdir(dirPath: string): boolean {
       continue;
     }
     // Every completed entry written since v0.2.0 carries a SteadyTube .meta.json sidecar.
-    // Requiring a valid sidecar prevents adopting a shared folder where a prior run left
-    // .steadytube.flock alongside personal media files or unrelated .tmp files.
-    if (hasValidMetaSidecar(getMetaSidecarPath(childPath))) {
+    // Requiring both a known media extension and a full SteadyTube sidecar prevents adopting
+    // a shared folder where a prior run left .steadytube.flock alongside unrelated files.
+    if (KNOWN_MEDIA_FILE_RE.test(child.name) && hasValidMetaSidecar(getMetaSidecarPath(childPath))) {
       hasSteadyTubeChild = true;
       continue;
     }
@@ -374,7 +437,18 @@ function isLegacySteadyTubeCacheDir(dir: string, entries: fs.Dirent[]): boolean 
   for (const entry of entries) {
     const entryPath = path.join(dir, entry.name);
     if (entry.isFile()) {
-      if (entry.name === FLOCK_FILENAME || entry.name === LOCK_FILENAME) {
+      if (entry.name === FLOCK_FILENAME) {
+        try {
+          const st = fs.lstatSync(entryPath);
+          if (!st.isFile() || st.size !== 0) return false;
+        } catch {
+          return false;
+        }
+        hasLegacyProof = true;
+        continue;
+      }
+      if (entry.name === LOCK_FILENAME) {
+        if (!hasValidLegacyLockFile(entryPath)) return false;
         hasLegacyProof = true;
         continue;
       }
