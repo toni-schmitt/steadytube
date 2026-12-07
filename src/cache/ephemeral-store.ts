@@ -283,6 +283,7 @@ function hasValidCacheMarker(dir: string): boolean {
 
 export class EphemeralStore {
   private readonly resolvedBaseDir: string;
+  private readonly adoptUnmarked: boolean;
   private readonly entries = new Map<string, EphemeralFileEntry>();
   private readonly retiredEntriesByKey = new Map<string, EphemeralFileEntry[]>();
   private readonly failedUnlinkEntries = new Map<string, EphemeralFileEntry>();
@@ -306,7 +307,8 @@ export class EphemeralStore {
     options: EphemeralStoreOptions = {},
   ) {
     this.resolvedBaseDir = path.resolve(this.baseDir);
-    this.ensureOwnedCacheDir(Boolean(options.adoptUnmarked));
+    this.adoptUnmarked = Boolean(options.adoptUnmarked);
+    this.ensureOwnedCacheDir();
     if (!options.deferScan) {
       this.initialize();
     }
@@ -325,12 +327,16 @@ export class EphemeralStore {
     }
   }
 
-  private ensureOwnedCacheDir(adoptUnmarked: boolean): void {
+  private ensureOwnedCacheDir(): void {
+    const recoveryHint =
+      "Point cacheDir (config.json) or STEADYTUBE_CACHE_DIR at an empty directory, or remove both settings to use the default cache directory.";
     let dirExists = false;
     try {
       const st = fs.statSync(this.resolvedBaseDir);
       if (!st.isDirectory()) {
-        throw new Error(`Refusing cache directory path that is not a directory: ${this.resolvedBaseDir}`);
+        throw new Error(
+          `Refusing cache directory path "${this.resolvedBaseDir}" because it is not a directory. ${recoveryHint}`,
+        );
       }
       dirExists = true;
     } catch (err) {
@@ -347,6 +353,12 @@ export class EphemeralStore {
       return;
     }
 
+    if (this.adoptUnmarked) {
+      // Default cacheDir belongs to SteadyTube; defer marker creation until lock acquisition
+      // so empty and populated read-only default directories behave consistently.
+      return;
+    }
+
     const entries = fs.readdirSync(this.resolvedBaseDir, { withFileTypes: true });
     if (hasValidCacheMarker(this.resolvedBaseDir)) {
       return;
@@ -358,16 +370,12 @@ export class EphemeralStore {
       return;
     }
 
-    if (adoptUnmarked) {
-      return;
-    }
-
     if (hasValidCacheMarker(this.resolvedBaseDir)) {
       return;
     }
 
     throw new Error(
-      `Refusing to use non-empty cache directory "${this.resolvedBaseDir}" without a SteadyTube cache marker (${CACHE_MARKER_FILENAME}). Point cacheDir at an empty directory or remove the setting.`,
+      `Refusing to use non-empty cache directory "${this.resolvedBaseDir}" without a SteadyTube cache marker (${CACHE_MARKER_FILENAME}). ${recoveryHint}`,
     );
   }
 
@@ -419,6 +427,9 @@ export class EphemeralStore {
 
   private tryAcquireCleanupLock(isInitialScan = false): boolean {
     if (this.closed) return false;
+    if (!this.adoptUnmarked && !hasValidCacheMarker(this.resolvedBaseDir)) {
+      return false;
+    }
     if (this.ownsCleanupLock) return true;
     const existingToken = activeStoreLocks.get(this.resolvedBaseDir);
     if (existingToken && existingToken !== this.lockToken) {
@@ -431,13 +442,39 @@ export class EphemeralStore {
     const payload = JSON.stringify({ pid: process.pid, lockId: this.lockId, ts: Date.now() });
 
     const finalizeOwnership = (heldFd: number | null): boolean => {
+      if (!this.adoptUnmarked && !hasValidCacheMarker(this.resolvedBaseDir)) {
+        try {
+          if (fs.existsSync(lockPath)) {
+            const raw = fs.readFileSync(lockPath, "utf8");
+            const parsed = JSON.parse(raw) as { lockId?: string };
+            if (parsed.lockId === this.lockId) {
+              fs.unlinkSync(lockPath);
+            }
+          }
+        } catch {
+          // Ignore
+        }
+        if (heldFd !== null) {
+          try {
+            fs.closeSync(heldFd);
+          } catch {
+            // Ignore
+          }
+        }
+        return false;
+      }
       this.lockFd = heldFd;
       activeStoreLocks.set(this.resolvedBaseDir, this.lockToken);
       this.ownsCleanupLock = true;
-      try {
-        this.ensureCacheMarker();
-      } catch {
-        // Best-effort marker write when adopting the default cache directory under lock
+      if (this.adoptUnmarked) {
+        try {
+          this.ensureCacheMarker();
+        } catch (err) {
+          this.logger.warn("Failed to write SteadyTube cache marker in default cacheDir", {
+            markerPath: path.join(this.resolvedBaseDir, CACHE_MARKER_FILENAME),
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
       // Standby takeover after startup: rebuild disk inventory under the newly acquired lock
       // and ensure periodic cleanup is running BEFORE admitting any new writes.
@@ -1345,7 +1382,7 @@ export class EphemeralStore {
 
   cleanup(extraReservedBytes = this.getReservedBytes()): { removedCount: number; freedBytes: number } {
     // Never evict or unlink files from disk unless this instance owns the exclusive cacheDir lock.
-    if (!this.ownsCleanupLock || this.closed) {
+    if (!this.ownsCleanupLock || this.closed || (!this.adoptUnmarked && !hasValidCacheMarker(this.resolvedBaseDir))) {
       return { removedCount: 0, freedBytes: 0 };
     }
     const now = Date.now();
@@ -1432,6 +1469,12 @@ export class EphemeralStore {
   }
 
   private scanExistingFiles(): void {
+    if (!this.adoptUnmarked && !hasValidCacheMarker(this.resolvedBaseDir)) {
+      this.logger.warn("Cache ownership marker missing before startup scan; skipping scan and lock acquisition", {
+        baseDir: this.resolvedBaseDir,
+      });
+      return;
+    }
     const canCleanStaging = this.tryAcquireCleanupLock(true);
     if (!canCleanStaging) {
       this.logger.warn("Another SteadyTube instance owns cacheDir; running read-only without evicting or cleaning staging files", {
@@ -1446,6 +1489,9 @@ export class EphemeralStore {
   }
 
   private performDiskScan(canCleanStaging: boolean, preservePinnedExisting: boolean): void {
+    if (!this.adoptUnmarked && !hasValidCacheMarker(this.resolvedBaseDir)) {
+      return;
+    }
     if (preservePinnedExisting) {
       for (const key of [...this.entries.keys()]) {
         if (!this.isPinned(key)) {

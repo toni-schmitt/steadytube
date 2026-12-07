@@ -901,7 +901,7 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       fs.utimesSync(oldMovie, oldTime, oldTime);
 
       const expectedError = new RegExp(
-        `${path.resolve(tmpDir).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*empty directory or remove the setting`,
+        `${path.resolve(tmpDir).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*STEADYTUBE_CACHE_DIR.*empty directory`,
       );
       expect(() => new EphemeralStore(tmpDir, 100, 60_000)).toThrow(expectedError);
       expect(() => new EphemeralStore(tmpDir, 100, 60_000, undefined, { deferScan: true })).toThrow(expectedError);
@@ -926,12 +926,12 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       const flockOnlyDir = path.join(tmpDir, "explicit-with-flock");
       fs.mkdirSync(flockOnlyDir, { recursive: true });
       fs.writeFileSync(path.join(flockOnlyDir, ".steadytube.flock"), "");
-      expect(() => new EphemeralStore(flockOnlyDir, 10_000, 60_000)).toThrow(/empty directory or remove the setting/);
+      expect(() => new EphemeralStore(flockOnlyDir, 10_000, 60_000)).toThrow(/STEADYTUBE_CACHE_DIR/);
 
       const badMarkerDir = path.join(tmpDir, "bad-marker");
       fs.mkdirSync(badMarkerDir, { recursive: true });
       fs.writeFileSync(path.join(badMarkerDir, ".steadytube.cache-v1"), "non-empty");
-      expect(() => new EphemeralStore(badMarkerDir, 10_000, 60_000)).toThrow(/empty directory or remove the setting/);
+      expect(() => new EphemeralStore(badMarkerDir, 10_000, 60_000)).toThrow(/STEADYTUBE_CACHE_DIR/);
 
       const validMarkedDir = path.join(tmpDir, "valid-marked");
       new EphemeralStore(validMarkedDir, 10_000, 60_000).close();
@@ -941,11 +941,39 @@ describe("EphemeralStore & HTTP Range parsing", () => {
         path.join(validMarkedDir, ".steadytube.cache-v1"),
         path.join(symlinkMarkerDir, ".steadytube.cache-v1"),
       );
-      expect(() => new EphemeralStore(symlinkMarkerDir, 10_000, 60_000)).toThrow(/empty directory or remove the setting/);
+      expect(() => new EphemeralStore(symlinkMarkerDir, 10_000, 60_000)).toThrow(/STEADYTUBE_CACHE_DIR/);
 
       const regularFile = path.join(tmpDir, "not-a-dir");
       fs.writeFileSync(regularFile, "file");
-      expect(() => new EphemeralStore(regularFile, 10_000, 60_000)).toThrow(/not a directory/);
+      expect(() => new EphemeralStore(regularFile, 10_000, 60_000)).toThrow(/not a directory.*STEADYTUBE_CACHE_DIR/);
+
+      // Standby on an explicit cacheDir must NOT mark or scan a replacement directory if symlink is redirected
+      const realExplicit = path.join(tmpDir, "explicit-real");
+      const otherUnmarked = path.join(tmpDir, "explicit-other");
+      const explicitLink = path.join(tmpDir, "explicit-link");
+      fs.mkdirSync(realExplicit, { recursive: true });
+      fs.mkdirSync(path.join(otherUnmarked, "movies"), { recursive: true });
+      const victimMovie = path.join(otherUnmarked, "movies", "vacation.mp4");
+      fs.writeFileSync(victimMovie, "keep me");
+      fs.utimesSync(victimMovie, oldTime, oldTime);
+      fs.symlinkSync(realExplicit, explicitLink);
+
+      const primary = new EphemeralStore(explicitLink, 10_000, 60_000);
+      const standby = new EphemeralStore(explicitLink, 10_000, 60_000);
+      expect(primary.hasExclusiveLock()).toBe(true);
+      expect(standby.hasExclusiveLock()).toBe(false);
+
+      primary.close();
+      fs.unlinkSync(explicitLink);
+      fs.symlinkSync(otherUnmarked, explicitLink);
+
+      expect(standby.reserveBytes("vid1:137", 100)).toBe(false);
+      expect(standby.hasExclusiveLock()).toBe(false);
+      expect(fs.readFileSync(victimMovie, "utf8")).toBe("keep me");
+      expect(fs.existsSync(path.join(otherUnmarked, ".steadytube.cache-v1"))).toBe(false);
+      expect(fs.existsSync(path.join(otherUnmarked, ".steadytube.flock"))).toBe(false);
+      expect(fs.existsSync(path.join(otherUnmarked, ".steadytube.lock"))).toBe(false);
+      standby.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
