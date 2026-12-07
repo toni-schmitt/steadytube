@@ -197,6 +197,7 @@ export interface PlaybackMetrics {
 interface HintedRange extends DashByteRanges {
   clen?: number;
   isDrc?: boolean;
+  lmt?: string;
 }
 
 interface InnertubeMetaHints {
@@ -286,8 +287,243 @@ function isDirectMuxedFormat(f: YtDlpFormat): boolean {
   return hasVideo && hasAudio && Boolean(f.width && f.height);
 }
 
-function makeRangeKey(itag: number, isDrc: boolean, lang?: string | null): string {
-  return `${itag}:${isDrc ? "drc" : "std"}:${(lang || "").toLowerCase()}`;
+function makeRangeKey(
+  itag: number,
+  isDrc: boolean,
+  lang?: string | null,
+  variant?: string | null,
+): string {
+  const base = `${itag}:${isDrc ? "drc" : "std"}:${(lang || "").toLowerCase()}`;
+  return variant ? `${base}:${variant.toLowerCase()}` : base;
+}
+
+const AUDIO_TRACK_LANG_RE = /^([A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*)(?:\.|$)/;
+const XTAGS_LANG_RE = /(?:^|:)lang=([A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*)(?:$|:)/;
+const XTAGS_ACONT_RE = /(?:^|:)acont=([^:]+)(?:$|:)/;
+const XTAGS_DRC_RE = /(?:^|:)drc=1(?:$|:)/;
+const XTAGS_VB_RE = /(?:^|:)vb=1(?:$|:)/;
+
+interface ResolvedAudioTrackMeta {
+  language?: string;
+  audioTrackId?: string;
+  audioRoles?: string[];
+  audioLabel?: string;
+  isDrc: boolean;
+  isVb: boolean;
+  isDescriptive: boolean;
+  isDubbed: boolean;
+  isSecondary: boolean;
+  hasExplicitOriginal: boolean;
+  isOriginal: boolean;
+  isSourceDefault: boolean;
+  rangeVariant?: string;
+}
+
+function stripYtDlpDescSuffix(rawLang?: string | null): {
+  language?: string;
+  hadDescSuffix: boolean;
+} {
+  if (typeof rawLang !== "string") return { hadDescSuffix: false };
+  const trimmed = rawLang.trim();
+  if (!trimmed) return { hadDescSuffix: false };
+  const lower = trimmed.toLowerCase();
+  if (lower === "desc") {
+    return { language: undefined, hadDescSuffix: true };
+  }
+  if (lower.endsWith("-desc")) {
+    const stripped = trimmed.slice(0, -5).trim();
+    return { language: stripped || undefined, hadDescSuffix: true };
+  }
+  return { language: trimmed, hadDescSuffix: false };
+}
+
+function resolveAudioTrackMeta(input: {
+  language?: string | null;
+  languagePreference?: number | null;
+  audioTrackId?: string | null;
+  audioTrackDisplayName?: string | null;
+  audioIsDefault?: boolean | null;
+  formatId?: string | null;
+  formatNote?: string | null;
+  xtags?: string | null;
+  isDrc?: boolean | null;
+  isVb?: boolean | null;
+  isDescriptive?: boolean | null;
+  isDubbed?: boolean | null;
+  isAutoDubbed?: boolean | null;
+  isSecondary?: boolean | null;
+  isOriginal?: boolean | null;
+}): ResolvedAudioTrackMeta {
+  const { language: explicitLang, hadDescSuffix } = stripYtDlpDescSuffix(input.language);
+  const rawTrackId = typeof input.audioTrackId === "string" ? input.audioTrackId.trim() : "";
+  const trackLangMatch = rawTrackId ? AUDIO_TRACK_LANG_RE.exec(rawTrackId) : null;
+  const xtags = typeof input.xtags === "string" ? input.xtags : "";
+  const xtagsLangMatch = xtags ? XTAGS_LANG_RE.exec(xtags) : null;
+  const acont = xtags ? XTAGS_ACONT_RE.exec(xtags)?.[1]?.toLowerCase() : undefined;
+
+  const language = explicitLang || trackLangMatch?.[1] || xtagsLangMatch?.[1] || undefined;
+
+  const dotIdx = rawTrackId.lastIndexOf(".");
+  const trackSuffix = dotIdx >= 0 ? rawTrackId.slice(dotIdx + 1) : "";
+  const displayNameLower = String(input.audioTrackDisplayName || "").toLowerCase();
+  const noteLower = String(input.formatNote || "").toLowerCase();
+  const formatId = String(input.formatId || "");
+
+  const isDrc = Boolean(input.isDrc) || (xtags ? XTAGS_DRC_RE.test(xtags) : false);
+  const isVb =
+    Boolean(input.isVb) ||
+    /(?:^|-)vb(?:$|-)/i.test(formatId) ||
+    (xtags ? XTAGS_VB_RE.test(xtags) : false);
+  const isDescriptive =
+    Boolean(input.isDescriptive) ||
+    hadDescSuffix ||
+    acont === "descriptive" ||
+    trackSuffix === "2" ||
+    /\bdescriptive\b/.test(displayNameLower) ||
+    /\bdescriptive\b/.test(noteLower) ||
+    (typeof input.languagePreference === "number" && input.languagePreference <= -10);
+  const isAutoDubbed =
+    Boolean(input.isAutoDubbed) || acont === "dubbed-auto" || trackSuffix === "10";
+  const isManualDubbed =
+    Boolean(input.isDubbed) ||
+    acont === "dubbed" ||
+    trackSuffix === "3" ||
+    (!isAutoDubbed && /\bdubbed\b/.test(noteLower));
+  const isDubbed = isManualDubbed || isAutoDubbed;
+  const isSecondary =
+    Boolean(input.isSecondary) || acont === "secondary" || trackSuffix === "6";
+  const hasExplicitOriginal =
+    acont === "original" ||
+    trackSuffix === "4" ||
+    /\boriginal\b/.test(displayNameLower) ||
+    /\boriginal\b/.test(noteLower) ||
+    (typeof input.languagePreference === "number" && input.languagePreference >= 10);
+  const isOriginal =
+    !isDescriptive &&
+    !isDubbed &&
+    !isSecondary &&
+    !isDrc &&
+    !isVb &&
+    (Boolean(input.isOriginal) || hasExplicitOriginal);
+  const isSourceDefault =
+    !isDescriptive &&
+    !isDrc &&
+    !isVb &&
+    (Boolean(input.audioIsDefault) ||
+      /\(default\)/.test(noteLower) ||
+      (typeof input.languagePreference === "number" && input.languagePreference >= 5));
+
+  const trackIdParts: string[] = [];
+  if (rawTrackId) {
+    trackIdParts.push(rawTrackId);
+  } else if (isDescriptive) {
+    trackIdParts.push("desc");
+  } else if (isAutoDubbed) {
+    trackIdParts.push("dub-auto");
+  } else if (isManualDubbed) {
+    trackIdParts.push("dub");
+  } else if (isSecondary) {
+    trackIdParts.push("secondary");
+  } else if (hasExplicitOriginal) {
+    trackIdParts.push("orig");
+  }
+  if (isDrc) trackIdParts.push("drc");
+  if (isVb) trackIdParts.push("vb");
+  const audioTrackId = trackIdParts.length > 0 ? trackIdParts.join(":") : undefined;
+
+  const roles: string[] = [];
+  if (isDescriptive) roles.push("description");
+  if (isDubbed) roles.push("dub");
+  if (isDrc || isVb) roles.push("enhanced-audio-intelligibility");
+  const audioRoles = roles.length > 0 ? roles : undefined;
+
+  const displayName =
+    typeof input.audioTrackDisplayName === "string" ? input.audioTrackDisplayName.trim() : "";
+  const qualifiers: string[] = [];
+  if (isAutoDubbed && !/\bauto[-\s]?dub/i.test(displayName)) {
+    qualifiers.push("Auto-dubbed");
+  }
+  if (isDrc) qualifiers.push("Stable Volume");
+  if (isVb) qualifiers.push("Voice Boost");
+  const audioLabel =
+    qualifiers.length > 0
+      ? displayName
+        ? `${displayName} (${qualifiers.join(", ")})`
+        : qualifiers.join(", ")
+      : isAutoDubbed && displayName
+        ? displayName
+        : undefined;
+
+  const rangeVariantParts: string[] = [];
+  if (isDescriptive) rangeVariantParts.push("desc");
+  else if (isAutoDubbed) rangeVariantParts.push("dub-auto");
+  else if (isManualDubbed) rangeVariantParts.push("dub");
+  else if (isSecondary) rangeVariantParts.push("secondary");
+  else if (hasExplicitOriginal) rangeVariantParts.push("orig");
+  if (isVb) rangeVariantParts.push("vb");
+  const rangeVariant = rangeVariantParts.length > 0 ? rangeVariantParts.join(":") : undefined;
+
+  return {
+    language,
+    audioTrackId,
+    audioRoles,
+    audioLabel,
+    isDrc,
+    isVb,
+    isDescriptive,
+    isDubbed,
+    isSecondary,
+    hasExplicitOriginal,
+    isOriginal,
+    isSourceDefault,
+    rangeVariant,
+  };
+}
+
+function applyDefaultAudioSelection(
+  audioEntries: Array<{ out: AdaptiveFormatOutput; meta: ResolvedAudioTrackMeta }>,
+): void {
+  if (audioEntries.length === 0) return;
+  const hasDistinctTracks =
+    audioEntries.some(
+      (e) =>
+        e.meta.isDubbed ||
+        e.meta.isDescriptive ||
+        e.meta.isSecondary ||
+        e.meta.isDrc ||
+        e.meta.isVb ||
+        Boolean(e.meta.audioTrackId),
+    ) ||
+    new Set(audioEntries.map((e) => (e.meta.language || "").toLowerCase())).size > 1;
+
+  const explicitOriginals = audioEntries.filter(
+    (e) => e.meta.isOriginal && e.meta.hasExplicitOriginal,
+  );
+  if (explicitOriginals.length > 0) {
+    for (const e of explicitOriginals) e.out.isDefaultAudio = true;
+    return;
+  }
+
+  const taggedInferredOriginals = audioEntries.filter(
+    (e) => e.meta.isOriginal && Boolean(e.meta.language || e.meta.audioTrackId),
+  );
+  if (taggedInferredOriginals.length > 0) {
+    if (hasDistinctTracks) {
+      for (const e of taggedInferredOriginals) e.out.isDefaultAudio = true;
+    }
+    return;
+  }
+
+  const defaults = audioEntries.filter((e) => e.meta.isSourceDefault);
+  if (defaults.length > 0) {
+    for (const e of defaults) e.out.isDefaultAudio = true;
+    return;
+  }
+
+  const untaggedInferredOriginals = audioEntries.filter((e) => e.meta.isOriginal);
+  if (untaggedInferredOriginals.length > 0 && hasDistinctTracks) {
+    for (const e of untaggedInferredOriginals) e.out.isDefaultAudio = true;
+  }
 }
 
 function isVisionOsClientUrl(url?: string): boolean {
@@ -3109,6 +3345,7 @@ export class VideoResolver {
 
     const rawAdaptive: any[] = info.streaming_data?.adaptive_formats || [];
     const seenFids = new Set<string>();
+    const fastAudioEntries: Array<{ out: AdaptiveFormatOutput; meta: ResolvedAudioTrackMeta }> = [];
 
     for (const fmt of rawAdaptive) {
       if (!fmt?.url || !fmt?.init_range || !fmt?.index_range || fmt?.is_type_otf) continue;
@@ -3194,6 +3431,25 @@ export class VideoResolver {
         out.audioQuality = String(fmt.audio_quality || inferAudioQuality(Number(fmt.bitrate) / 1000));
         out.audioSampleRate = String(fmt.audio_sample_rate || 48000);
         out.audioChannels = Number(fmt.audio_channels) || 2;
+        const audioMeta = resolveAudioTrackMeta({
+          language: fmt.language,
+          audioTrackId: fmt.audio_track?.id,
+          audioTrackDisplayName: fmt.audio_track?.display_name,
+          audioIsDefault: fmt.audio_track?.audio_is_default,
+          xtags: xtagsVal,
+          isDrc: fmt.is_drc,
+          isVb: fmt.is_vb,
+          isDescriptive: fmt.is_descriptive,
+          isDubbed: fmt.is_dubbed,
+          isAutoDubbed: fmt.is_auto_dubbed,
+          isSecondary: fmt.is_secondary,
+          isOriginal: fmt.is_original,
+        });
+        if (audioMeta.language) out.language = audioMeta.language;
+        if (audioMeta.audioTrackId) out.audioTrackId = audioMeta.audioTrackId;
+        if (audioMeta.audioRoles) out.audioRoles = audioMeta.audioRoles;
+        if (audioMeta.audioLabel) out.audioLabel = audioMeta.audioLabel;
+        fastAudioEntries.push({ out, meta: audioMeta });
       }
 
       adaptiveFormats.push(out);
@@ -3223,6 +3479,8 @@ export class VideoResolver {
         targetsByItag.set(itag, target);
       }
     }
+
+    applyDefaultAudioSelection(fastAudioEntries);
 
     // Legacy muxed streams (e.g. itag 18) if present
     const formatStreams: Array<Record<string, unknown>> = [];
@@ -3409,6 +3667,12 @@ export class VideoResolver {
         }
       }
       if (streaming && Array.isArray(streaming.adaptive_formats)) {
+        const conflictingRangeKeys = new Set<string>();
+        const seenStdHintByItag = new Map<
+          number,
+          { sig: string; init: string; index: string; clen?: number; lmt?: string }
+        >();
+        const conflictingItags = new Set<number>();
         for (const fmt of streaming.adaptive_formats) {
           const itag = Number(fmt.itag);
           if (!itag) continue;
@@ -3424,6 +3688,28 @@ export class VideoResolver {
               Number.isFinite(indexStart) &&
               Number.isFinite(indexEnd)
             ) {
+              const hintUrlMeta = extractUrlMeta(fmt.url, 0);
+              const hintXtags =
+                hintUrlMeta.xtags || (typeof fmt.xtags === "string" ? fmt.xtags : null);
+              const hintMeta = resolveAudioTrackMeta({
+                language: fmt.language,
+                audioTrackId: fmt.audio_track?.id,
+                audioTrackDisplayName: fmt.audio_track?.display_name,
+                audioIsDefault: fmt.audio_track?.audio_is_default,
+                xtags: hintXtags,
+                isDrc: fmt.is_drc,
+                isVb: fmt.is_vb,
+                isDescriptive: fmt.is_descriptive,
+                isDubbed: fmt.is_dubbed,
+                isAutoDubbed: fmt.is_auto_dubbed,
+                isSecondary: fmt.is_secondary,
+                isOriginal: fmt.is_original,
+              });
+              const parsedHintLmt =
+                fmt.last_modified_ms != null ? String(fmt.last_modified_ms).trim() : "";
+              const urlHintLmt = hintUrlMeta.lmt && hintUrlMeta.lmt !== "0" ? hintUrlMeta.lmt : "";
+              const hintLmt =
+                parsedHintLmt && parsedHintLmt !== "0" ? parsedHintLmt : urlHintLmt || undefined;
               const rangeObj: HintedRange = {
                 init: `${initStart}-${initEnd}`,
                 index: `${indexStart}-${indexEnd}`,
@@ -3431,13 +3717,85 @@ export class VideoResolver {
                 initEnd,
                 indexStart,
                 indexEnd,
-                clen: Number(fmt.content_length) || undefined,
-                isDrc: Boolean(fmt.is_drc),
+                clen: Number(fmt.content_length) || hintUrlMeta.clen || undefined,
+                isDrc: hintMeta.isDrc,
+                ...(hintLmt ? { lmt: hintLmt } : {}),
               };
-              const key = makeRangeKey(itag, Boolean(fmt.is_drc), fmt.language);
-              empty.rangesByKey.set(key, rangeObj);
-              if (!empty.rangesByItag.has(itag) || !fmt.is_drc) {
-                empty.rangesByItag.set(itag, rangeObj);
+              const key = makeRangeKey(
+                itag,
+                hintMeta.isDrc,
+                hintMeta.language,
+                hintMeta.rangeVariant,
+              );
+              if (!conflictingRangeKeys.has(key)) {
+                const prev = empty.rangesByKey.get(key);
+                if (prev) {
+                  if (
+                    prev.init !== rangeObj.init ||
+                    prev.index !== rangeObj.index ||
+                    (prev.clen !== undefined &&
+                      rangeObj.clen !== undefined &&
+                      prev.clen !== rangeObj.clen) ||
+                    (prev.lmt && rangeObj.lmt && prev.lmt !== rangeObj.lmt)
+                  ) {
+                    empty.rangesByKey.delete(key);
+                    conflictingRangeKeys.add(key);
+                  } else {
+                    if (prev.clen === undefined && rangeObj.clen !== undefined) {
+                      prev.clen = rangeObj.clen;
+                    }
+                    if (!prev.lmt && rangeObj.lmt) {
+                      prev.lmt = rangeObj.lmt;
+                    }
+                  }
+                } else {
+                  empty.rangesByKey.set(key, { ...rangeObj });
+                }
+              }
+              if (!hintMeta.isDrc) {
+                const sig = `${(hintMeta.language || "").toLowerCase()}:${hintMeta.rangeVariant || ""}:${hintMeta.audioTrackId || ""}`;
+                if (!conflictingItags.has(itag)) {
+                  const prevItag = seenStdHintByItag.get(itag);
+                  if (prevItag) {
+                    if (
+                      prevItag.sig !== sig ||
+                      prevItag.init !== rangeObj.init ||
+                      prevItag.index !== rangeObj.index ||
+                      (prevItag.clen !== undefined &&
+                        rangeObj.clen !== undefined &&
+                        prevItag.clen !== rangeObj.clen) ||
+                      (prevItag.lmt && rangeObj.lmt && prevItag.lmt !== rangeObj.lmt)
+                    ) {
+                      empty.rangesByItag.delete(itag);
+                      conflictingItags.add(itag);
+                    } else {
+                      const existingItagRange = empty.rangesByItag.get(itag);
+                      if (prevItag.clen === undefined && rangeObj.clen !== undefined) {
+                        prevItag.clen = rangeObj.clen;
+                        if (existingItagRange) existingItagRange.clen = rangeObj.clen;
+                      }
+                      if (!prevItag.lmt && rangeObj.lmt) {
+                        prevItag.lmt = rangeObj.lmt;
+                        if (existingItagRange) existingItagRange.lmt = rangeObj.lmt;
+                      }
+                    }
+                  } else {
+                    seenStdHintByItag.set(itag, {
+                      sig,
+                      init: rangeObj.init,
+                      index: rangeObj.index,
+                      clen: rangeObj.clen,
+                      lmt: rangeObj.lmt,
+                    });
+                    empty.rangesByItag.set(itag, { ...rangeObj });
+                  }
+                }
+              } else if (
+                !empty.rangesByItag.has(itag) &&
+                !seenStdHintByItag.has(itag) &&
+                !conflictingItags.has(itag)
+              ) {
+                empty.rangesByItag.set(itag, { ...rangeObj });
               }
             }
           }
@@ -3565,23 +3923,40 @@ export class VideoResolver {
     const probeDeadline = Date.now() + 15_000;
     const rangeTasks = directDash.map(async (fmt) => {
       const itag = parseNumericItag(fmt.format_id, fmt.url);
-      const isDrc = fmt.format_id.includes("drc") || (fmt.format_note || "").includes("DRC");
+      const isDrcFormat = fmt.format_id.includes("drc") || (fmt.format_note || "").includes("DRC");
       const mimeType = buildMimeTypeFromYtDlp(fmt);
+      const isVideo = mimeType.startsWith("video/");
 
       const fmtMeta = extractUrlMeta(fmt.url, durationSec);
       const fmtClen = fmtMeta.clen || Number(fmt.filesize || 0);
-      const exactHint = hints.rangesByKey.get(makeRangeKey(itag, isDrc, fmt.language));
+      const audioMeta = isVideo
+        ? null
+        : resolveAudioTrackMeta({
+            language: fmt.language,
+            languagePreference: fmt.language_preference,
+            formatId: fmt.format_id,
+            formatNote: fmt.format_note,
+            xtags: fmtMeta.xtags,
+            isDrc: isDrcFormat,
+          });
+      const isDrc = audioMeta?.isDrc ?? isDrcFormat;
+      const exactHint = hints.rangesByKey.get(
+        makeRangeKey(itag, isDrc, audioMeta?.language, audioMeta?.rangeVariant),
+      );
       const itagHint = hints.rangesByItag.get(itag);
       const hintMatchesLayout = (h: HintedRange | undefined): h is HintedRange => {
         if (!h) return false;
         if (h.isDrc !== undefined && h.isDrc !== isDrc) return false;
         if (h.clen && fmtClen > 0 && h.clen !== fmtClen) return false;
+        if (h.lmt && fmtMeta.lmt !== "0" && h.lmt !== fmtMeta.lmt) return false;
         return true;
       };
 
       let ranges: DashByteRanges | null =
         (hintMatchesLayout(exactHint) ? exactHint : null) ||
-        (!isDrc && !fmt.language && hintMatchesLayout(itagHint) ? itagHint : null);
+        (!isDrc && !audioMeta?.language && !audioMeta?.rangeVariant && hintMatchesLayout(itagHint)
+          ? itagHint
+          : null);
 
       if (!ranges && fmt.url && Date.now() < probeDeadline) {
         const remainingMs = probeDeadline - Date.now();
@@ -3601,12 +3976,13 @@ export class VideoResolver {
         }
       }
 
-      return { fmt, itag, mimeType, ranges };
+      return { fmt, itag, mimeType, ranges, audioMeta };
     });
 
     const probedFormats = await Promise.all(rangeTasks);
+    const ytdlpAudioEntries: Array<{ out: AdaptiveFormatOutput; meta: ResolvedAudioTrackMeta }> = [];
 
-    for (const { fmt, itag, mimeType, ranges } of probedFormats) {
+    for (const { fmt, itag, mimeType, ranges, audioMeta } of probedFormats) {
       if (!fmt.url || !ranges) continue;
 
       const meta = extractUrlMeta(fmt.url, durationSec);
@@ -3675,6 +4051,11 @@ export class VideoResolver {
         out.audioQuality = inferAudioQuality(fmt.abr || fmt.tbr, fmt.format_note);
         out.audioSampleRate = String(fmt.asr || 48000);
         out.audioChannels = Number(fmt.audio_channels) || 2;
+        if (audioMeta?.language) out.language = audioMeta.language;
+        if (audioMeta?.audioTrackId) out.audioTrackId = audioMeta.audioTrackId;
+        if (audioMeta?.audioRoles) out.audioRoles = audioMeta.audioRoles;
+        if (audioMeta?.audioLabel) out.audioLabel = audioMeta.audioLabel;
+        if (audioMeta) ytdlpAudioEntries.push({ out, meta: audioMeta });
       }
 
       adaptiveFormats.push(out);
@@ -3706,6 +4087,8 @@ export class VideoResolver {
         targetsByItag.set(itag, target);
       }
     }
+
+    applyDefaultAudioSelection(ytdlpAudioEntries);
 
     // Legacy muxed streams (e.g. itag 18)
     const formatStreams: Array<Record<string, unknown>> = [];
@@ -4097,7 +4480,13 @@ export class VideoResolver {
                   indexHash: videoDashRanges.indexHash,
                 });
 
-          let audioSourceVerified = audioSlot.wasCached;
+          let audioSourceVerified =
+            audioSlot.wasCached &&
+            Boolean(
+              audioSlot.existingEntry?.meta?.sourceRev ||
+                audioSlot.existingEntry?.meta?.xtags ||
+                audioSlot.existingEntry?.meta?.sourceClen !== undefined,
+            );
           if (!audioSlot.wasCached) {
             const audioBudget = this.ephemeralStore.getAvailableBudgetFor(audioReserveKey);
             if (expectedAudioBytes > 0) {
@@ -4284,6 +4673,19 @@ export class VideoResolver {
           targetsByFid.set(audioFid, audioTarget);
           targetsByItag.set(aItag, audioTarget);
 
+          const audioMetadataVerified = audioSlot.wasCached
+            ? Boolean(audioSlot.existingEntry?.meta?.sourceRev || audioSlot.existingEntry?.meta?.xtags)
+            : audioSourceVerified;
+          const audioMeta = audioMetadataVerified
+            ? resolveAudioTrackMeta({
+                language: matchedAudioFmt?.language,
+                languagePreference: matchedAudioFmt?.language_preference,
+                formatId: matchedAudioFmt?.format_id,
+                formatNote: matchedAudioFmt?.format_note,
+                xtags: effectiveAudioXtags,
+                isDrc: matchedAudioFmt ? isYtDlpFormatDrc(matchedAudioFmt) : false,
+              })
+            : null;
           adaptiveFormats.push({
             index: audioRanges.index,
             init: audioRanges.init,
@@ -4310,6 +4712,13 @@ export class VideoResolver {
             audioQuality: "AUDIO_QUALITY_MEDIUM",
             audioSampleRate: String(matchedAudioFmt?.asr || 44100),
             audioChannels: Number(matchedAudioFmt?.audio_channels) || 2,
+            ...(audioMeta?.language ? { language: audioMeta.language } : {}),
+            ...(audioMeta?.audioTrackId ? { audioTrackId: audioMeta.audioTrackId } : {}),
+            ...(audioMeta?.audioRoles ? { audioRoles: audioMeta.audioRoles } : {}),
+            ...(audioMeta?.audioLabel ? { audioLabel: audioMeta.audioLabel } : {}),
+            ...(audioMeta && (audioMeta.hasExplicitOriginal || audioMeta.isSourceDefault)
+              ? { isDefaultAudio: true }
+              : {}),
           });
 
           const captions = ytInfo ? this.collectCaptions(ytInfo, hints) : hints.captions;

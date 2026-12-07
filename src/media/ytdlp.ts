@@ -171,6 +171,7 @@ export interface YtDlpFormat {
   format_note?: string | null;
   dynamic_range?: string | null;
   language?: string | null;
+  language_preference?: number | null;
   url?: string;
   http_headers?: Record<string, string>;
 }

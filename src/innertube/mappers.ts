@@ -1657,6 +1657,11 @@ export interface AdaptiveFormatOutput {
   audioQuality?: string;
   audioSampleRate?: string;
   audioChannels?: number;
+  language?: string;
+  audioTrackId?: string;
+  audioRoles?: string[];
+  audioLabel?: string;
+  isDefaultAudio?: boolean;
   colorInfo?: {
     primaries?: string;
     transferCharacteristics?: string;
@@ -1737,16 +1742,60 @@ export function buildStaticDashMpdXml(
     return groups;
   };
 
+  const groupAudio = (list: AdaptiveFormatOutput[]) => {
+    const groups = new Map<
+      string,
+      {
+        mime: string;
+        lang?: string;
+        roles: string[];
+        label?: string;
+        isDefault: boolean;
+        items: AdaptiveFormatOutput[];
+      }
+    >();
+    for (const item of list) {
+      const mime = item.type.split(";")[0]!.trim();
+      const lang = item.language?.trim() || undefined;
+      const trackId = item.audioTrackId?.trim() || "";
+      const label = item.audioLabel?.trim() || undefined;
+      const isDefault = Boolean(item.isDefaultAudio);
+      const rawRoles = [
+        ...(isDefault ? ["main"] : []),
+        ...(item.audioRoles ?? []),
+      ];
+      const roles = rawRoles.length
+        ? [...new Set(rawRoles.map((r) => r.trim()).filter(Boolean))]
+        : [];
+      const key = `${mime}\0${lang ? lang.toLowerCase() : ""}\0${trackId}\0${roles.join(",")}\0${label || ""}`;
+      const existing = groups.get(key);
+      if (existing) {
+        existing.isDefault ||= isDefault;
+        existing.items.push(item);
+      } else {
+        groups.set(key, { mime, lang, roles, label, isDefault, items: [item] });
+      }
+    }
+    return [...groups.values()].sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+  };
+
   let setId = 0;
+  let repIdx = 0;
   const sets: string[] = [];
   for (const [mime, items] of groupByBaseMime(videos)) {
     sets.push(
-      `    <AdaptationSet id="${setId++}" mimeType="${xmlEscape(mime)}" subsegmentAlignment="true" startWithSAP="1">\n${items.map((f, i) => renderRep(f, i, true)).join("\n")}\n    </AdaptationSet>`,
+      `    <AdaptationSet id="${setId++}" mimeType="${xmlEscape(mime)}" subsegmentAlignment="true" startWithSAP="1">\n${items.map((f) => renderRep(f, repIdx++, true)).join("\n")}\n    </AdaptationSet>`,
     );
   }
-  for (const [mime, items] of groupByBaseMime(audios)) {
+  for (const { mime, lang, roles, label, items } of groupAudio(audios)) {
+    const langAttr = lang ? ` lang="${xmlEscape(lang)}"` : "";
+    const roleLines = roles.map(
+      (role) => `      <Role schemeIdUri="urn:mpeg:dash:role:2011" value="${xmlEscape(role)}"/>`,
+    );
+    const labelLines = label ? [`      <Label>${xmlEscape(label)}</Label>`] : [];
+    const body = [...labelLines, ...roleLines, ...items.map((f) => renderRep(f, repIdx++, false))].join("\n");
     sets.push(
-      `    <AdaptationSet id="${setId++}" mimeType="${xmlEscape(mime)}" subsegmentAlignment="true" startWithSAP="1">\n${items.map((f, i) => renderRep(f, i, false)).join("\n")}\n    </AdaptationSet>`,
+      `    <AdaptationSet id="${setId++}" mimeType="${xmlEscape(mime)}"${langAttr} subsegmentAlignment="true" startWithSAP="1">\n${body}\n    </AdaptationSet>`,
     );
   }
 
