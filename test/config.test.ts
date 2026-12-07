@@ -305,7 +305,9 @@ describe("config validation and loading", () => {
       ["rss.negativeCacheTtlSec", { rss: { negativeCacheTtlSec: -1 } }],
       ["playback.videoCacheTtlSec", { playback: { videoCacheTtlSec: 0 } }],
       ["playback.ytDlpTimeoutMs", { playback: { ytDlpTimeoutMs: 0 } }],
+      ["playback.ytDlpTimeoutMs", { playback: { ytDlpTimeoutMs: 2_147_483_648 } }],
       ["playback.streamStallTimeoutMs", { playback: { streamStallTimeoutMs: -10 } }],
+      ["playback.streamStallTimeoutMs", { playback: { streamStallTimeoutMs: 2_147_483_648 } }],
       ["playback.ephemeralBuffer.maxCacheBytes", { playback: { ephemeralBuffer: { maxCacheBytes: 0 } } }],
       ["playback.ephemeralBuffer.ttlSeconds", { playback: { ephemeralBuffer: { ttlSeconds: 0 } } }],
       ["playback.ephemeralBuffer.maxFormatHeight", { playback: { ephemeralBuffer: { maxFormatHeight: 0 } } }],
@@ -321,6 +323,22 @@ describe("config validation and loading", () => {
         expect(() => loadConfig(cfgPath)).toThrow(cfgPath);
       });
     }
+
+    // Max 32-bit signed int timeout is accepted
+    const maxTimeoutPath = writeConfigFile(
+      dir,
+      JSON.stringify({
+        playback: {
+          ytDlpTimeoutMs: 2_147_483_647,
+          streamStallTimeoutMs: 2_147_483_647,
+        },
+      }),
+    );
+    withEnv({}, () => {
+      const cfg = loadConfig(maxTimeoutPath);
+      expect(cfg.playback.ytDlpTimeoutMs).toBe(2_147_483_647);
+      expect(cfg.playback.streamStallTimeoutMs).toBe(2_147_483_647);
+    });
 
     // Valid 0 TTL for RSS & thumbnails is accepted
     const zeroTtlPath = writeConfigFile(

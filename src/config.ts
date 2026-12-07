@@ -86,6 +86,7 @@ export interface PartialAppConfig {
 
 const APP_NAME = "steadytube";
 const VALID_LOG_LEVELS = new Set<string>(["debug", "info", "warn", "error"]);
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 type JsonObject = Record<string, unknown>;
 
@@ -503,6 +504,7 @@ export function loadConfig(overridePath?: string): AppConfig {
         "playback.ytDlpTimeoutMs",
         configPath,
         1,
+        MAX_TIMEOUT_MS,
       ) ?? 25_000,
       streamStallTimeoutMs: readOptionalInt(
         playbackFile,
@@ -510,6 +512,7 @@ export function loadConfig(overridePath?: string): AppConfig {
         "playback.streamStallTimeoutMs",
         configPath,
         1,
+        MAX_TIMEOUT_MS,
       ) ?? 15_000,
       bgutilPotUrl: readOptionalHttpUrl(
         playbackFile,
