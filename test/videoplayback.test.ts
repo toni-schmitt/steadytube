@@ -5414,6 +5414,74 @@ describe("Mid-playback recovery state machine", () => {
       expect(authFallbackDlCalls).toBe(callsAfterFirst); // Served from cached Tier 3 files
       expect(t3Second.adaptiveFormats.find((f) => f.type.startsWith("audio/"))?.language).toBeUndefined();
       appTier3Cache.stop();
+
+      // 10) Length-only Tier 3 cache hit (no sourceRev or xtags) must NOT relabel cached English audio as Japanese
+      let lenOnlyLang = "en";
+      let lenOnlyDlCalls = 0;
+      const lenOnlyYtDlp: YtDlpRunner = {
+        async isBgutilAvailable() { return false; },
+        async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+          return {
+            id: videoId,
+            title: "Tier 3 Length-Only Cache Hit",
+            duration: 60,
+            formats: [
+              {
+                format_id: "137",
+                ext: "mp4",
+                protocol: "m3u8_native",
+                vcodec: "avc1.640028",
+                acodec: "none",
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                filesize: tier3Bytes.byteLength,
+                url: "https://rr1---sn-t3.googlevideo.com/videoplayback?itag=137",
+              },
+              {
+                format_id: "140",
+                ext: "m4a",
+                protocol: "m3u8_native",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                abr: 128,
+                language: lenOnlyLang,
+                filesize: tier3Bytes.byteLength,
+                url: "https://rr1---sn-t3.googlevideo.com/videoplayback?itag=140",
+              },
+            ],
+          };
+        },
+        async downloadFormat(_id, _sel, outPath) {
+          lenOnlyDlCalls++;
+          fs.writeFileSync(outPath, tier3Bytes);
+          return outPath;
+        },
+      };
+
+      const appLenOnly = createApp(makeTestConfig(path.join(tmpDir, "t3-len-only"), { authEnabled: false }), {
+        logger: noopLogger,
+        ytDlp: lenOnlyYtDlp,
+        innertube: {
+          async getClient() {
+            return {
+              async getInfo() {
+                return { streaming_data: null, basic_info: {}, watch_next_feed: [] };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider,
+      });
+      const lenFirst = await appLenOnly.resolver.resolveVideo("multiLang13", "http://127.0.0.1:8787", { minTier: 3 });
+      expect(lenFirst.adaptiveFormats.find((f) => f.type.startsWith("audio/"))?.language).toBe("en");
+      const lenCallsAfterFirst = lenOnlyDlCalls;
+      lenOnlyLang = "ja";
+      appLenOnly.resolver.invalidateVideo("multiLang13");
+      const lenSecond = await appLenOnly.resolver.resolveVideo("multiLang13", "http://127.0.0.1:8787", { minTier: 3 });
+      expect(lenOnlyDlCalls).toBe(lenCallsAfterFirst); // Reused cached bytes on length-only match
+      expect(lenSecond.adaptiveFormats.find((f) => f.type.startsWith("audio/"))?.language).toBeUndefined();
+      appLenOnly.stop();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

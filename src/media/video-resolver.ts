@@ -4340,7 +4340,10 @@ export class VideoResolver {
           targetsByFid.set(audioFid, audioTarget);
           targetsByItag.set(aItag, audioTarget);
 
-          const audioMeta = audioSourceVerified
+          const audioMetadataVerified = audioSlot.wasCached
+            ? Boolean(audioSlot.existingEntry?.meta?.sourceRev || audioSlot.existingEntry?.meta?.xtags)
+            : audioSourceVerified;
+          const audioMeta = audioMetadataVerified
             ? resolveAudioTrackMeta({
                 language: matchedAudioFmt?.language,
                 languagePreference: matchedAudioFmt?.language_preference,
