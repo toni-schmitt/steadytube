@@ -1084,17 +1084,30 @@ describe("EphemeralStore & HTTP Range parsing", () => {
 
       const warmPath = primary.getPathFor("vidWarm", "137", "mp4");
       fs.writeFileSync(warmPath, new Uint8Array(300).fill(2));
-      primary.register("vidWarm", "137", warmPath, "video/mp4");
+      primary.register("vidWarm", "137", warmPath, "video/mp4", {
+        rev: "old-rev",
+        layout: "0-100_101-200",
+        initHash: "old-hash",
+      });
 
       const standby = new EphemeralStore(tmpDir, 20_000, 60_000);
       expect(standby.hasExclusiveLock()).toBe(false);
       expect(standby.getStats().totalBytes).toBe(500);
+      expect(standby.get("vidWarm", "137")?.meta?.rev).toBe("old-rev");
 
-      // Pin vidPin on standby and refresh vidWarm's in-memory access time, then backdate both mtimes past TTL
+      // Pin vidPin on standby and refresh vidWarm's in-memory access time, then backdate both mtimes past TTL.
+      // Also simulate primary replacing vidWarm's bytes without writing a new sidecar: takeover must NOT carry over old rev/layout metadata.
       standby.pin(standby.makeKey("vidPin", "137"));
       expect(standby.get("vidWarm", "137")?.filePath).toBe(warmPath);
+      fs.writeFileSync(warmPath, new Uint8Array(300).fill(9));
+      fs.unlinkSync(`${warmPath}.meta.json`);
       fs.utimesSync(pinPath, oldTime, oldTime);
       fs.utimesSync(warmPath, oldTime, oldTime);
+
+      // Malformed sidecar (non-string formatId/mimeType on a .webm file) must not abort scan or block writes
+      const badSidecarPath = primary.getPathFor("vidBadSidecar", "313", "webm");
+      fs.writeFileSync(badSidecarPath, new Uint8Array(120).fill(5));
+      fs.writeFileSync(`${badSidecarPath}.meta.json`, JSON.stringify({ formatId: 313, mimeType: 123, sourceClen: "bad" }));
 
       // Primary writes an additional expired entry and an unreadable directory before exiting
       const expiredPath = primary.getPathFor("vidExpired", "140", "m4a");
@@ -1121,15 +1134,22 @@ describe("EphemeralStore & HTTP Range parsing", () => {
         fs.chmodSync(blockedDir, 0o755);
       }
 
-      // Once readable again, takeover succeeds: pinned & recently accessed entries survive, expired new entry is evicted
+      // Once readable again, takeover succeeds: pinned & recently accessed entries survive, expired new entry is evicted,
+      // replaced path drops stale revision metadata, and malformed sidecar fields fall back cleanly.
       expect(standby.reserveBytes("vidNew:137", 100)).toBe(true);
       standby.releaseReservation("vidNew:137");
       expect(standby.hasExclusiveLock()).toBe(true);
       expect(fs.existsSync(pinPath)).toBe(true);
       expect(fs.existsSync(warmPath)).toBe(true);
+      expect(standby.get("vidWarm", "137")?.meta).toBeUndefined();
+      const badSidecarEntry = standby.get("vidBadSidecar", "313");
+      expect(badSidecarEntry?.mimeType).toBe("video/webm");
+      expect(badSidecarEntry?.meta?.formatId).toBeUndefined();
+      expect(badSidecarEntry?.meta?.mimeType).toBeUndefined();
+      expect(badSidecarEntry?.meta?.sourceClen).toBeUndefined();
       expect(fs.existsSync(expiredPath)).toBe(false);
       expect(fs.existsSync(blockedPath)).toBe(true);
-      expect(standby.getStats().totalBytes).toBe(900);
+      expect(standby.getStats().totalBytes).toBe(1020);
 
       standby.unpin(standby.makeKey("vidPin", "137"));
       standby.close();

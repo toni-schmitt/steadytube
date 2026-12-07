@@ -217,8 +217,24 @@ function readMetaSidecar(filePath: string): EphemeralEntryMeta | undefined {
   try {
     if (!fs.existsSync(metaPath)) return undefined;
     const raw = fs.readFileSync(metaPath, "utf8");
-    const parsed = JSON.parse(raw) as EphemeralEntryMeta;
-    return parsed && typeof parsed === "object" ? parsed : undefined;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return undefined;
+    }
+    const obj = parsed as Record<string, unknown>;
+    const sanitized: EphemeralEntryMeta = {};
+    if (typeof obj.formatId === "string" && obj.formatId.length > 0) sanitized.formatId = obj.formatId;
+    if (typeof obj.mimeType === "string" && obj.mimeType.length > 0) sanitized.mimeType = obj.mimeType;
+    if (typeof obj.layout === "string" || obj.layout === null) sanitized.layout = obj.layout;
+    if (typeof obj.rev === "string" || obj.rev === null) sanitized.rev = obj.rev;
+    if (typeof obj.sourceRev === "string" || obj.sourceRev === null) sanitized.sourceRev = obj.sourceRev;
+    if (typeof obj.sourceClen === "number" && Number.isFinite(obj.sourceClen) && obj.sourceClen >= 0) {
+      sanitized.sourceClen = obj.sourceClen;
+    }
+    if (typeof obj.xtags === "string" || obj.xtags === null) sanitized.xtags = obj.xtags;
+    if (typeof obj.initHash === "string" && obj.initHash.length > 0) sanitized.initHash = obj.initHash;
+    if (typeof obj.indexHash === "string" && obj.indexHash.length > 0) sanitized.indexHash = obj.indexHash;
+    return sanitized;
   } catch {
     return undefined;
   }
@@ -1699,16 +1715,12 @@ export class EphemeralStore {
             continue;
           }
 
-          if (isPinnedFile && samePrevEntry) {
-            nextEntries.set(key, samePrevEntry);
-            continue;
-          }
-          if (isPinnedFile && nextEntries.has(key)) {
+          if (isPinnedFile && !samePrevEntry && nextEntries.has(key)) {
             continue;
           }
 
           const meta = readMetaSidecar(filePath);
-          const logicalFid = meta?.formatId || formatId;
+          const logicalFid = typeof meta?.formatId === "string" && meta.formatId ? meta.formatId : formatId;
           const inferredMime = f.name.endsWith(".webm")
             ? KNOWN_WEBM_AUDIO_ITAG_RE.test(logicalFid) || logicalFid.startsWith("tier3-a-")
               ? "audio/webm"
@@ -1716,18 +1728,20 @@ export class EphemeralStore {
             : f.name.endsWith(".m4a")
               ? "audio/mp4"
               : "video/mp4";
-          const mimeType = meta?.mimeType || inferredMime;
+          const mimeType = typeof meta?.mimeType === "string" && meta.mimeType ? meta.mimeType : inferredMime;
           const diskAccessTime =
             isRescan && now - stat.mtimeMs >= this.ttlMs ? stat.mtimeMs : stat.atimeMs || stat.mtimeMs;
-          const lastAccessedAt = samePrevEntry ? samePrevEntry.lastAccessedAt : diskAccessTime;
+          const lastAccessedAt = samePrevEntry
+            ? Math.max(samePrevEntry.lastAccessedAt, stat.mtimeMs)
+            : diskAccessTime;
           nextEntries.set(key, {
             key,
             filePath: resolvedFilePath,
             size: stat.size,
             mimeType,
-            createdAt: samePrevEntry?.createdAt ?? (stat.birthtimeMs || stat.mtimeMs),
+            createdAt: stat.birthtimeMs || stat.mtimeMs,
             lastAccessedAt,
-            meta: meta ?? samePrevEntry?.meta,
+            meta,
           });
         }
       }
