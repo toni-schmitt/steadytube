@@ -59,6 +59,10 @@ export interface ProgressiveStreamSource {
 const MAX_PROGRESSIVE_SEEK_AHEAD_BYTES = 64 * 1024 * 1024; // 64 MiB
 const LOCK_FILENAME = ".steadytube.lock";
 const FLOCK_FILENAME = ".steadytube.flock";
+const CACHE_MARKER_FILENAME = ".steadytube.cache";
+const CACHE_MARKER_CONTENT = `${JSON.stringify({ app: "steadytube", version: 1 })}\n`;
+const LEGACY_FEED_FAMILIES_FILENAME = "rss-families.json";
+const KNOWN_MEDIA_FILE_RE = /\.(?:mp4|webm|m4a)$/i;
 const LOCK_EX_NB = 2 | 4; // POSIX LOCK_EX | LOCK_NB on macOS and Linux
 const KNOWN_WEBM_AUDIO_ITAG_RE = /^(?:171|172|249|250|251|338|380|600)(?:\D|$)/;
 
@@ -259,6 +263,62 @@ function unlinkWithMetaSidecar(filePath: string): boolean {
   return mediaRemoved && !fs.existsSync(filePath);
 }
 
+function isRegularFile(filePath: string): boolean {
+  try {
+    return fs.lstatSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function hasValidCacheMarker(dir: string): boolean {
+  const markerPath = path.join(dir, CACHE_MARKER_FILENAME);
+  try {
+    const st = fs.lstatSync(markerPath);
+    if (!st.isFile() || st.size > 1024) return false;
+    const parsed = JSON.parse(fs.readFileSync(markerPath, "utf8")) as {
+      app?: unknown;
+      version?: unknown;
+    };
+    return (
+      parsed?.app === "steadytube" &&
+      typeof parsed?.version === "number" &&
+      Number.isInteger(parsed.version) &&
+      parsed.version >= 1
+    );
+  } catch {
+    return false;
+  }
+}
+
+function hasValidLegacyFeedFamiliesFile(dir: string): boolean {
+  const familiesPath = path.join(dir, LEGACY_FEED_FAMILIES_FILENAME);
+  try {
+    const st = fs.lstatSync(familiesPath);
+    if (!st.isFile() || st.size > 16 * 1024 * 1024) return false;
+    const parsed = JSON.parse(fs.readFileSync(familiesPath, "utf8")) as {
+      version?: unknown;
+      families?: unknown;
+    };
+    return (
+      parsed?.version === 1 &&
+      Boolean(parsed.families) &&
+      typeof parsed.families === "object" &&
+      !Array.isArray(parsed.families)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isLegacySteadyTubeCacheDir(dir: string): boolean {
+  return (
+    isRegularFile(path.join(dir, FLOCK_FILENAME)) ||
+    isRegularFile(path.join(dir, LOCK_FILENAME)) ||
+    hasValidLegacyFeedFamiliesFile(dir)
+  );
+}
+
 export class EphemeralStore {
   private readonly resolvedBaseDir: string;
   private readonly entries = new Map<string, EphemeralFileEntry>();
@@ -283,11 +343,70 @@ export class EphemeralStore {
     private readonly logger: Logger = noopLogger,
     options: EphemeralStoreOptions = {},
   ) {
-    fs.mkdirSync(this.baseDir, { recursive: true });
     this.resolvedBaseDir = path.resolve(this.baseDir);
+    this.ensureOwnedCacheDir();
     if (!options.deferScan) {
       this.initialize();
     }
+  }
+
+  private ensureCacheMarker(): void {
+    const markerPath = path.join(this.resolvedBaseDir, CACHE_MARKER_FILENAME);
+    if (hasValidCacheMarker(this.resolvedBaseDir)) return;
+    const tmpPath = path.join(this.resolvedBaseDir, `${CACHE_MARKER_FILENAME}.tmp-${this.lockId}`);
+    try {
+      const fd = fs.openSync(tmpPath, "wx");
+      try {
+        fs.writeFileSync(fd, CACHE_MARKER_CONTENT);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tmpPath, markerPath);
+    } finally {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  private ensureOwnedCacheDir(): void {
+    let dirExists = false;
+    try {
+      const st = fs.statSync(this.resolvedBaseDir);
+      if (!st.isDirectory()) {
+        throw new Error(`Refusing cache directory path that is not a directory: ${this.resolvedBaseDir}`);
+      }
+      dirExists = true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw err;
+      }
+    }
+
+    if (!dirExists) {
+      fs.mkdirSync(this.resolvedBaseDir, { recursive: true });
+    }
+
+    if (hasValidCacheMarker(this.resolvedBaseDir)) {
+      return;
+    }
+
+    const entries = fs.readdirSync(this.resolvedBaseDir, { withFileTypes: true });
+    const isEmpty = entries.every((entry) => entry.isFile() && entry.name === ".DS_Store");
+    if (isEmpty) {
+      this.ensureCacheMarker();
+      return;
+    }
+
+    if (isLegacySteadyTubeCacheDir(this.resolvedBaseDir)) {
+      return;
+    }
+
+    throw new Error(
+      `Refusing to use non-empty cache directory "${this.resolvedBaseDir}" without a SteadyTube cache marker (${CACHE_MARKER_FILENAME}). Point cacheDir or STEADYTUBE_CACHE_DIR to an empty or dedicated SteadyTube cache directory.`,
+    );
   }
 
   hasExclusiveLock(): boolean {
@@ -353,6 +472,11 @@ export class EphemeralStore {
       this.lockFd = heldFd;
       activeStoreLocks.set(this.resolvedBaseDir, this.lockToken);
       this.ownsCleanupLock = true;
+      try {
+        this.ensureCacheMarker();
+      } catch {
+        // Best-effort marker write when adopting a legacy cache directory under lock
+      }
       // Standby takeover after startup: rebuild disk inventory under the newly acquired lock
       // and ensure periodic cleanup is running BEFORE admitting any new writes.
       if (!isInitialScan && this.initialized) {
@@ -1396,6 +1520,7 @@ export class EphemeralStore {
             continue;
           }
           if (!f.isFile()) continue;
+          if (f.name.startsWith(".")) continue;
           // Metadata sidecars are loaded alongside their media file (or cleaned if orphaned)
           if (f.name.endsWith(META_SIDECAR_SUFFIX)) {
             if (canCleanStaging) {
@@ -1438,6 +1563,9 @@ export class EphemeralStore {
                   lastAccessedAt: stat.atimeMs || stat.mtimeMs,
                 });
               }
+              continue;
+            }
+            if (!KNOWN_MEDIA_FILE_RE.test(f.name) && !isRegularFile(getMetaSidecarPath(filePath))) {
               continue;
             }
             if (now - stat.mtimeMs >= this.ttlMs) {
@@ -1515,6 +1643,7 @@ export class EphemeralStore {
       const dirents = fs.readdirSync(this.resolvedBaseDir, { withFileTypes: true });
       for (const d of dirents) {
         if (!d.isDirectory()) continue;
+        if (d.name.startsWith(".")) continue;
         if (this.isVideoDirActive(d.name)) continue;
         const full = path.join(this.resolvedBaseDir, d.name);
         try {
