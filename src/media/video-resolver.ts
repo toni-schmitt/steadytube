@@ -1631,8 +1631,12 @@ export class VideoResolver {
               sawIncompatibleRefresh = true;
             }
           } catch (err) {
+            if (err instanceof YtDlpError && err.kind === "timeout") {
+              timedOut = true;
+            }
             this.logger.warn("Tier 1 fast refresh failed during mid-playback recovery", {
               videoId,
+              kind: err instanceof YtDlpError ? err.kind : "unknown",
               error: err instanceof Error ? err.message : String(err),
             });
           }
@@ -1659,7 +1663,11 @@ export class VideoResolver {
         };
 
         // Step 1b: yt-dlp Tier 1 refresh if cached >20s or originated from fast InnerTube
-        if (failedTarget.tier === 1 && (ageMs > 20_000 || failedTarget.resolvedBy === "innertube")) {
+        if (
+          !timedOut &&
+          failedTarget.tier === 1 &&
+          (ageMs > 20_000 || failedTarget.resolvedBy === "innertube")
+        ) {
           attemptedRemoteStep = true;
           try {
             const { record: fresh, rawFormats } = await this.singleFlightYtDlpRefresh(

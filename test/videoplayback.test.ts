@@ -5231,6 +5231,93 @@ describe("Mid-playback recovery state machine", () => {
         expect(downloadCalls).toBe(0);
         app.stop();
       }
+
+      // Part D: Aged InnerTube target where Step 1a falls through to yt-dlp and times out
+      // must NOT trigger a second anonymous extraction in Step 1b or escalate to Step 2/Tier 3
+      {
+        const mp4Bytes = makeMp4StreamBytes(800);
+        let phase = 1;
+        const extractCalls: boolean[] = [];
+        let downloadCalls = 0;
+
+        const fastInnertube = {
+          async getClient() {
+            return {
+              async getBasicInfo() {
+                if (phase === 2) {
+                  return { playability_status: { status: "ERROR" }, streaming_data: {} };
+                }
+                return {
+                  playability_status: { status: "OK" },
+                  basic_info: { title: "Fast InnerTube Aged", duration: 60 },
+                  streaming_data: {
+                    adaptive_formats: [
+                      {
+                        itag: 137,
+                        url: `https://rr1---it.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+                        mime_type: 'video/mp4; codecs="avc1.640028"',
+                        width: 1920,
+                        height: 1080,
+                        fps: 30,
+                        bitrate: 2000000,
+                        content_length: mp4Bytes.byteLength,
+                        init_range: { start: 0, end: 231 },
+                        index_range: { start: 232, end: 303 },
+                      },
+                      {
+                        itag: 140,
+                        url: `https://rr1---it.googlevideo.com/videoplayback?itag=140&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+                        mime_type: 'audio/mp4; codecs="mp4a.40.2"',
+                        bitrate: 128000,
+                        content_length: mp4Bytes.byteLength,
+                        init_range: { start: 0, end: 231 },
+                        index_range: { start: 232, end: 303 },
+                      },
+                    ],
+                  },
+                };
+              },
+              async getInfo() {
+                return { streaming_data: { adaptive_formats: [] }, basic_info: {}, watch_next_feed: [] };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider;
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "aged-it-step1a-timeout"), { authEnabled: true }), {
+          logger: noopLogger,
+          innertube: fastInnertube,
+          ytDlp: {
+            async isBgutilAvailable() { return false; },
+            async extractVideoInfo(_id, { useAuth }) {
+              extractCalls.push(useAuth);
+              throw new YtDlpError("yt-dlp timed out after 10000ms", "timeout", "", null);
+            },
+            async downloadFormat() {
+              downloadCalls++;
+              throw new Error("Should not call Tier 3 after Step 1a timeout");
+            },
+          },
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/agedItTime1"));
+        expect(vidRes.status).toBe(200);
+        const videoUrl = ((await vidRes.json()) as any).adaptiveFormats.find((f: any) => f.itag === "137").url as string;
+
+        const cached = app.resolver.getCached("agedItTime1")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("137");
+        if (target?.kind === "remote") target.resolvedAt = Date.now() - 30_000;
+
+        phase = 2;
+        const segRes = await app.fetch(new Request(videoUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(503);
+        expect(extractCalls).toEqual([false]);
+        expect(downloadCalls).toBe(0);
+        app.stop();
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
