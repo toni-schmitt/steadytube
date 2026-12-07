@@ -2925,4 +2925,59 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("falls back to versioned default cacheDir when an unverified v0.1.0 default cache exists, while still refusing explicit unowned cacheDir", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-v010-upgrade-"));
+    try {
+      const legacyV010Dir = path.join(tmpDir, "steadytube");
+      const vidDir = path.join(legacyV010Dir, "dQw4w9WgXcQ");
+      fs.mkdirSync(vidDir, { recursive: true });
+      const oldMedia = path.join(vidDir, "137.mp4");
+      fs.writeFileSync(oldMedia, "legacy v0.1.0 media");
+      const oldTime = new Date(Date.now() - 2 * 3600_000);
+      fs.utimesSync(oldMedia, oldTime, oldTime);
+
+      const fallbackDir = `${path.resolve(legacyV010Dir)}-v2`;
+
+      // Explicit cacheDir (cacheDirIsDefault false/unset) must refuse without creating fallback
+      expect(() =>
+        createApp(makeTestConfig(legacyV010Dir, false), {
+          logger: noopLogger,
+          innertube: makeMockInnertube(),
+        }),
+      ).toThrow(/Refusing to use non-empty cache directory/);
+      expect(fs.existsSync(fallbackDir)).toBe(false);
+      expect(fs.readFileSync(oldMedia, "utf8")).toBe("legacy v0.1.0 media");
+
+      // Default cacheDir (cacheDirIsDefault: true) falls back to versioned path, leaving v0.1.0 dir untouched
+      const defaultCfg = { ...makeTestConfig(legacyV010Dir, false), cacheDirIsDefault: true };
+      const app1 = createApp(defaultCfg, {
+        logger: noopLogger,
+        fetchFn: async () => new Response("<feed/>", { status: 200 }),
+        innertube: makeMockInnertube(),
+      });
+      expect(app1.config.cacheDir).toBe(fallbackDir);
+      expect(app1.ephemeralStore.getStats().baseDir).toBe(fallbackDir);
+      expect(fs.existsSync(path.join(fallbackDir, ".steadytube.cache-v1"))).toBe(true);
+      expect(fs.readFileSync(oldMedia, "utf8")).toBe("legacy v0.1.0 media");
+      expect(fs.existsSync(path.join(legacyV010Dir, ".steadytube.cache-v1"))).toBe(false);
+      expect(fs.existsSync(path.join(legacyV010Dir, ".steadytube.flock"))).toBe(false);
+
+      expect((await app1.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULFupgrade001"))).status).toBe(200);
+      app1.stop();
+      expect(fs.existsSync(path.join(fallbackDir, "rss-families.json"))).toBe(true);
+
+      // Subsequent restarts deterministically reuse the same fallback directory
+      const app2 = createApp(defaultCfg, {
+        logger: noopLogger,
+        fetchFn: async () => new Response("<feed/>", { status: 200 }),
+        innertube: makeMockInnertube(),
+      });
+      expect(app2.config.cacheDir).toBe(fallbackDir);
+      expect(app2.ephemeralStore.hasExclusiveLock()).toBe(true);
+      app2.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

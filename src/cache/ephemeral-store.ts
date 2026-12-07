@@ -419,6 +419,15 @@ function isLegacySteadyTubeCacheDir(dir: string, entries: fs.Dirent[]): boolean 
   return hasLegacyProof;
 }
 
+export class CacheDirOwnershipError extends Error {
+  constructor(readonly cacheDir: string) {
+    super(
+      `Refusing to use non-empty cache directory "${cacheDir}" without a SteadyTube cache marker (${CACHE_MARKER_FILENAME}). Point cacheDir or STEADYTUBE_CACHE_DIR to an empty or dedicated SteadyTube cache directory.`,
+    );
+    this.name = "CacheDirOwnershipError";
+  }
+}
+
 export class EphemeralStore {
   private readonly resolvedBaseDir: string;
   private baseDirDev = -1;
@@ -523,9 +532,7 @@ export class EphemeralStore {
       return;
     }
 
-    throw new Error(
-      `Refusing to use non-empty cache directory "${this.resolvedBaseDir}" without a SteadyTube cache marker (${CACHE_MARKER_FILENAME}). Point cacheDir or STEADYTUBE_CACHE_DIR to an empty or dedicated SteadyTube cache directory.`,
-    );
+    throw new CacheDirOwnershipError(this.resolvedBaseDir);
   }
 
   hasExclusiveLock(): boolean {

@@ -24,6 +24,7 @@ export interface AppConfig {
   logLevel: LogLevel;
   configPath: string;
   cacheDir: string;
+  cacheDirIsDefault?: boolean;
   logDir: string;
   binaries: {
     ytDlp: string;
@@ -205,9 +206,9 @@ export function loadConfig(overridePath?: string): AppConfig {
     || fileConfig.logLevel
     || "info";
 
-  const cacheDir = expandHome(
-    process.env.STEADYTUBE_CACHE_DIR || fileConfig.cacheDir || getDefaultCacheDir(),
-  );
+  const explicitCacheDir = process.env.STEADYTUBE_CACHE_DIR || fileConfig.cacheDir;
+  const cacheDir = expandHome(explicitCacheDir || getDefaultCacheDir());
+  const cacheDirIsDefault = !explicitCacheDir;
   const logDir = expandHome(
     process.env.STEADYTUBE_LOG_DIR || fileConfig.logDir || getDefaultLogDir(),
   );
@@ -234,6 +235,7 @@ export function loadConfig(overridePath?: string): AppConfig {
     logLevel,
     configPath,
     cacheDir,
+    cacheDirIsDefault,
     logDir,
     binaries: {
       ytDlp,

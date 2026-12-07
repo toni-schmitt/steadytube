@@ -1,6 +1,7 @@
+import path from "node:path";
 import type { AppConfig } from "./config.ts";
 import { createLogger, type Logger } from "./logger.ts";
-import { EphemeralStore } from "./cache/ephemeral-store.ts";
+import { CacheDirOwnershipError, EphemeralStore } from "./cache/ephemeral-store.ts";
 import { AnonymousInnertubeProvider } from "./innertube/client.ts";
 import { createYtDlpRunner, type YtDlpRunner } from "./media/ytdlp.ts";
 import { VideoResolver } from "./media/video-resolver.ts";
@@ -43,20 +44,44 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): Runn
   const fetchFn = overrides.fetchFn ?? ipv4Fetch;
   const fetchRawFn = overrides.fetchRawFn ?? ipv4FetchRaw;
 
-  const ephemeralStore = new EphemeralStore(
-    config.cacheDir,
-    config.playback.ephemeralBuffer.maxCacheBytes,
-    config.playback.ephemeralBuffer.ttlSeconds * 1000,
-    logger,
-    { deferScan: overrides.deferCacheScan },
-  );
+  let effectiveCacheDir = config.cacheDir;
+  let ephemeralStore: EphemeralStore;
+  try {
+    ephemeralStore = new EphemeralStore(
+      effectiveCacheDir,
+      config.playback.ephemeralBuffer.maxCacheBytes,
+      config.playback.ephemeralBuffer.ttlSeconds * 1000,
+      logger,
+      { deferScan: overrides.deferCacheScan },
+    );
+  } catch (err) {
+    if (err instanceof CacheDirOwnershipError && config.cacheDirIsDefault) {
+      const fallbackCacheDir = `${path.resolve(effectiveCacheDir)}-v2`;
+      logger.warn(
+        "Default cache directory is non-empty and unverified; leaving it untouched and using versioned default cache directory",
+        { previousCacheDir: effectiveCacheDir, cacheDir: fallbackCacheDir },
+      );
+      effectiveCacheDir = fallbackCacheDir;
+      ephemeralStore = new EphemeralStore(
+        effectiveCacheDir,
+        config.playback.ephemeralBuffer.maxCacheBytes,
+        config.playback.ephemeralBuffer.ttlSeconds * 1000,
+        logger,
+        { deferScan: overrides.deferCacheScan },
+      );
+    } else {
+      throw err;
+    }
+  }
+  const effectiveConfig =
+    effectiveCacheDir === config.cacheDir ? config : { ...config, cacheDir: effectiveCacheDir };
 
   const innertube = overrides.innertube ?? new AnonymousInnertubeProvider(logger);
-  const ytDlp = overrides.ytDlp ?? createYtDlpRunner(config, logger);
-  const resolver = new VideoResolver(config, ytDlp, innertube, ephemeralStore, fetchRawFn, logger);
+  const ytDlp = overrides.ytDlp ?? createYtDlpRunner(effectiveConfig, logger);
+  const resolver = new VideoResolver(effectiveConfig, ytDlp, innertube, ephemeralStore, fetchRawFn, logger);
 
   const mediaProxy = new MediaProxyRoutes(
-    config,
+    effectiveConfig,
     fetchFn,
     fetchRawFn,
     logger,
@@ -66,7 +91,7 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): Runn
     },
   );
   const videoRoutes = new VideoRoutes(resolver, fetchFn, logger);
-  const playbackRoute = new VideoPlaybackRoute(config, resolver, ephemeralStore, fetchRawFn, logger);
+  const playbackRoute = new VideoPlaybackRoute(effectiveConfig, resolver, ephemeralStore, fetchRawFn, logger);
   const browseRoutes = new BrowseRoutes(innertube, logger);
 
   const startedAtSec = Math.floor(Date.now() / 1000);
@@ -93,7 +118,7 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): Runn
   };
 
   return {
-    config,
+    config: effectiveConfig,
     logger,
     ephemeralStore,
     resolver,
@@ -155,15 +180,15 @@ export function startServer(config: AppConfig, overrides: AppOverrides = {}) {
   if (!app.ephemeralStore.hasExclusiveLock()) {
     app.logger.warn(
       "Ephemeral cache directory is locked by another live SteadyTube instance; Tier 3 disk writes and cleanup are disabled until lock acquisition",
-      { cacheDir: config.cacheDir },
+      { cacheDir: app.config.cacheDir },
     );
   }
 
   app.logger.info("steadytube listening", {
     url: `http://${server.hostname}:${server.port}`,
-    configPath: config.configPath,
-    cacheDir: config.cacheDir,
-    logDir: config.logDir,
+    configPath: app.config.configPath,
+    cacheDir: app.config.cacheDir,
+    logDir: app.config.logDir,
     ytDlp: config.binaries.ytDlp,
     deno: config.binaries.deno,
     ffmpeg: config.binaries.ffmpeg,
