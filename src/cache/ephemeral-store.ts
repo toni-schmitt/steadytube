@@ -687,25 +687,61 @@ export class EphemeralStore {
     const tmpPath = `${lockPath}.tmp-${this.lockId}`;
     const payload = JSON.stringify({ pid: process.pid, lockId: this.lockId, ts: Date.now() });
 
-    const finalizeOwnership = (heldFd: number | null): boolean => {
-      if (!this.isExpectedBaseDir()) {
-        if (heldFd !== null) {
-          try {
-            fs.closeSync(heldFd);
-          } catch {
-            // Ignore
+    const abortOwnership = (heldFd: number | null): false => {
+      try {
+        if (this.isExpectedBaseDir() && fs.existsSync(lockPath)) {
+          const raw = fs.readFileSync(lockPath, "utf8");
+          const parsed = JSON.parse(raw) as { lockId?: string };
+          if (parsed.lockId === this.lockId) {
+            fs.unlinkSync(lockPath);
           }
         }
-        return false;
+      } catch {
+        // Ignore
+      }
+      if (heldFd !== null) {
+        try {
+          fs.closeSync(heldFd);
+        } catch {
+          // Ignore
+        }
+      }
+      return false;
+    };
+
+    const finalizeOwnership = (heldFd: number | null): boolean => {
+      if (!this.isExpectedBaseDir()) {
+        return abortOwnership(heldFd);
+      }
+      // If the cache marker is not yet published (legacy adoption / standby takeover),
+      // revalidate the unmarked directory under the lock and require marker publication
+      // to succeed before enabling cleanup or admitting writes.
+      if (!hasValidCacheMarker(this.physicalBaseDir)) {
+        let validUnderLock = false;
+        try {
+          const entries = fs.readdirSync(this.physicalBaseDir, { withFileTypes: true });
+          const isEmpty = entries.every((entry) => entry.isFile() && entry.name === ".DS_Store");
+          validUnderLock =
+            isEmpty ||
+            (!hasAnyCacheMarkerEntry(entries) && isLegacySteadyTubeCacheDir(this.physicalBaseDir, entries));
+        } catch {
+          validUnderLock = false;
+        }
+        if (!validUnderLock) {
+          return abortOwnership(heldFd);
+        }
+        try {
+          this.ensureCacheMarker();
+        } catch {
+          return abortOwnership(heldFd);
+        }
+        if (!hasValidCacheMarker(this.physicalBaseDir)) {
+          return abortOwnership(heldFd);
+        }
       }
       this.lockFd = heldFd;
       activeStoreLocks.set(this.physicalBaseDir, this.lockToken);
       this.ownsCleanupLock = true;
-      try {
-        this.ensureCacheMarker();
-      } catch {
-        // Best-effort marker write when adopting a legacy cache directory under lock
-      }
       // Standby takeover after startup: rebuild disk inventory under the newly acquired lock
       // and ensure periodic cleanup is running BEFORE admitting any new writes.
       if (!isInitialScan && this.initialized) {

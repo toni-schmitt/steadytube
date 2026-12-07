@@ -1261,4 +1261,59 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("revalidates unmarked legacy cacheDir under lock on takeover and aborts if foreign files or invalid marker appear", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-takeover-reval-"));
+    try {
+      const oldTime = new Date(Date.now() - 2 * 3600_000);
+
+      // Case 1: Deferred init on a valid legacy dir where a foreign file is added before initialize() acquires lock
+      const dirForeign = path.join(tmpDir, "legacy-foreign-race");
+      fs.mkdirSync(dirForeign, { recursive: true });
+      fs.writeFileSync(path.join(dirForeign, ".steadytube.flock"), "");
+
+      const deferred1 = new EphemeralStore(dirForeign, 10_000, 60_000, undefined, { deferScan: true });
+
+      // Foreign file + expired personal video appear before lock acquisition
+      fs.mkdirSync(path.join(dirForeign, "movies"), { recursive: true });
+      const personalMp4 = path.join(dirForeign, "movies", "vacation.mp4");
+      fs.writeFileSync(personalMp4, "personal video");
+      fs.utimesSync(personalMp4, oldTime, oldTime);
+
+      deferred1.initialize();
+      expect(deferred1.hasExclusiveLock()).toBe(false);
+      expect(deferred1.reserveBytes("vid1:137", 100)).toBe(false);
+      expect(fs.readFileSync(personalMp4, "utf8")).toBe("personal video");
+      expect(fs.existsSync(path.join(dirForeign, ".steadytube.cache-v1"))).toBe(false);
+      expect(fs.existsSync(path.join(dirForeign, ".steadytube.lock"))).toBe(false);
+      deferred1.close();
+
+      // Case 2: Invalid marker appears while waiting for lock takeover -> marker publication fails and lock is released
+      const dirBadMarker = path.join(tmpDir, "legacy-invalid-marker-race");
+      fs.mkdirSync(dirBadMarker, { recursive: true });
+      fs.writeFileSync(path.join(dirBadMarker, ".steadytube.flock"), "");
+      const vidDir = path.join(dirBadMarker, "dQw4w9WgXcQ");
+      fs.mkdirSync(vidDir, { recursive: true });
+      const expiredMedia = path.join(vidDir, "137.mp4");
+      fs.writeFileSync(expiredMedia, "existing bytes");
+      fs.writeFileSync(`${expiredMedia}.meta.json`, JSON.stringify({ formatId: "137", mimeType: "video/mp4" }));
+      fs.utimesSync(expiredMedia, oldTime, oldTime);
+
+      const deferred2 = new EphemeralStore(dirBadMarker, 10_000, 60_000, undefined, { deferScan: true });
+
+      // An invalid non-empty marker appears before lock acquisition
+      const invalidMarker = path.join(dirBadMarker, ".steadytube.cache-v1");
+      fs.writeFileSync(invalidMarker, "not-valid-v1");
+
+      deferred2.initialize();
+      expect(deferred2.hasExclusiveLock()).toBe(false);
+      expect(deferred2.cleanup()).toEqual({ removedCount: 0, freedBytes: 0 });
+      expect(fs.readFileSync(invalidMarker, "utf8")).toBe("not-valid-v1");
+      expect(fs.readFileSync(expiredMedia, "utf8")).toBe("existing bytes");
+      expect(fs.existsSync(path.join(dirBadMarker, ".steadytube.lock"))).toBe(false);
+      deferred2.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
