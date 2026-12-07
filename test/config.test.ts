@@ -200,12 +200,22 @@ describe("config validation and loading", () => {
     }
 
     // Overriding allowRemoteBind: true to false causes a non-loopback host in config to be refused
+    // and tells the user to unset or change STEADYTUBE_ALLOW_REMOTE_BIND (not config.json)
     const remoteCfgPath = writeConfigFile(
       dir,
       JSON.stringify({ host: "0.0.0.0", allowRemoteBind: true }),
     );
     withEnv({ STEADYTUBE_ALLOW_REMOTE_BIND: "false" }, () => {
-      expect(() => loadConfig(remoteCfgPath)).toThrow("0.0.0.0");
+      let caught: Error | undefined;
+      try {
+        loadConfig(remoteCfgPath);
+      } catch (err) {
+        caught = err as Error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught!.message).toContain("0.0.0.0");
+      expect(caught!.message).toContain("Unset STEADYTUBE_ALLOW_REMOTE_BIND");
+      expect(caught!.message).not.toContain("config.json");
     });
 
     // Env can also enable remote bind when file has false
@@ -313,7 +323,7 @@ describe("config validation and loading", () => {
       ["playback.ephemeralBuffer.maxFormatHeight", { playback: { ephemeralBuffer: { maxFormatHeight: 0 } } }],
       ["thumbnails.cacheTtlSec", { thumbnails: { cacheTtlSec: -5 } }],
       ["thumbnails.maxEntries", { thumbnails: { maxEntries: 0 } }],
-      ["thumbnails.maxEntryBytes", { thumbnails: { maxEntryBytes: 0 } }],
+      ["thumbnails.maxEntryBytes", { thumbnails: { maxEntryBytes: -1 } }],
     ];
 
     for (const [setting, obj] of invalidNumericCases) {
@@ -340,12 +350,12 @@ describe("config validation and loading", () => {
       expect(cfg.playback.streamStallTimeoutMs).toBe(2_147_483_647);
     });
 
-    // Valid 0 TTL for RSS & thumbnails is accepted
+    // Valid 0 TTL for RSS & thumbnails and 0 thumbnail maxEntryBytes are accepted
     const zeroTtlPath = writeConfigFile(
       dir,
       JSON.stringify({
         rss: { cacheTtlSec: 0, negativeCacheTtlSec: 0 },
-        thumbnails: { cacheTtlSec: 0 },
+        thumbnails: { cacheTtlSec: 0, maxEntryBytes: 0 },
       }),
     );
     withEnv({}, () => {
@@ -353,6 +363,7 @@ describe("config validation and loading", () => {
       expect(cfg.rss.cacheTtlSec).toBe(0);
       expect(cfg.rss.negativeCacheTtlSec).toBe(0);
       expect(cfg.thumbnails.cacheTtlSec).toBe(0);
+      expect(cfg.thumbnails.maxEntryBytes).toBe(0);
     });
 
     // Invalid logLevel from file and env
@@ -367,12 +378,14 @@ describe("config validation and loading", () => {
       expect(() => loadConfig(okCfg)).toThrow("STEADYTUBE_LOG_LEVEL");
     });
 
-    // Invalid bgutilPotUrl
-    const badUrlCfg = writeConfigFile(dir, JSON.stringify({ playback: { bgutilPotUrl: "not-a-url" } }));
-    withEnv({}, () => {
-      expect(() => loadConfig(badUrlCfg)).toThrow("playback.bgutilPotUrl");
-      expect(() => loadConfig(badUrlCfg)).toThrow(badUrlCfg);
-    });
+    // Invalid bgutilPotUrl (including scheme-without-slashes that Python urlsplit parses without host)
+    for (const badUrl of ["not-a-url", "http:127.0.0.1:4416", "ftp://127.0.0.1:4416"]) {
+      const badUrlCfg = writeConfigFile(dir, JSON.stringify({ playback: { bgutilPotUrl: badUrl } }));
+      withEnv({}, () => {
+        expect(() => loadConfig(badUrlCfg)).toThrow("playback.bgutilPotUrl");
+        expect(() => loadConfig(badUrlCfg)).toThrow(badUrlCfg);
+      });
+    }
 
     // Invalid string settings from file and env
     const invalidStringCases: Array<[string, Record<string, unknown>]> = [
@@ -462,43 +475,67 @@ describe("config validation and loading", () => {
       expect(() => loadConfig(nullYtDlpCfg)).toThrow("binaries.ytDlp");
       expect(() => loadConfig(nullYtDlpCfg)).toThrow(nullYtDlpCfg);
     });
+
+    // Documented optional defaults ("deno", "ffmpeg") fall back to null if unavailable
+    const defaultOptionalBinCfg = writeConfigFile(
+      dir,
+      JSON.stringify({ binaries: { deno: "deno", ffmpeg: "ffmpeg" } }),
+    );
+    const origWhich = Bun.which;
+    const origAccessSync = fs.accessSync;
+    try {
+      Bun.which = (() => null) as typeof Bun.which;
+      fs.accessSync = (() => {
+        throw new Error("ENOENT");
+      }) as typeof fs.accessSync;
+      withEnv({}, () => {
+        const cfg = loadConfig(defaultOptionalBinCfg);
+        expect(cfg.binaries.deno).toBeNull();
+        expect(cfg.binaries.ffmpeg).toBeNull();
+      });
+    } finally {
+      Bun.which = origWhich;
+      fs.accessSync = origAccessSync;
+    }
   });
 
   test("CLI --help lists STEADYTUBE_ALLOW_REMOTE_BIND and invalid config stops startup cleanly", () => {
     const indexPath = path.resolve(import.meta.dir, "..", "src", "index.ts");
     const dir = makeTempDir();
 
-    const helpProc = Bun.spawnSync([process.execPath, indexPath, "--help"], {
-      cwd: dir,
-      stdout: "pipe",
-      stderr: "pipe",
+    withEnv({}, () => {
+      const helpProc = Bun.spawnSync([process.execPath, indexPath, "--help"], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env },
+      });
+      expect(helpProc.exitCode).toBe(0);
+      const helpOut = helpProc.stdout.toString();
+      expect(helpOut).toContain("STEADYTUBE_ALLOW_REMOTE_BIND");
+      expect(helpOut).toContain("STEADYTUBE_HOST");
+      expect(helpOut).toContain("STEADYTUBE_PORT");
+      expect(helpOut).toContain("STEADYTUBE_CONFIG");
+      expect(helpOut).toContain("STEADYTUBE_CACHE_DIR");
+      expect(helpOut).toContain("STEADYTUBE_LOG_DIR");
+      expect(helpOut).toContain("STEADYTUBE_LOG_LEVEL");
+      expect(helpOut).toContain("STEADYTUBE_FIREFOX_PROFILE");
     });
-    expect(helpProc.exitCode).toBe(0);
-    const helpOut = helpProc.stdout.toString();
-    expect(helpOut).toContain("STEADYTUBE_ALLOW_REMOTE_BIND");
-    expect(helpOut).toContain("STEADYTUBE_HOST");
-    expect(helpOut).toContain("STEADYTUBE_PORT");
-    expect(helpOut).toContain("STEADYTUBE_CONFIG");
-    expect(helpOut).toContain("STEADYTUBE_CACHE_DIR");
-    expect(helpOut).toContain("STEADYTUBE_LOG_DIR");
-    expect(helpOut).toContain("STEADYTUBE_LOG_LEVEL");
-    expect(helpOut).toContain("STEADYTUBE_FIREFOX_PROFILE");
 
     const badCfgPath = writeConfigFile(dir, JSON.stringify({ rss: { maxConcurrentUpstream: 0 } }));
-    const errProc = Bun.spawnSync([process.execPath, indexPath], {
-      cwd: dir,
-      stdout: "pipe",
-      stderr: "pipe",
-      env: {
-        ...process.env,
-        STEADYTUBE_CONFIG: badCfgPath,
-      },
+    withEnv({ STEADYTUBE_CONFIG: badCfgPath }, () => {
+      const errProc = Bun.spawnSync([process.execPath, indexPath], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env },
+      });
+      expect(errProc.exitCode).toBe(1);
+      const stderr = errProc.stderr.toString();
+      expect(stderr).toContain("rss.maxConcurrentUpstream");
+      expect(stderr).toContain(badCfgPath);
+      // Clean error message, not an uncaught exception stack trace
+      expect(stderr).not.toContain("at loadConfig");
     });
-    expect(errProc.exitCode).toBe(1);
-    const stderr = errProc.stderr.toString();
-    expect(stderr).toContain("rss.maxConcurrentUpstream");
-    expect(stderr).toContain(badCfgPath);
-    // Clean error message, not an uncaught exception stack trace
-    expect(stderr).not.toContain("at loadConfig");
   });
 });

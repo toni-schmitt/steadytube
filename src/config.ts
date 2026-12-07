@@ -208,6 +208,9 @@ function readOptionalHttpUrl(
   if (trimmed === "") {
     throw invalidFileValue(setting, configPath, "expected a valid http(s) URL or empty string");
   }
+  if (!/^https?:\/\//i.test(trimmed)) {
+    throw invalidFileValue(setting, configPath, "expected a valid http(s) URL");
+  }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -383,6 +386,11 @@ export function loadConfig(overridePath?: string): AppConfig {
   const isLoopbackHost =
     host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
   if (!isLoopbackHost && !allowRemoteBind) {
+    if (envAllowRemoteBind === false) {
+      throw new Error(
+        `Refusing non-loopback bind host "${host}" because STEADYTUBE_ALLOW_REMOTE_BIND disables remote binding. Unset STEADYTUBE_ALLOW_REMOTE_BIND or set STEADYTUBE_ALLOW_REMOTE_BIND=1 to override.`,
+      );
+    }
     throw new Error(
       `Refusing non-loopback bind host "${host}". Set allowRemoteBind: true in config.json or STEADYTUBE_ALLOW_REMOTE_BIND=1 to override.`,
     );
@@ -421,12 +429,12 @@ export function loadConfig(overridePath?: string): AppConfig {
   const ytDlp = resolvedYtDlp || "yt-dlp";
 
   const deno = resolveBinary("deno", configuredDeno);
-  if (typeof configuredDeno === "string" && deno === null) {
+  if (typeof configuredDeno === "string" && configuredDeno.trim() !== "deno" && deno === null) {
     throw invalidFileValue("binaries.deno", configPath, `executable not found for "${configuredDeno}"`);
   }
 
   const ffmpeg = resolveBinary("ffmpeg", configuredFfmpeg);
-  if (typeof configuredFfmpeg === "string" && ffmpeg === null) {
+  if (typeof configuredFfmpeg === "string" && configuredFfmpeg.trim() !== "ffmpeg" && ffmpeg === null) {
     throw invalidFileValue("binaries.ffmpeg", configPath, `executable not found for "${configuredFfmpeg}"`);
   }
 
@@ -598,7 +606,7 @@ export function loadConfig(overridePath?: string): AppConfig {
         "maxEntryBytes",
         "thumbnails.maxEntryBytes",
         configPath,
-        1,
+        0,
       ) ?? 2 * 1024 * 1024,
     },
   };
