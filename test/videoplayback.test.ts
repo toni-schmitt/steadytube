@@ -5318,6 +5318,91 @@ describe("Mid-playback recovery state machine", () => {
         expect(downloadCalls).toBe(0);
         app.stop();
       }
+
+      // Part E: A second request whose extraction times out MUST still join an already-running
+      // compatible Tier 3 download and receive the completed buffer
+      {
+        let phase = 1;
+        let downloadCalls = 0;
+        let downloadStarted!: () => void;
+        let releaseDownload!: () => void;
+        const downloadStartedPromise = new Promise<void>((r) => { downloadStarted = r; });
+        const releaseDownloadPromise = new Promise<void>((r) => { releaseDownload = r; });
+        let timedOutExtractCalls = 0;
+
+        const ytDlpJoinInflight: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            if (phase === 2) {
+              timedOutExtractCalls++;
+              throw new YtDlpError("yt-dlp timed out after 10000ms", "timeout", "", null);
+            }
+            return {
+              id: videoId,
+              title: "Join Inflight Tier 3 On Timeout",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origBytes.byteLength,
+                  url: `https://rr1---join.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origBytes.byteLength}&lmt=1700000100`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, _sel, outPath) {
+            downloadCalls++;
+            downloadStarted();
+            await releaseDownloadPromise;
+            fs.writeFileSync(outPath, origBytes);
+            return outPath;
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "timeout-join-inflight"), { authEnabled: false }), {
+          logger: noopLogger,
+          ytDlp: ytDlpJoinInflight,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/joinInf0001"));
+        const muxedUrl = ((await vidRes.json()) as any).formatStreams[0].url as string;
+
+        // Request 1 starts a non-progressive Tier 3 download (target is <20s old so Step 1b is skipped)
+        const req1Promise = app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        await downloadStartedPromise;
+
+        // Age the target while Request 1's download is still in flight; Request 2 hits a Step 1b timeout
+        const cached = app.resolver.getCached("joinInf0001")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("18");
+        if (target?.kind === "remote") target.resolvedAt = Date.now() - 30_000;
+        phase = 2;
+
+        const req2Promise = app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=100-199" } }));
+        // Wait for Request 2's Step 1b timeout to run and join the in-flight Tier 3 promise
+        const waitDeadline = Date.now() + 2_000;
+        while (timedOutExtractCalls < 1 && Date.now() < waitDeadline) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        expect(timedOutExtractCalls).toBe(1);
+
+        releaseDownload();
+        const [res1, res2] = await Promise.all([req1Promise, req2Promise]);
+        expect(res1.status).toBe(206);
+        expect(res2.status).toBe(206);
+        expect(downloadCalls).toBe(1);
+        app.stop();
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

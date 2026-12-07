@@ -1853,17 +1853,6 @@ export class VideoResolver {
         return attachProgressiveBinding(existingProgressive);
       }
 
-      if (remoteOutcome.timedOut) {
-        this.logger.warn(
-          "Skipping Tier 3 mid-playback buffer after yt-dlp extraction timeout",
-          { videoId, formatId: cacheFormatId, itag },
-        );
-        if (remoteOutcome.sawIncompatibleRefresh) {
-          this.markNeedsMetadataRefresh(videoId, cacheFormatId, failedTarget);
-        }
-        return null;
-      }
-
       // Evaluate seek-offset / suffix / unsatisfiable range guardrail per caller BEFORE Tier 3
       const maxOffsetBytes =
         options.maxSequentialOffsetBytes ?? MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES;
@@ -1903,6 +1892,17 @@ export class VideoResolver {
           if (active) return attachProgressiveBinding(active);
         }
         return shared;
+      }
+
+      if (remoteOutcome.timedOut) {
+        this.logger.warn(
+          "Skipping Tier 3 mid-playback buffer after yt-dlp extraction timeout",
+          { videoId, formatId: cacheFormatId, itag },
+        );
+        if (remoteOutcome.sawIncompatibleRefresh) {
+          this.markNeedsMetadataRefresh(videoId, cacheFormatId, failedTarget);
+        }
+        return null;
       }
 
       const tier3Promise = this.trackDiskJob((async (): Promise<StreamTarget | null> => {
