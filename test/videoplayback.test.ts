@@ -6,10 +6,11 @@ import { EphemeralStore } from "../src/cache/ephemeral-store.ts";
 import type { AppConfig } from "../src/config.ts";
 import { noopLogger } from "../src/logger.ts";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
-import type {
-  ProgressiveDownloadHandle,
-  YtDlpRunner,
-  YtDlpVideoInfo,
+import {
+  YtDlpError,
+  type ProgressiveDownloadHandle,
+  type YtDlpRunner,
+  type YtDlpVideoInfo,
 } from "../src/media/ytdlp.ts";
 import {
   computeRepresentationRev,
@@ -5225,6 +5226,73 @@ describe("Mid-playback recovery state machine", () => {
       expect(defaultDubSets[0]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="main"/>');
       expect(defaultDubSets[1]![1]).toContain('lang="es"');
       appDefaultDub.stop();
+
+      // 9) Tier 3 auth-fallback cache hit must NOT relabel unverified cached audio on a subsequent request
+      let authFallbackDlCalls = 0;
+      const authFallbackYtDlp: YtDlpRunner = {
+        async isBgutilAvailable() { return false; },
+        async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+          return {
+            id: videoId,
+            title: "Tier 3 Auth Fallback Cache Hit",
+            duration: 60,
+            formats: [
+              {
+                format_id: "137",
+                ext: "mp4",
+                protocol: "m3u8_native",
+                vcodec: "avc1.640028",
+                acodec: "none",
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                url: "https://rr1---sn-t3.googlevideo.com/videoplayback?itag=137",
+              },
+              {
+                format_id: "140",
+                ext: "m4a",
+                protocol: "m3u8_native",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                abr: 128,
+                language: "ja",
+                url: "https://rr1---sn-t3.googlevideo.com/videoplayback?itag=140",
+              },
+            ],
+          };
+        },
+        async downloadFormat(_id, sel, outPath, opts) {
+          authFallbackDlCalls++;
+          if (sel === "140" && opts.useAuth) {
+            throw new YtDlpError("auth failed", "unknown", "auth failed", 1);
+          }
+          fs.writeFileSync(outPath, tier3Bytes);
+          return outPath;
+        },
+      };
+
+      const appTier3Cache = createApp(makeTestConfig(path.join(tmpDir, "t3-cache-lang"), { authEnabled: true }), {
+        logger: noopLogger,
+        ytDlp: authFallbackYtDlp,
+        innertube: {
+          async getClient() {
+            return {
+              async getInfo() {
+                return { streaming_data: null, basic_info: {}, watch_next_feed: [] };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider,
+      });
+      const t3First = await appTier3Cache.resolver.resolveVideo("multiLang11", "http://127.0.0.1:8787", { minTier: 3 });
+      expect(t3First.adaptiveFormats.find((f) => f.type.startsWith("audio/"))?.language).toBeUndefined();
+      const callsAfterFirst = authFallbackDlCalls;
+      appTier3Cache.resolver.invalidateVideo("multiLang11");
+      const t3Second = await appTier3Cache.resolver.resolveVideo("multiLang11", "http://127.0.0.1:8787", { minTier: 3 });
+      expect(authFallbackDlCalls).toBe(callsAfterFirst); // Served from cached Tier 3 files
+      expect(t3Second.adaptiveFormats.find((f) => f.type.startsWith("audio/"))?.language).toBeUndefined();
+      appTier3Cache.stop();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

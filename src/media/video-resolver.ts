@@ -4135,7 +4135,13 @@ export class VideoResolver {
                   indexHash: videoDashRanges.indexHash,
                 });
 
-          let audioSourceVerified = audioSlot.wasCached;
+          let audioSourceVerified =
+            audioSlot.wasCached &&
+            Boolean(
+              audioSlot.existingEntry?.meta?.sourceRev ||
+                audioSlot.existingEntry?.meta?.xtags ||
+                audioSlot.existingEntry?.meta?.sourceClen !== undefined,
+            );
           if (!audioSlot.wasCached) {
             const audioBudget = this.ephemeralStore.getAvailableBudgetFor(audioReserveKey);
             if (expectedAudioBytes > 0) {
