@@ -59,8 +59,8 @@ export interface ProgressiveStreamSource {
 const MAX_PROGRESSIVE_SEEK_AHEAD_BYTES = 64 * 1024 * 1024; // 64 MiB
 const LOCK_FILENAME = ".steadytube.lock";
 const FLOCK_FILENAME = ".steadytube.flock";
-const CACHE_MARKER_FILENAME = ".steadytube.cache";
-const CACHE_MARKER_CONTENT = `${JSON.stringify({ app: "steadytube", version: 1 })}\n`;
+const CACHE_MARKER_PREFIX = ".steadytube.cache";
+const CACHE_MARKER_FILENAME = `${CACHE_MARKER_PREFIX}-v1`;
 const LEGACY_FEED_FAMILIES_FILENAME = "rss-families.json";
 const KNOWN_MEDIA_FILE_RE = /\.(?:mp4|webm|m4a)$/i;
 const LOCK_EX_NB = 2 | 4; // POSIX LOCK_EX | LOCK_NB on macOS and Linux
@@ -275,20 +275,16 @@ function hasValidCacheMarker(dir: string): boolean {
   const markerPath = path.join(dir, CACHE_MARKER_FILENAME);
   try {
     const st = fs.lstatSync(markerPath);
-    if (!st.isFile() || st.size > 1024) return false;
-    const parsed = JSON.parse(fs.readFileSync(markerPath, "utf8")) as {
-      app?: unknown;
-      version?: unknown;
-    };
-    return (
-      parsed?.app === "steadytube" &&
-      typeof parsed?.version === "number" &&
-      Number.isInteger(parsed.version) &&
-      parsed.version >= 1
-    );
+    return st.isFile() && st.size === 0;
   } catch {
     return false;
   }
+}
+
+function hasAnyCacheMarkerEntry(entries: fs.Dirent[]): boolean {
+  return entries.some(
+    (entry) => entry.name === CACHE_MARKER_PREFIX || entry.name.startsWith(`${CACHE_MARKER_PREFIX}-`),
+  );
 }
 
 function hasValidLegacyFeedFamiliesFile(dir: string): boolean {
@@ -352,22 +348,14 @@ export class EphemeralStore {
 
   private ensureCacheMarker(): void {
     const markerPath = path.join(this.resolvedBaseDir, CACHE_MARKER_FILENAME);
-    if (hasValidCacheMarker(this.resolvedBaseDir)) return;
-    const tmpPath = path.join(this.resolvedBaseDir, `${CACHE_MARKER_FILENAME}.tmp-${this.lockId}`);
     try {
-      const fd = fs.openSync(tmpPath, "wx");
-      try {
-        fs.writeFileSync(fd, CACHE_MARKER_CONTENT);
-      } finally {
-        fs.closeSync(fd);
+      const fd = fs.openSync(markerPath, "wx");
+      fs.closeSync(fd);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "EEXIST" && hasValidCacheMarker(this.resolvedBaseDir)) {
+        return;
       }
-      fs.renameSync(tmpPath, markerPath);
-    } finally {
-      try {
-        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-      } catch {
-        // Ignore
-      }
+      throw err;
     }
   }
 
@@ -394,13 +382,22 @@ export class EphemeralStore {
     }
 
     const entries = fs.readdirSync(this.resolvedBaseDir, { withFileTypes: true });
+    if (hasValidCacheMarker(this.resolvedBaseDir)) {
+      return;
+    }
+
     const isEmpty = entries.every((entry) => entry.isFile() && entry.name === ".DS_Store");
     if (isEmpty) {
       this.ensureCacheMarker();
       return;
     }
 
-    if (isLegacySteadyTubeCacheDir(this.resolvedBaseDir)) {
+    if (!hasAnyCacheMarkerEntry(entries) && isLegacySteadyTubeCacheDir(this.resolvedBaseDir)) {
+      return;
+    }
+
+    // Recheck once more in case a concurrent first start published the marker while scanning entries
+    if (hasValidCacheMarker(this.resolvedBaseDir)) {
       return;
     }
 
