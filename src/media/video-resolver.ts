@@ -803,6 +803,10 @@ export class VideoResolver {
   private readonly tier3RecoveryInflight = new Map<string, Promise<StreamTarget | null>>();
   private readonly coldTier3Inflight = new Map<string, Promise<ResolvedVideoRecord>>();
   private readonly videoRefreshInflight = new Map<string, Promise<ResolvedVideoRecord>>();
+  private readonly ytDlpRefreshInflight = new Map<
+    string,
+    Promise<{ record: ResolvedVideoRecord; rawFormats: YtDlpFormat[] }>
+  >();
   private readonly activeProgressive = new Map<string, ActiveProgressiveEntry>();
   private readonly startingHandles = new Set<ProgressiveDownloadHandle>();
   private readonly claimedDestinations = new Set<string>();
@@ -1620,21 +1624,34 @@ export class VideoResolver {
           }
         }
 
+        const matchSelectorFromRawListing = (
+          record: ResolvedVideoRecord,
+          rawFormats: YtDlpFormat[],
+        ): string | null => {
+          const rawSel = findMatchingYtDlpFormatId(rawFormats, {
+            formatId: failedTarget.ytDlpFormatId ?? failedTarget.formatId,
+            itag: failedTarget.itag,
+            clen: failedTarget.clen,
+            isDrc: failedTarget.isDrc,
+            lmt: failedTarget.lmt,
+            xtags: failedTarget.xtags,
+          });
+          if (!rawSel) return null;
+          const builtForRaw = record.targetsByFid.get(rawSel);
+          if (builtForRaw?.kind === "remote" && !matchesRemoteIdentity(builtForRaw)) {
+            return null;
+          }
+          return rawSel;
+        };
+
         // Step 1b: yt-dlp Tier 1 refresh if cached >20s or originated from fast InnerTube
         if (failedTarget.tier === 1 && (ageMs > 20_000 || failedTarget.resolvedBy === "innertube")) {
           attemptedRemoteStep = true;
           try {
-            const fresh = await this.singleFlightRefresh(
+            const { record: fresh, rawFormats } = await this.singleFlightYtDlpRefresh(
               videoId,
+              origin,
               1,
-              () =>
-                this.resolveVideo(videoId, origin, {
-                  forceRefresh: true,
-                  minTier: 1,
-                  maxTier: 1,
-                  skipFastInnertube: true,
-                  publishToCache: false,
-                }),
               `ytdlp:g${refreshGen}`,
             );
             const nextTarget = findByteCompatibleTarget(fresh);
@@ -1667,9 +1684,15 @@ export class VideoResolver {
                 sawIncompatibleRefresh = true;
               }
             } else {
-              verifiedYtDlpFormatId = undefined;
-              ytDlpCheckedAndUnmatched = true;
-              sawIncompatibleRefresh = true;
+              const rawMatchedSelector = matchSelectorFromRawListing(fresh, rawFormats);
+              if (rawMatchedSelector) {
+                verifiedYtDlpFormatId = rawMatchedSelector;
+                ytDlpCheckedAndUnmatched = false;
+              } else {
+                verifiedYtDlpFormatId = undefined;
+                ytDlpCheckedAndUnmatched = true;
+                sawIncompatibleRefresh = true;
+              }
             }
           } catch (err) {
             this.logger.warn("Tier 1 yt-dlp refresh failed during mid-playback recovery", {
@@ -1687,16 +1710,10 @@ export class VideoResolver {
           attemptedRemoteStep = true;
           const isTier2Refresh = failedTarget.tier === 2;
           try {
-            const tier2Rec = await this.singleFlightRefresh(
+            const { record: tier2Rec, rawFormats } = await this.singleFlightYtDlpRefresh(
               videoId,
+              origin,
               2,
-              () =>
-                this.resolveVideo(videoId, origin, {
-                  forceRefresh: true,
-                  minTier: 2,
-                  maxTier: 2,
-                  publishToCache: false,
-                }),
               `${isTier2Refresh ? "refresh" : "escalate"}:g${refreshGen}`,
             );
             const nextTarget = findByteCompatibleTarget(tier2Rec);
@@ -1731,9 +1748,15 @@ export class VideoResolver {
                 sawIncompatibleRefresh = true;
               }
             } else {
-              verifiedYtDlpFormatId = undefined;
-              ytDlpCheckedAndUnmatched = true;
-              sawIncompatibleRefresh = true;
+              const rawMatchedSelector = matchSelectorFromRawListing(tier2Rec, rawFormats);
+              if (rawMatchedSelector) {
+                verifiedYtDlpFormatId = rawMatchedSelector;
+                ytDlpCheckedAndUnmatched = false;
+              } else {
+                verifiedYtDlpFormatId = undefined;
+                ytDlpCheckedAndUnmatched = true;
+                sawIncompatibleRefresh = true;
+              }
             }
           } catch (err) {
             this.logger.warn(
@@ -2488,6 +2511,35 @@ export class VideoResolver {
       this.videoRefreshInflight.delete(key);
     });
     this.videoRefreshInflight.set(key, p);
+    return p;
+  }
+
+  private singleFlightYtDlpRefresh(
+    videoId: string,
+    origin: string,
+    tier: 1 | 2,
+    variant: string,
+  ): Promise<{ record: ResolvedVideoRecord; rawFormats: YtDlpFormat[] }> {
+    const key = `${videoId}:t${tier}:${variant}`;
+    const existing = this.ytDlpRefreshInflight.get(key);
+    if (existing) return existing;
+    const p = (async () => {
+      const hintsPromise = this.fetchInnertubeHints(videoId, origin);
+      const ytInfo = await this.ytDlp.extractVideoInfo(videoId, { useAuth: tier === 2 });
+      const hints = await hintsPromise;
+      const record = await this.buildResolvedFromYtDlp(videoId, origin, ytInfo, hints, tier);
+      if (
+        record.adaptiveFormats.some((f) => f.type.startsWith("video/")) ||
+        (record.payload.formatStreams as unknown[]).length > 0
+      ) {
+        if (tier === 1) this.metrics.tier1Hits++;
+        else this.metrics.tier2Hits++;
+      }
+      return { record, rawFormats: ytInfo.formats || [] };
+    })().finally(() => {
+      this.ytDlpRefreshInflight.delete(key);
+    });
+    this.ytDlpRefreshInflight.set(key, p);
     return p;
   }
 

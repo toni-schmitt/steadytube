@@ -4553,6 +4553,197 @@ describe("Mid-playback recovery state machine", () => {
 
         app.stop();
       }
+
+      // Part D: Fresh HLS-only listing with selector 18, same clen, and new revision must NOT
+      // keep the stale cached selector or accept new bytes under the old revision
+      {
+        const origLen = 1000;
+        let extractPhase = 1;
+        let downloadCalls = 0;
+
+        const ytDlpHlsOnly: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            if (extractPhase === 1) {
+              return {
+                id: videoId,
+                title: "HLS Drift",
+                duration: 60,
+                formats: [
+                  {
+                    format_id: "18",
+                    ext: "mp4",
+                    protocol: "https",
+                    vcodec: "avc1.42001E",
+                    acodec: "mp4a.40.2",
+                    width: 640,
+                    height: 360,
+                    fps: 30,
+                    tbr: 500,
+                    filesize: origLen,
+                    url: `https://rr1---p1.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origLen}&lmt=1700000100`,
+                  },
+                ],
+              };
+            }
+            return {
+              id: videoId,
+              title: "HLS Drift",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "m3u8_native",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origLen,
+                  url: `https://manifest.googlevideo.com/api/manifest/hls_playlist?itag=18&dur=60&expire=1999999999&clen=${origLen}&lmt=1700000200`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, _sel, outPath) {
+            downloadCalls++;
+            fs.writeFileSync(outPath, Buffer.alloc(origLen, 0xdd));
+            return outPath;
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "hls-only-drift"), { authEnabled: false }), {
+          logger: noopLogger,
+          ytDlp: ytDlpHlsOnly,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/hlsDrift001"));
+        expect(vidRes.status).toBe(200);
+        const muxedUrl = ((await vidRes.json()) as any).formatStreams[0].url as string;
+
+        const cached = app.resolver.getCached("hlsDrift001")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("18");
+        if (target?.kind === "remote") target.resolvedAt = Date.now() - 30_000;
+
+        extractPhase = 2;
+        const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(503);
+        expect(downloadCalls).toBe(0);
+        expect(app.ephemeralStore.findEntriesForVideo("hlsDrift001")).toEqual([]);
+
+        app.stop();
+      }
+
+      // Part E: Matching DASH format dropped from direct record because its range probe got 403
+      // must still match against raw yt-dlp formats and succeed via Tier 3
+      {
+        const mp4Bytes = makeMp4StreamBytes(800);
+        let probeMode: "ok" | "403" = "ok";
+        let downloadCalls = 0;
+
+        const noHintInnertube = {
+          async getClient() {
+            return {
+              async getInfo() {
+                return { streaming_data: { adaptive_formats: [] }, basic_info: {}, watch_next_feed: [] };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider;
+
+        const ytDlpProbe403: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            return {
+              id: videoId,
+              title: "Probe 403 Recovery",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "137",
+                  ext: "mp4",
+                  protocol: "https",
+                  container: "mp4_dash",
+                  vcodec: "avc1.640028",
+                  acodec: "none",
+                  width: 1920,
+                  height: 1080,
+                  fps: 30,
+                  tbr: 2000,
+                  filesize: mp4Bytes.byteLength,
+                  url: `https://rr1---p403.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}&lmt=1700000100`,
+                },
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: mp4Bytes.byteLength,
+                  url: `https://rr1---p403.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}&lmt=1700000100`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, selector, outPath) {
+            expect(selector).toBe("137");
+            downloadCalls++;
+            fs.writeFileSync(outPath, mp4Bytes);
+            return outPath;
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "probe-403"), { authEnabled: false }), {
+          logger: noopLogger,
+          ytDlp: ytDlpProbe403,
+          innertube: noHintInnertube,
+          fetchRawFn: async (_u, init) => {
+            if (probeMode === "ok") {
+              const rangeHdr = new Headers(init?.headers).get("range") || "bytes=0-16383";
+              const m = /^bytes=(\d+)-(\d+)$/.exec(rangeHdr)!;
+              const start = Number(m[1]);
+              const end = Math.min(Number(m[2]), mp4Bytes.byteLength - 1);
+              return new Response(mp4Bytes.subarray(start, end + 1), {
+                status: 206,
+                headers: {
+                  "Content-Type": "video/mp4",
+                  "Content-Range": `bytes ${start}-${end}/${mp4Bytes.byteLength}`,
+                  "Content-Length": String(end - start + 1),
+                },
+              });
+            }
+            return new Response("Forbidden", { status: 403 });
+          },
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/probe403001"));
+        expect(vidRes.status).toBe(200);
+        const videoUrl = ((await vidRes.json()) as any).adaptiveFormats.find((f: any) => f.itag === "137").url as string;
+
+        const cached = app.resolver.getCached("probe403001")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("137");
+        if (target?.kind === "remote") target.resolvedAt = Date.now() - 30_000;
+
+        // Direct fetches + range probes now return 403 -> Step 1b drops 137 from direct record,
+        // but raw listing still matches 137 so Tier 3 MUST proceed and serve 206!
+        probeMode = "403";
+        const segRes = await app.fetch(new Request(videoUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(206);
+        expect(downloadCalls).toBe(1);
+
+        app.stop();
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
