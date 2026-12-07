@@ -1941,8 +1941,7 @@ export class VideoResolver {
         const authState = remoteOutcome.authSelector;
 
         let primaryAttempt: { useAuth: boolean; selector: string } | null = null;
-        let authFallbackAllowed = false;
-        let authFallbackSelector: string | undefined;
+        let fallbackAttempt: { useAuth: boolean; selector?: string } | null = null;
         let selectorLookupTimedOut = false;
 
         if (failedTarget.tier === 2 && authEnabled) {
@@ -1963,13 +1962,18 @@ export class VideoResolver {
         } else if (anonState.status === "matched") {
           primaryAttempt = { useAuth: false, selector: anonState.selector };
           if (authEnabled && authState.status !== "unmatched") {
-            authFallbackAllowed = true;
-            authFallbackSelector =
-              authState.status === "matched" ? authState.selector : undefined;
+            fallbackAttempt = {
+              useAuth: true,
+              selector: authState.status === "matched" ? authState.selector : undefined,
+            };
           }
         } else if (authEnabled && authState.status === "matched") {
-          // Prefer a freshly matched signed-in selector over an unchecked cached anonymous one
+          // Prefer a freshly matched signed-in selector over an unchecked cached anonymous one,
+          // and allow falling back to anonymous if unchecked and verified after a retryable failure
           primaryAttempt = { useAuth: true, selector: authState.selector };
+          if (anonState.status === "unchecked") {
+            fallbackAttempt = { useAuth: false };
+          }
         } else if (anonState.status === "unmatched") {
           // Anon was checked and unmatched, and auth did not match -> skip Tier 3
         } else if (anonState.selector) {
@@ -1987,8 +1991,7 @@ export class VideoResolver {
           } else {
             primaryAttempt = { useAuth: false, selector: anonState.selector };
             if (authEnabled) {
-              authFallbackAllowed = true;
-              authFallbackSelector = undefined;
+              fallbackAttempt = { useAuth: true };
             }
           }
         } else if (authState.status !== "unmatched") {
@@ -1998,8 +2001,7 @@ export class VideoResolver {
           } else if (resolved) {
             primaryAttempt = resolved;
             if (!resolved.useAuth && authEnabled) {
-              authFallbackAllowed = true;
-              authFallbackSelector = undefined;
+              fallbackAttempt = { useAuth: true };
             }
           }
         }
@@ -2022,19 +2024,24 @@ export class VideoResolver {
         }
         const ytDlpSelector = primaryAttempt.selector;
 
-        // Verify the selector in the destination auth mode before switching from anonymous to signed-in
-        const resolveVerifiedAuthFallbackSelector = async (): Promise<string | null> => {
-          if (!authFallbackAllowed) return null;
-          if (authFallbackSelector) return authFallbackSelector;
-          const matchedAuthSel = await this.resolveYtDlpFormatIdForMode(
+        // Verify the selector in the destination auth mode before switching download modes
+        const resolveVerifiedFallbackAttempt = async (): Promise<{
+          useAuth: boolean;
+          selector: string;
+        } | null> => {
+          if (!fallbackAttempt) return null;
+          if (fallbackAttempt.selector) {
+            return { useAuth: fallbackAttempt.useAuth, selector: fallbackAttempt.selector };
+          }
+          const matchedSel = await this.resolveYtDlpFormatIdForMode(
             videoId,
             failedTarget,
-            true,
+            fallbackAttempt.useAuth,
           );
-          if (!matchedAuthSel || matchedAuthSel === "timeout") {
+          if (!matchedSel || matchedSel === "timeout") {
             return null;
           }
-          return matchedAuthSel;
+          return { useAuth: fallbackAttempt.useAuth, selector: matchedSel };
         };
 
         const ext = failedTarget.mimeType.includes("webm")
@@ -2201,13 +2208,13 @@ export class VideoResolver {
                   !isLayoutErr &&
                   !isBudgetErr &&
                   !isTimeoutErr &&
-                  authFallbackAllowed
+                  fallbackAttempt
                 ) {
-                  const retryAuthSelector = await resolveVerifiedAuthFallbackSelector();
-                  if (!retryAuthSelector) {
+                  const retryAttempt = await resolveVerifiedFallbackAttempt();
+                  if (!retryAttempt) {
                     throw firstErr;
                   }
-                  handle = await startAttempt(true, retryAuthSelector);
+                  handle = await startAttempt(retryAttempt.useAuth, retryAttempt.selector);
                 } else {
                   throw firstErr;
                 }
@@ -2450,14 +2457,14 @@ export class VideoResolver {
                   !this.stopped &&
                   !isBudgetErr &&
                   !isTimeoutErr &&
-                  authFallbackAllowed
+                  fallbackAttempt
                 ) {
-                  const retryAuthSelector = await resolveVerifiedAuthFallbackSelector();
-                  if (!retryAuthSelector) {
+                  const retryAttempt = await resolveVerifiedFallbackAttempt();
+                  if (!retryAttempt) {
                     throw firstErr;
                   }
-                  await this.ytDlp.downloadFormat(videoId, retryAuthSelector, outPath, {
-                    useAuth: true,
+                  await this.ytDlp.downloadFormat(videoId, retryAttempt.selector, outPath, {
+                    useAuth: retryAttempt.useAuth,
                     maxBytes: downloadMaxBytes,
                     onStagingBytes,
                   });
