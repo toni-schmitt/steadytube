@@ -302,6 +302,7 @@ interface ResolvedAudioTrackMeta {
   language?: string;
   audioTrackId?: string;
   audioRoles?: string[];
+  audioLabel?: string;
   isDrc: boolean;
   isVb: boolean;
   isDescriptive: boolean;
@@ -428,6 +429,21 @@ function resolveAudioTrackMeta(input: {
   if (isDrc || isVb) roles.push("enhanced-audio-intelligibility");
   const audioRoles = roles.length > 0 ? roles : undefined;
 
+  const displayName =
+    typeof input.audioTrackDisplayName === "string" ? input.audioTrackDisplayName.trim() : "";
+  let audioLabel: string | undefined;
+  if (isDrc && isVb) {
+    audioLabel = displayName
+      ? `${displayName} (Stable Volume, Voice Boost)`
+      : "Stable Volume, Voice Boost";
+  } else if (isDrc) {
+    audioLabel = displayName ? `${displayName} (Stable Volume)` : "Stable Volume";
+  } else if (isVb) {
+    audioLabel = displayName ? `${displayName} (Voice Boost)` : "Voice Boost";
+  } else if (isAutoDubbed) {
+    audioLabel = displayName || "Auto-dubbed";
+  }
+
   const rangeVariantParts: string[] = [];
   if (isDescriptive) rangeVariantParts.push("desc");
   if (isVb) rangeVariantParts.push("vb");
@@ -437,6 +453,7 @@ function resolveAudioTrackMeta(input: {
     language,
     audioTrackId,
     audioRoles,
+    audioLabel,
     isDrc,
     isVb,
     isDescriptive,
@@ -3084,6 +3101,7 @@ export class VideoResolver {
         if (audioMeta.language) out.language = audioMeta.language;
         if (audioMeta.audioTrackId) out.audioTrackId = audioMeta.audioTrackId;
         if (audioMeta.audioRoles) out.audioRoles = audioMeta.audioRoles;
+        if (audioMeta.audioLabel) out.audioLabel = audioMeta.audioLabel;
         if (audioMeta.isDefault) out.isDefaultAudio = true;
       }
 
@@ -3654,6 +3672,7 @@ export class VideoResolver {
         if (audioMeta?.language) out.language = audioMeta.language;
         if (audioMeta?.audioTrackId) out.audioTrackId = audioMeta.audioTrackId;
         if (audioMeta?.audioRoles) out.audioRoles = audioMeta.audioRoles;
+        if (audioMeta?.audioLabel) out.audioLabel = audioMeta.audioLabel;
         if (audioMeta?.isDefault) out.isDefaultAudio = true;
       }
 
@@ -4302,6 +4321,7 @@ export class VideoResolver {
             ...(audioMeta?.language ? { language: audioMeta.language } : {}),
             ...(audioMeta?.audioTrackId ? { audioTrackId: audioMeta.audioTrackId } : {}),
             ...(audioMeta?.audioRoles ? { audioRoles: audioMeta.audioRoles } : {}),
+            ...(audioMeta?.audioLabel ? { audioLabel: audioMeta.audioLabel } : {}),
             ...(audioMeta?.isDefault ? { isDefaultAudio: true } : {}),
           });
 

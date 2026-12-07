@@ -4635,7 +4635,9 @@ describe("Mid-playback recovery state machine", () => {
       expect(varItAudioSets[1]![1]).toContain('lang="en-US"');
       expect(varItAudioSets[1]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="description"/>');
       expect(varItAudioSets[2]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="enhanced-audio-intelligibility"/>');
+      expect(varItAudioSets[2]![2]).toContain("<Label>English (US) original (Stable Volume)</Label>");
       expect(varItAudioSets[3]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="enhanced-audio-intelligibility"/>');
+      expect(varItAudioSets[3]![2]).toContain("<Label>English (US) original (Voice Boost)</Label>");
       appVarIt.stop();
 
       const descYtDlpInnertube = {
