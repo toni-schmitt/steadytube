@@ -4794,10 +4794,31 @@ describe("Mid-playback recovery state machine", () => {
         async downloadFormat() { throw new Error("unused"); },
       };
 
+      const dubFirstInnertube = {
+        async getClient() {
+          return {
+            async getInfo() {
+              return {
+                streaming_data: {
+                  adaptive_formats: [
+                    { itag: 137, init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
+                    { itag: 140, language: "en", audio_track: { id: "en.4" }, init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
+                    { itag: 140, audio_track: { id: "fr.3" }, init_range: { start: 0, end: 199 }, index_range: { start: 200, end: 271 } },
+                  ],
+                },
+                basic_info: {},
+                watch_next_feed: [],
+              };
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
+
       const appDubFirst = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
         logger: noopLogger,
         ytDlp: dubFirstYtDlp,
-        innertube: emptyInnertube,
+        innertube: dubFirstInnertube,
       });
       const dubFirstMpd = await (await appDubFirst.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang05"))).text();
       const dubFirstAudioSets = [...dubFirstMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
@@ -4886,9 +4907,12 @@ describe("Mid-playback recovery state machine", () => {
                 streaming_data: {
                   adaptive_formats: [
                     { itag: 137, init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
-                    // Conflicting same-language hints (original vs secondary with different byte ranges)
+                    // Distinct same-language kinds (original vs secondary) get separate exact hint keys
                     { itag: 140, language: "en", audio_track: { id: "en.4" }, init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
                     { itag: 140, language: "en", audio_track: { id: "en.6" }, init_range: { start: 0, end: 180 }, index_range: { start: 181, end: 250 } },
+                    // Truly conflicting same-key hints (two Italian tracks with different offsets) -> discarded & probed
+                    { itag: 140, language: "it", init_range: { start: 0, end: 220 }, index_range: { start: 221, end: 290 } },
+                    { itag: 140, language: "it", init_range: { start: 0, end: 170 }, index_range: { start: 171, end: 240 } },
                     // Hint whose clen is only in URL query string (1000 bytes, mismatches 900-byte yt-dlp stream)
                     {
                       itag: 140,
@@ -4963,6 +4987,18 @@ describe("Mid-playback recovery state machine", () => {
                 url: `https://rr1---sn-en-sec.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=${probedMp4A.byteLength}&xtags=acont%3Dsecondary%3Alang%3Den`,
               },
               {
+                format_id: "140-it",
+                ext: "m4a",
+                protocol: "https",
+                container: "m4a_dash",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                tbr: 128,
+                language: "it",
+                filesize: probedMp4B.byteLength,
+                url: `https://rr1---sn-it.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=${probedMp4B.byteLength}`,
+              },
+              {
                 format_id: "140-fr-900",
                 ext: "m4a",
                 protocol: "https",
@@ -4999,20 +5035,23 @@ describe("Mid-playback recovery state machine", () => {
         fetchRawFn: async (url) => {
           const u = String(url);
           hintProbedUrls.push(u);
-          const body = u.includes("sn-en-orig") ? probedMp4A : probedMp4B;
-          return new Response(body, {
+          return new Response(probedMp4B, {
             status: 206,
-            headers: { "Content-Range": `bytes 0-${body.byteLength - 1}/${body.byteLength}` },
+            headers: { "Content-Range": `bytes 0-${probedMp4B.byteLength - 1}/${probedMp4B.byteLength}` },
           });
         },
       });
       const hsMpd = await (await appHintSafety.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang07"))).text();
-      expect(hintProbedUrls.some((u) => u.includes("sn-en-orig"))).toBe(true);
-      expect(hintProbedUrls.some((u) => u.includes("sn-en-sec"))).toBe(true);
+      expect(hintProbedUrls.some((u) => u.includes("sn-en-orig"))).toBe(false);
+      expect(hintProbedUrls.some((u) => u.includes("sn-en-sec"))).toBe(false);
+      expect(hintProbedUrls.some((u) => u.includes("sn-it"))).toBe(true);
       expect(hintProbedUrls.some((u) => u.includes("sn-fr-900"))).toBe(true);
       expect(hintProbedUrls.some((u) => u.includes("sn-es-drc"))).toBe(false);
       expect(hsMpd).toContain("fid=140-en-orig");
+      expect(hsMpd).toContain('indexRange="232-303"');
       expect(hsMpd).toContain("fid=140-en-sec");
+      expect(hsMpd).toContain('indexRange="181-250"');
+      expect(hsMpd).toContain("fid=140-it");
       expect(hsMpd).toContain("fid=140-fr-900");
       expect(hsMpd).toContain("fid=140-drc-es");
       expect(hsMpd).toContain('indexRange="211-280"');
@@ -5071,10 +5110,18 @@ describe("Mid-playback recovery state machine", () => {
         async downloadFormat() { throw new Error("unused"); },
       };
 
+      const dubKindsProbedUrls: string[] = [];
       const appDubKinds = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
         logger: noopLogger,
         ytDlp: dubKindsYtDlp,
         innertube: emptyInnertube,
+        fetchRawFn: async (url) => {
+          dubKindsProbedUrls.push(String(url));
+          return new Response(probedMp4B, {
+            status: 206,
+            headers: { "Content-Range": `bytes 0-${probedMp4B.byteLength - 1}/${probedMp4B.byteLength}` },
+          });
+        },
       });
       const dkMpd = await (await appDubKinds.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang08"))).text();
       const dkAudioSets = [...dkMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
@@ -5082,10 +5129,14 @@ describe("Mid-playback recovery state machine", () => {
       expect(dkAudioSets[0]![1]).toContain('lang="fr"');
       expect(dkAudioSets[0]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="dub"/>');
       expect(dkAudioSets[0]![2]).toContain("fid=140-fr-man");
+      expect(dkAudioSets[0]![2]).toContain('indexRange="200-271"');
       expect(dkAudioSets[0]![2]).not.toContain("fid=140-fr-auto");
       expect(dkAudioSets[1]![1]).toContain('lang="fr"');
       expect(dkAudioSets[1]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="dub"/>');
       expect(dkAudioSets[1]![2]).toContain("fid=140-fr-auto");
+      expect(dkAudioSets[1]![2]).toContain('indexRange="152-195"');
+      expect(dubKindsProbedUrls.length).toBe(1);
+      expect(dubKindsProbedUrls[0]).toContain("sn-fr-auto");
       appDubKinds.stop();
 
       // 8) Default ordering honors is_original-only tracks and falls back to default-marked dubs when no original exists

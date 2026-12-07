@@ -449,6 +449,10 @@ function resolveAudioTrackMeta(input: {
 
   const rangeVariantParts: string[] = [];
   if (isDescriptive) rangeVariantParts.push("desc");
+  else if (isAutoDubbed) rangeVariantParts.push("dub-auto");
+  else if (isManualDubbed) rangeVariantParts.push("dub");
+  else if (isSecondary) rangeVariantParts.push("secondary");
+  else if (hasExplicitOriginal) rangeVariantParts.push("orig");
   if (isVb) rangeVariantParts.push("vb");
   const rangeVariant = rangeVariantParts.length > 0 ? rangeVariantParts.join(":") : undefined;
 
