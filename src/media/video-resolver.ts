@@ -4223,14 +4223,16 @@ export class VideoResolver {
           targetsByFid.set(audioFid, audioTarget);
           targetsByItag.set(aItag, audioTarget);
 
-          const audioMeta = resolveAudioTrackMeta({
-            language: matchedAudioFmt?.language,
-            languagePreference: matchedAudioFmt?.language_preference,
-            formatId: matchedAudioFmt?.format_id,
-            formatNote: matchedAudioFmt?.format_note,
-            xtags: effectiveAudioXtags,
-            isDrc: matchedAudioFmt ? isYtDlpFormatDrc(matchedAudioFmt) : false,
-          });
+          const audioMeta = audioSourceVerified
+            ? resolveAudioTrackMeta({
+                language: matchedAudioFmt?.language,
+                languagePreference: matchedAudioFmt?.language_preference,
+                formatId: matchedAudioFmt?.format_id,
+                formatNote: matchedAudioFmt?.format_note,
+                xtags: effectiveAudioXtags,
+                isDrc: matchedAudioFmt ? isYtDlpFormatDrc(matchedAudioFmt) : false,
+              })
+            : null;
           adaptiveFormats.push({
             index: audioRanges.index,
             init: audioRanges.init,
@@ -4257,9 +4259,10 @@ export class VideoResolver {
             audioQuality: "AUDIO_QUALITY_MEDIUM",
             audioSampleRate: String(matchedAudioFmt?.asr || 44100),
             audioChannels: Number(matchedAudioFmt?.audio_channels) || 2,
-            ...(audioMeta.language ? { language: audioMeta.language } : {}),
-            ...(audioMeta.audioTrackId ? { audioTrackId: audioMeta.audioTrackId } : {}),
-            ...(audioMeta.audioRoles ? { audioRoles: audioMeta.audioRoles } : {}),
+            ...(audioMeta?.language ? { language: audioMeta.language } : {}),
+            ...(audioMeta?.audioTrackId ? { audioTrackId: audioMeta.audioTrackId } : {}),
+            ...(audioMeta?.audioRoles ? { audioRoles: audioMeta.audioRoles } : {}),
+            ...(audioMeta?.isDefault ? { isDefaultAudio: true } : {}),
           });
 
           const captions = ytInfo ? this.collectCaptions(ytInfo, hints) : hints.captions;

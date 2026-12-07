@@ -4806,6 +4806,69 @@ describe("Mid-playback recovery state machine", () => {
       expect(dubFirstAudioSets[1]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="dub"/>');
       expect(dubFirstAudioSets[1]![2]).toContain("fid=140-fr");
       appDubFirst.stop();
+
+      // 5) Tier 3 omits unverified audio language metadata when downloaded size mismatches declared filesize
+      const tier3Bytes = makeGlobalSidxMp4Bytes(200);
+      const unverifiedTier3YtDlp: YtDlpRunner = {
+        async isBgutilAvailable() { return false; },
+        async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+          return {
+            id: videoId,
+            title: "Tier 3 Unverified Audio",
+            duration: 60,
+            formats: [
+              {
+                format_id: "137",
+                ext: "mp4",
+                protocol: "m3u8_native",
+                vcodec: "avc1.640028",
+                acodec: "none",
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                filesize: tier3Bytes.byteLength,
+                url: "https://rr1---sn-t3.googlevideo.com/videoplayback?itag=137",
+              },
+              {
+                format_id: "140",
+                ext: "m4a",
+                protocol: "m3u8_native",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                abr: 128,
+                language: "ja",
+                filesize: tier3Bytes.byteLength + 500, // Mismatch clears audioSourceVerified
+                url: "https://rr1---sn-t3.googlevideo.com/videoplayback?itag=140&xtags=acont%3Doriginal%3Alang%3Dja",
+              },
+            ],
+          };
+        },
+        async downloadFormat(_id, _sel, outPath) {
+          fs.writeFileSync(outPath, tier3Bytes);
+          return outPath;
+        },
+      };
+
+      const appTier3 = createApp(makeTestConfig(path.join(tmpDir, "t3-lang"), { authEnabled: false }), {
+        logger: noopLogger,
+        ytDlp: unverifiedTier3YtDlp,
+        innertube: {
+          async getClient() {
+            return {
+              async getInfo() {
+                return { streaming_data: null, basic_info: {}, watch_next_feed: [] };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider,
+      });
+      const tier3Rec = await appTier3.resolver.resolveVideo("multiLang06", "http://127.0.0.1:8787", { minTier: 3 });
+      const tier3Audio = tier3Rec.adaptiveFormats.find((f) => f.type.startsWith("audio/"));
+      expect(tier3Audio).toBeDefined();
+      expect(tier3Audio?.language).toBeUndefined();
+      expect(tier3Audio?.audioRoles).toBeUndefined();
+      appTier3.stop();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
