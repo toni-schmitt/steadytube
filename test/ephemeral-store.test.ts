@@ -1091,4 +1091,57 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("refuses lock takeover, marker write, and cleanup if cacheDir symlink is redirected after construction", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-symlink-swap-"));
+    try {
+      const oldTime = new Date(Date.now() - 2 * 3600_000);
+      const realCache = path.join(tmpDir, "real-cache");
+      const otherData = path.join(tmpDir, "other-data");
+      const cacheLink = path.join(tmpDir, "cache-link");
+
+      fs.mkdirSync(realCache, { recursive: true });
+      fs.mkdirSync(path.join(otherData, "movies"), { recursive: true });
+      fs.mkdirSync(path.join(otherData, "downloads"), { recursive: true });
+      const victimMovie = path.join(otherData, "movies", "vacation.mp4");
+      const victimTmp = path.join(otherData, "downloads", "draft.tmp");
+      fs.writeFileSync(victimMovie, "keep this movie");
+      fs.writeFileSync(victimTmp, "keep this temp");
+      fs.utimesSync(victimMovie, oldTime, oldTime);
+
+      fs.symlinkSync(realCache, cacheLink);
+
+      // Start primary and standby (plus a deferScan store) against the validated symlink
+      const primary = new EphemeralStore(cacheLink, 10_000, 60_000);
+      const standby = new EphemeralStore(cacheLink, 10_000, 60_000);
+      const deferred = new EphemeralStore(cacheLink, 10_000, 60_000, undefined, { deferScan: true });
+      expect(primary.hasExclusiveLock()).toBe(true);
+      expect(standby.hasExclusiveLock()).toBe(false);
+
+      // Close primary and redirect the symlink to an unrelated directory before standby takeover / deferred init
+      primary.close();
+      fs.unlinkSync(cacheLink);
+      fs.symlinkSync(otherData, cacheLink);
+
+      expect(standby.reserveBytes("vid1:137", 100)).toBe(false);
+      expect(standby.hasExclusiveLock()).toBe(false);
+      expect(standby.cleanup()).toEqual({ removedCount: 0, freedBytes: 0 });
+      expect(() => standby.getPathFor("vid1", "137", "mp4")).toThrow(/replaced base directory/);
+
+      deferred.initialize();
+      expect(deferred.hasExclusiveLock()).toBe(false);
+
+      // Replacement directory must remain completely untouched
+      expect(fs.readFileSync(victimMovie, "utf8")).toBe("keep this movie");
+      expect(fs.readFileSync(victimTmp, "utf8")).toBe("keep this temp");
+      expect(fs.existsSync(path.join(otherData, ".steadytube.cache-v1"))).toBe(false);
+      expect(fs.existsSync(path.join(otherData, ".steadytube.flock"))).toBe(false);
+      expect(fs.existsSync(path.join(otherData, ".steadytube.lock"))).toBe(false);
+
+      standby.close();
+      deferred.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
