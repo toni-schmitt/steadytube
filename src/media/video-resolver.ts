@@ -3413,10 +3413,11 @@ export class VideoResolver {
                 isSecondary: fmt.is_secondary,
                 isOriginal: fmt.is_original,
               });
-              const rawHintLmt =
-                (fmt.last_modified_ms != null ? String(fmt.last_modified_ms) : "") ||
-                (hintUrlMeta.lmt !== "0" ? hintUrlMeta.lmt : "");
-              const hintLmt = rawHintLmt && rawHintLmt !== "0" ? rawHintLmt : undefined;
+              const parsedHintLmt =
+                fmt.last_modified_ms != null ? String(fmt.last_modified_ms).trim() : "";
+              const urlHintLmt = hintUrlMeta.lmt && hintUrlMeta.lmt !== "0" ? hintUrlMeta.lmt : "";
+              const hintLmt =
+                parsedHintLmt && parsedHintLmt !== "0" ? parsedHintLmt : urlHintLmt || undefined;
               const rangeObj: HintedRange = {
                 init: `${initStart}-${initEnd}`,
                 index: `${indexStart}-${indexEnd}`,
@@ -3440,14 +3441,23 @@ export class VideoResolver {
                   if (
                     prev.init !== rangeObj.init ||
                     prev.index !== rangeObj.index ||
-                    prev.clen !== rangeObj.clen ||
+                    (prev.clen !== undefined &&
+                      rangeObj.clen !== undefined &&
+                      prev.clen !== rangeObj.clen) ||
                     (prev.lmt && rangeObj.lmt && prev.lmt !== rangeObj.lmt)
                   ) {
                     empty.rangesByKey.delete(key);
                     conflictingRangeKeys.add(key);
+                  } else {
+                    if (prev.clen === undefined && rangeObj.clen !== undefined) {
+                      prev.clen = rangeObj.clen;
+                    }
+                    if (!prev.lmt && rangeObj.lmt) {
+                      prev.lmt = rangeObj.lmt;
+                    }
                   }
                 } else {
-                  empty.rangesByKey.set(key, rangeObj);
+                  empty.rangesByKey.set(key, { ...rangeObj });
                 }
               }
               if (!hintMeta.isDrc) {
@@ -3459,11 +3469,23 @@ export class VideoResolver {
                       prevItag.sig !== sig ||
                       prevItag.init !== rangeObj.init ||
                       prevItag.index !== rangeObj.index ||
-                      prevItag.clen !== rangeObj.clen ||
+                      (prevItag.clen !== undefined &&
+                        rangeObj.clen !== undefined &&
+                        prevItag.clen !== rangeObj.clen) ||
                       (prevItag.lmt && rangeObj.lmt && prevItag.lmt !== rangeObj.lmt)
                     ) {
                       empty.rangesByItag.delete(itag);
                       conflictingItags.add(itag);
+                    } else {
+                      const existingItagRange = empty.rangesByItag.get(itag);
+                      if (prevItag.clen === undefined && rangeObj.clen !== undefined) {
+                        prevItag.clen = rangeObj.clen;
+                        if (existingItagRange) existingItagRange.clen = rangeObj.clen;
+                      }
+                      if (!prevItag.lmt && rangeObj.lmt) {
+                        prevItag.lmt = rangeObj.lmt;
+                        if (existingItagRange) existingItagRange.lmt = rangeObj.lmt;
+                      }
                     }
                   } else {
                     seenStdHintByItag.set(itag, {
@@ -3473,7 +3495,7 @@ export class VideoResolver {
                       clen: rangeObj.clen,
                       lmt: rangeObj.lmt,
                     });
-                    empty.rangesByItag.set(itag, rangeObj);
+                    empty.rangesByItag.set(itag, { ...rangeObj });
                   }
                 }
               } else if (
@@ -3481,7 +3503,7 @@ export class VideoResolver {
                 !seenStdHintByItag.has(itag) &&
                 !conflictingItags.has(itag)
               ) {
-                empty.rangesByItag.set(itag, rangeObj);
+                empty.rangesByItag.set(itag, { ...rangeObj });
               }
             }
           }

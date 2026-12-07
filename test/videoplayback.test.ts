@@ -4929,10 +4929,19 @@ describe("Mid-playback recovery state machine", () => {
                       index_range: { start: 211, end: 280 },
                       url: "https://rr1---it.googlevideo.com/videoplayback?itag=140&xtags=acont%3Ddubbed%3Adrc%3D1%3Alang%3Des",
                     },
-                    // Hint with lmt=1 must NOT satisfy an equal-length yt-dlp stream with lmt=2
+                    // Hint with last_modified_ms="0" + URL lmt=1, preceded by a revisionless duplicate,
+                    // must preserve lmt=1 and reject an equal-length yt-dlp stream with lmt=2
                     {
                       itag: 140,
                       audio_track: { id: "pt.3" },
+                      init_range: { start: 0, end: 199 },
+                      index_range: { start: 200, end: 271 },
+                      content_length: probedMp4B.byteLength,
+                    },
+                    {
+                      itag: 140,
+                      audio_track: { id: "pt.3" },
+                      last_modified_ms: "0",
                       init_range: { start: 0, end: 199 },
                       index_range: { start: 200, end: 271 },
                       url: `https://rr1---it.googlevideo.com/videoplayback?itag=140&clen=${probedMp4B.byteLength}&lmt=1`,
