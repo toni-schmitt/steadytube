@@ -1013,18 +1013,32 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       primary.unlinkOwnedFile(activePath);
       expect(fs.existsSync(activePath)).toBe(true);
 
-      // Restoring the marker rescans disk so surviving files are back under quota/TTL accounting
+      // Once marker loss is observed, ownership stays permanently revoked until restart even if the marker returns
+      // or the canonical path is swapped for another marked cache directory.
       fs.writeFileSync(markerPath, "");
-      expect(primary.getAvailableBudgetFor("vid2:137")).toBe(10_000);
-      expect(primary.getStats().totalBytes).toBe(64);
-      expect(primary.get("vidActive", "137")?.filePath).toBe(activePath);
+      expect(primary.hasValidOwnership()).toBe(false);
+      expect(primary.hasExclusiveLock()).toBe(false);
+      expect(primary.get("vidActive", "137")).toBeNull();
+      expect(primary.findEntriesForVideo("vidActive")).toEqual([]);
+      expect(primary.reserveBytes("vid2:137", 100)).toBe(false);
+      expect(primary.getAvailableBudgetFor("vid2:137")).toBe(0);
+      expect(() => primary.getPathFor("vid2", "137", "mp4")).toThrow(/cache marker/);
+      expect(() => primary.register("vidActive", "137", activePath, "video/mp4")).toThrow(/cache marker/);
+      primary.unlinkOwnedFile(activePath);
+      expect(fs.existsSync(activePath)).toBe(true);
+
+      // Revocation released the old lock handle so a fresh store instance (restart) can acquire the restored cache
+      const restarted = new EphemeralStore(realExplicit, 10_000, 60_000);
+      expect(restarted.hasExclusiveLock()).toBe(true);
+      expect(restarted.get("vidActive", "137")?.filePath).toBe(activePath);
 
       // unlinkOwnedFile still permits authorized cleanup during shutdown while marker is present
-      primary.beginShutdown();
-      expect(primary.isClosed()).toBe(true);
-      expect(primary.hasValidOwnership()).toBe(true);
-      primary.unlinkOwnedFile(activePath);
+      restarted.beginShutdown();
+      expect(restarted.isClosed()).toBe(true);
+      expect(restarted.hasValidOwnership()).toBe(true);
+      restarted.unlinkOwnedFile(activePath);
       expect(fs.existsSync(activePath)).toBe(false);
+      restarted.close();
 
       fs.unlinkSync(markerPath);
       primary.close();
@@ -1033,6 +1047,72 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(standby.hasExclusiveLock()).toBe(false);
       expect(fs.existsSync(path.join(realExplicit, "vidStandby"))).toBe(false);
       expect(fs.existsSync(path.join(otherUnmarked, ".steadytube.cache-v1"))).toBe(false);
+      standby.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("standby takeover rescan preserves pinned/recent entries and blocks admission if scan fails", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-takeover-rescan-"));
+    try {
+      const oldTime = new Date(Date.now() - 2 * 3600_000);
+      const primary = new EphemeralStore(tmpDir, 20_000, 60_000);
+
+      const pinPath = primary.getPathFor("vidPin", "137", "mp4");
+      fs.writeFileSync(pinPath, new Uint8Array(200).fill(1));
+      primary.register("vidPin", "137", pinPath, "video/mp4");
+
+      const warmPath = primary.getPathFor("vidWarm", "137", "mp4");
+      fs.writeFileSync(warmPath, new Uint8Array(300).fill(2));
+      primary.register("vidWarm", "137", warmPath, "video/mp4");
+
+      const standby = new EphemeralStore(tmpDir, 20_000, 60_000);
+      expect(standby.hasExclusiveLock()).toBe(false);
+      expect(standby.getStats().totalBytes).toBe(500);
+
+      // Pin vidPin on standby and refresh vidWarm's in-memory access time, then backdate both mtimes past TTL
+      standby.pin(standby.makeKey("vidPin", "137"));
+      expect(standby.get("vidWarm", "137")?.filePath).toBe(warmPath);
+      fs.utimesSync(pinPath, oldTime, oldTime);
+      fs.utimesSync(warmPath, oldTime, oldTime);
+
+      // Primary writes an additional expired entry and an unreadable directory before exiting
+      const expiredPath = primary.getPathFor("vidExpired", "140", "m4a");
+      fs.writeFileSync(expiredPath, new Uint8Array(150).fill(3));
+      primary.register("vidExpired", "140", expiredPath, "audio/mp4");
+      fs.utimesSync(expiredPath, oldTime, oldTime);
+
+      const blockedPath = primary.getPathFor("vidBlocked", "140", "m4a");
+      fs.writeFileSync(blockedPath, new Uint8Array(400).fill(4));
+      primary.register("vidBlocked", "140", blockedPath, "audio/mp4");
+      const blockedDir = path.dirname(blockedPath);
+
+      primary.close();
+
+      // When a directory cannot be read during takeover rescan, old inventory stays intact and admission stays blocked
+      fs.chmodSync(blockedDir, 0o000);
+      try {
+        expect(standby.reserveBytes("vidNew:137", 100)).toBe(false);
+        expect(standby.hasExclusiveLock()).toBe(false);
+        expect(standby.getStats().totalBytes).toBe(500);
+        expect(standby.get("vidWarm", "137")?.filePath).toBe(warmPath);
+        expect(fs.existsSync(pinPath)).toBe(true);
+      } finally {
+        fs.chmodSync(blockedDir, 0o755);
+      }
+
+      // Once readable again, takeover succeeds: pinned & recently accessed entries survive, expired new entry is evicted
+      expect(standby.reserveBytes("vidNew:137", 100)).toBe(true);
+      standby.releaseReservation("vidNew:137");
+      expect(standby.hasExclusiveLock()).toBe(true);
+      expect(fs.existsSync(pinPath)).toBe(true);
+      expect(fs.existsSync(warmPath)).toBe(true);
+      expect(fs.existsSync(expiredPath)).toBe(false);
+      expect(fs.existsSync(blockedPath)).toBe(true);
+      expect(standby.getStats().totalBytes).toBe(900);
+
+      standby.unpin(standby.makeKey("vidPin", "137"));
       standby.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

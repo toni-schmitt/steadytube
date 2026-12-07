@@ -294,7 +294,7 @@ export class EphemeralStore {
   private readonly lockId = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`;
   private lockFd: number | null = null;
   private ownsCleanupLock = false;
-  private needsRescan = false;
+  private ownershipRevoked = false;
   private initialized = false;
   private closed = false;
   private periodicCleanupIntervalMs: number | null = null;
@@ -314,19 +314,34 @@ export class EphemeralStore {
     }
   }
 
-  hasValidOwnership(): boolean {
-    const valid = this.adoptUnmarked || hasValidCacheMarker(this.resolvedBaseDir);
-    if (!valid) {
-      this.needsRescan = true;
+  private revokeOwnership(): void {
+    if (this.ownershipRevoked) return;
+    this.ownershipRevoked = true;
+    this.stopPeriodicCleanup();
+    this.ownsCleanupLock = false;
+    if (this.lockFd !== null) {
+      const fd = this.lockFd;
+      this.lockFd = null;
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore
+      }
     }
-    return valid;
+    if (activeStoreLocks.get(this.resolvedBaseDir) === this.lockToken) {
+      activeStoreLocks.delete(this.resolvedBaseDir);
+    }
+    this.logger.warn("Cache ownership marker lost; disabling cache access until restart", {
+      baseDir: this.resolvedBaseDir,
+    });
   }
 
-  private rescanIfOwnershipRestored(): void {
-    if (this.ownsCleanupLock && this.needsRescan && this.hasValidOwnership()) {
-      this.needsRescan = false;
-      this.rescanExistingFilesUnderLock();
-    }
+  hasValidOwnership(): boolean {
+    if (this.adoptUnmarked) return true;
+    if (this.ownershipRevoked) return false;
+    if (hasValidCacheMarker(this.resolvedBaseDir)) return true;
+    this.revokeOwnership();
+    return false;
   }
 
   unlinkOwnedFile(filePath: string): void {
@@ -509,7 +524,6 @@ export class EphemeralStore {
       this.lockFd = heldFd;
       activeStoreLocks.set(this.resolvedBaseDir, this.lockToken);
       this.ownsCleanupLock = true;
-      this.needsRescan = false;
       if (this.adoptUnmarked) {
         try {
           this.ensureCacheMarker();
@@ -523,7 +537,10 @@ export class EphemeralStore {
       // Standby takeover after startup: rebuild disk inventory under the newly acquired lock
       // and ensure periodic cleanup is running BEFORE admitting any new writes.
       if (!isInitialScan && this.initialized) {
-        this.rescanExistingFilesUnderLock();
+        if (!this.rescanExistingFilesUnderLock()) {
+          this.releaseCleanupLock();
+          return false;
+        }
         if (this.periodicCleanupIntervalMs !== null && !this.cleanupTimer && !this.closed) {
           this.startPeriodicCleanup(this.periodicCleanupIntervalMs);
         }
@@ -676,19 +693,23 @@ export class EphemeralStore {
 
   private releaseCleanupLock(): void {
     if (!this.ownsCleanupLock && this.lockFd === null) return;
+    const canUnlinkLockFile =
+      this.adoptUnmarked || (!this.ownershipRevoked && hasValidCacheMarker(this.resolvedBaseDir));
     this.ownsCleanupLock = false;
-    const lockPath = path.join(this.resolvedBaseDir, LOCK_FILENAME);
-    try {
-      if (fs.existsSync(lockPath)) {
-        const raw = fs.readFileSync(lockPath, "utf8");
-        const parsed = JSON.parse(raw) as { lockId?: string };
-        // Remove owner metadata BEFORE releasing the kernel flock
-        if (parsed.lockId === this.lockId) {
-          fs.unlinkSync(lockPath);
+    if (canUnlinkLockFile) {
+      const lockPath = path.join(this.resolvedBaseDir, LOCK_FILENAME);
+      try {
+        if (fs.existsSync(lockPath)) {
+          const raw = fs.readFileSync(lockPath, "utf8");
+          const parsed = JSON.parse(raw) as { lockId?: string };
+          // Remove owner metadata BEFORE releasing the kernel flock
+          if (parsed.lockId === this.lockId) {
+            fs.unlinkSync(lockPath);
+          }
         }
+      } catch {
+        // Ignore
       }
-    } catch {
-      // Ignore
     }
     if (this.lockFd !== null) {
       const fd = this.lockFd;
@@ -804,7 +825,6 @@ export class EphemeralStore {
     if (!this.ownsCleanupLock && !this.tryAcquireCleanupLock()) {
       return false;
     }
-    this.rescanIfOwnershipRestored();
     const needed = Math.max(0, Math.ceil(bytes));
     const existingForKey = this.reservedBytesByKey.get(key) ?? 0;
     const otherReserved = this.getReservedBytes() - existingForKey;
@@ -862,7 +882,6 @@ export class EphemeralStore {
     if (!this.ownsCleanupLock && !this.tryAcquireCleanupLock()) {
       return 0;
     }
-    this.rescanIfOwnershipRestored();
     const existingForKey = this.reservedBytesByKey.get(key) ?? 0;
     const otherReserved = this.getReservedBytes() - existingForKey;
     let pinnedBytes = this.getRetiredBytes();
@@ -887,7 +906,6 @@ export class EphemeralStore {
     if (!this.hasValidOwnership()) {
       throw new Error(`Refusing to register cache entry without valid SteadyTube cache marker: ${this.resolvedBaseDir}`);
     }
-    this.rescanIfOwnershipRestored();
     const safePath = this.assertContainedPath(filePath);
     if (this.retiredPaths.has(safePath)) {
       throw new Error(`Refusing to re-register retired cache path: ${safePath}`);
@@ -1451,7 +1469,6 @@ export class EphemeralStore {
     if (!this.ownsCleanupLock || this.closed || !this.hasValidOwnership()) {
       return { removedCount: 0, freedBytes: 0 };
     }
-    this.rescanIfOwnershipRestored();
     const now = Date.now();
     let removedCount = 0;
     let freedBytes = 0;
@@ -1548,24 +1565,38 @@ export class EphemeralStore {
         baseDir: this.resolvedBaseDir,
       });
     }
-    this.performDiskScan(canCleanStaging, false);
-  }
-
-  private rescanExistingFilesUnderLock(): void {
-    this.performDiskScan(true, true);
-  }
-
-  private performDiskScan(canCleanStaging: boolean, preservePinnedExisting: boolean): void {
-    if (!this.hasValidOwnership()) {
-      return;
+    const scanOk = this.performDiskScan(canCleanStaging, false);
+    if (!scanOk && canCleanStaging) {
+      this.releaseCleanupLock();
     }
-    if (preservePinnedExisting) {
-      for (const key of [...this.entries.keys()]) {
-        if (!this.isPinned(key)) {
-          this.entries.delete(key);
+  }
+
+  private rescanExistingFilesUnderLock(): boolean {
+    return this.performDiskScan(true, true);
+  }
+
+  private performDiskScan(canCleanStaging: boolean, isRescan: boolean): boolean {
+    if (!this.hasValidOwnership()) {
+      return false;
+    }
+
+    const existingByKey = new Map(this.entries);
+    const pinnedPaths = new Set<string>(this.retiredPaths);
+    const nextEntries = new Map<string, EphemeralFileEntry>();
+    for (const [key, entry] of existingByKey) {
+      if (this.isPinned(key)) {
+        pinnedPaths.add(path.resolve(entry.filePath));
+        if (isRescan) {
+          nextEntries.set(key, entry);
         }
       }
     }
+
+    const stagingDirsToRemove: string[] = [];
+    const orphanSidecarsToRemove: string[] = [];
+    const stagingFilesToRemove: Array<{ filePath: string; key: string; stat: fs.Stats }> = [];
+    const startupExpiredToRemove: Array<{ filePath: string; key: string; stat: fs.Stats }> = [];
+
     try {
       const videoDirs = fs.readdirSync(this.resolvedBaseDir, { withFileTypes: true });
       const now = Date.now();
@@ -1573,7 +1604,15 @@ export class EphemeralStore {
         if (!dirent.isDirectory()) continue;
         if (dirent.name.startsWith(".")) continue;
         const dirPath = path.join(this.resolvedBaseDir, dirent.name);
-        const files = fs.readdirSync(dirPath, { withFileTypes: true });
+        let files: fs.Dirent[];
+        try {
+          files = fs.readdirSync(dirPath, { withFileTypes: true });
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+            continue;
+          }
+          throw err;
+        }
         for (const f of files) {
           const filePath = path.join(dirPath, f.name);
           if (f.isDirectory()) {
@@ -1586,11 +1625,7 @@ export class EphemeralStore {
               if (ownerPid !== null && ownerPid !== process.pid && isPidAlive(ownerPid)) {
                 continue;
               }
-              try {
-                fs.rmSync(filePath, { recursive: true, force: true });
-              } catch {
-                // Ignore
-              }
+              stagingDirsToRemove.push(filePath);
             }
             continue;
           }
@@ -1601,102 +1636,140 @@ export class EphemeralStore {
             if (canCleanStaging) {
               const mediaPath = filePath.slice(0, -META_SIDECAR_SUFFIX.length);
               if (!fs.existsSync(mediaPath)) {
-                try {
-                  fs.unlinkSync(filePath);
-                } catch {
-                  // Ignore
-                }
+                orphanSidecarsToRemove.push(filePath);
               }
             }
             continue;
           }
+          let stat: fs.Stats;
           try {
-            const stat = fs.statSync(filePath);
-            // Delete orphaned staging/temp files and expired entries on startup
-            const isStaging =
-              f.name.endsWith(".part") ||
-              f.name.endsWith(".ytdl") ||
-              f.name.endsWith(".downloading") ||
-              /\.tmp\.[^.]+$/.test(f.name) ||
-              f.name.endsWith(".tmp") ||
-              /-Frag\d+/.test(f.name) ||
-              f.name.endsWith(".dash.mp4");
-            if (isStaging) {
-              if (!canCleanStaging) continue;
-              const ownerPid = extractStagingOwnerPid(f.name);
-              if (ownerPid !== null && ownerPid !== process.pid && isPidAlive(ownerPid)) {
-                continue;
-              }
-              if (!unlinkWithMetaSidecar(filePath)) {
-                const resolved = path.resolve(filePath);
-                this.failedUnlinkEntries.set(resolved, {
-                  key: this.makeKey(dirent.name, f.name.replace(/\.[^.]+$/, "")),
-                  filePath: resolved,
-                  size: stat.size,
-                  mimeType: "application/octet-stream",
-                  createdAt: stat.birthtimeMs || stat.mtimeMs,
-                  lastAccessedAt: stat.atimeMs || stat.mtimeMs,
-                });
-              }
+            stat = fs.statSync(filePath);
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
               continue;
             }
-            if (!KNOWN_MEDIA_FILE_RE.test(f.name) && !isRegularFile(getMetaSidecarPath(filePath))) {
-              continue;
-            }
-            if (now - stat.mtimeMs >= this.ttlMs) {
-              if (canCleanStaging) {
-                if (!unlinkWithMetaSidecar(filePath)) {
-                  const resolved = path.resolve(filePath);
-                  this.failedUnlinkEntries.set(resolved, {
-                    key: this.makeKey(dirent.name, f.name.replace(/\.[^.]+$/, "")),
-                    filePath: resolved,
-                    size: stat.size,
-                    mimeType: "application/octet-stream",
-                    createdAt: stat.birthtimeMs || stat.mtimeMs,
-                    lastAccessedAt: stat.atimeMs || stat.mtimeMs,
-                  });
-                }
-              }
-              continue;
-            }
-            const formatId = f.name.replace(/\.[^.]+$/, "");
-            const key = this.makeKey(dirent.name, formatId);
-            if (this.retiredPaths.has(path.resolve(filePath))) {
-              continue;
-            }
-            const meta = readMetaSidecar(filePath);
-            const logicalFid = meta?.formatId || formatId;
-            const inferredMime = f.name.endsWith(".webm")
-              ? KNOWN_WEBM_AUDIO_ITAG_RE.test(logicalFid) || logicalFid.startsWith("tier3-a-")
-                ? "audio/webm"
-                : "video/webm"
-              : f.name.endsWith(".m4a")
-                ? "audio/mp4"
-                : "video/mp4";
-            const mimeType = meta?.mimeType || inferredMime;
-            if (!preservePinnedExisting || !this.entries.has(key)) {
-              this.entries.set(key, {
-                key,
-                filePath,
-                size: stat.size,
-                mimeType,
-                createdAt: stat.birthtimeMs || stat.mtimeMs,
-                lastAccessedAt: stat.atimeMs || stat.mtimeMs,
-                meta,
-              });
-            }
-          } catch {
-            // Ignore unreadable file
+            throw err;
           }
+          // Delete orphaned staging/temp files and expired entries on startup
+          const isStaging =
+            f.name.endsWith(".part") ||
+            f.name.endsWith(".ytdl") ||
+            f.name.endsWith(".downloading") ||
+            /\.tmp\.[^.]+$/.test(f.name) ||
+            f.name.endsWith(".tmp") ||
+            /-Frag\d+/.test(f.name) ||
+            f.name.endsWith(".dash.mp4");
+          if (isStaging) {
+            if (!canCleanStaging) continue;
+            const ownerPid = extractStagingOwnerPid(f.name);
+            if (ownerPid !== null && ownerPid !== process.pid && isPidAlive(ownerPid)) {
+              continue;
+            }
+            stagingFilesToRemove.push({
+              filePath,
+              key: this.makeKey(dirent.name, f.name.replace(/\.[^.]+$/, "")),
+              stat,
+            });
+            continue;
+          }
+          if (!KNOWN_MEDIA_FILE_RE.test(f.name) && !isRegularFile(getMetaSidecarPath(filePath))) {
+            continue;
+          }
+          const formatId = f.name.replace(/\.[^.]+$/, "");
+          const key = this.makeKey(dirent.name, formatId);
+          const resolvedFilePath = path.resolve(filePath);
+          if (this.retiredPaths.has(resolvedFilePath) || this.failedUnlinkEntries.has(resolvedFilePath)) {
+            continue;
+          }
+          const prevEntry = existingByKey.get(key);
+          const samePrevEntry =
+            prevEntry && path.resolve(prevEntry.filePath) === resolvedFilePath ? prevEntry : undefined;
+          const isPinnedFile = this.isPinned(key) || pinnedPaths.has(resolvedFilePath);
+
+          if (!isRescan && !isPinnedFile && now - stat.mtimeMs >= this.ttlMs) {
+            if (canCleanStaging) {
+              startupExpiredToRemove.push({ filePath, key, stat });
+            }
+            continue;
+          }
+
+          if (isPinnedFile && samePrevEntry) {
+            nextEntries.set(key, samePrevEntry);
+            continue;
+          }
+          if (isPinnedFile && nextEntries.has(key)) {
+            continue;
+          }
+
+          const meta = readMetaSidecar(filePath);
+          const logicalFid = meta?.formatId || formatId;
+          const inferredMime = f.name.endsWith(".webm")
+            ? KNOWN_WEBM_AUDIO_ITAG_RE.test(logicalFid) || logicalFid.startsWith("tier3-a-")
+              ? "audio/webm"
+              : "video/webm"
+            : f.name.endsWith(".m4a")
+              ? "audio/mp4"
+              : "video/mp4";
+          const mimeType = meta?.mimeType || inferredMime;
+          const diskAccessTime =
+            isRescan && now - stat.mtimeMs >= this.ttlMs ? stat.mtimeMs : stat.atimeMs || stat.mtimeMs;
+          const lastAccessedAt = samePrevEntry ? samePrevEntry.lastAccessedAt : diskAccessTime;
+          nextEntries.set(key, {
+            key,
+            filePath: resolvedFilePath,
+            size: stat.size,
+            mimeType,
+            createdAt: samePrevEntry?.createdAt ?? (stat.birthtimeMs || stat.mtimeMs),
+            lastAccessedAt,
+            meta: meta ?? samePrevEntry?.meta,
+          });
         }
       }
-      if (canCleanStaging) {
-        this.cleanup();
-        this.pruneEmptySubdirs();
-      }
     } catch {
-      // Base dir empty or inaccessible
+      return false;
     }
+
+    if (!this.hasValidOwnership()) {
+      return false;
+    }
+
+    this.entries.clear();
+    for (const [key, entry] of nextEntries) {
+      this.entries.set(key, entry);
+    }
+
+    if (canCleanStaging) {
+      for (const stageDir of stagingDirsToRemove) {
+        try {
+          fs.rmSync(stageDir, { recursive: true, force: true });
+        } catch {
+          // Ignore
+        }
+      }
+      for (const sidecarPath of orphanSidecarsToRemove) {
+        try {
+          fs.unlinkSync(sidecarPath);
+        } catch {
+          // Ignore
+        }
+      }
+      for (const item of [...stagingFilesToRemove, ...startupExpiredToRemove]) {
+        if (!unlinkWithMetaSidecar(item.filePath)) {
+          const resolved = path.resolve(item.filePath);
+          this.failedUnlinkEntries.set(resolved, {
+            key: item.key,
+            filePath: resolved,
+            size: item.stat.size,
+            mimeType: "application/octet-stream",
+            createdAt: item.stat.birthtimeMs || item.stat.mtimeMs,
+            lastAccessedAt: item.stat.atimeMs || item.stat.mtimeMs,
+          });
+        }
+      }
+      this.cleanup();
+      this.pruneEmptySubdirs();
+    }
+    return true;
   }
 
   private isVideoDirActive(dirName: string): boolean {
