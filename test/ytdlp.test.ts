@@ -656,6 +656,73 @@ echo '{"id":"dQw4w9WgXcQ","formats":[]}'
         }),
       ).rejects.toThrow(/Cache ownership marker missing/);
       expect(fs.existsSync(outPath)).toBe(false);
+
+      // Active running downloads (both buffered and progressive) cancel promptly on marker loss even without byte growth
+      const sleepScriptPath = path.join(tmpRoot, "fake-ytdlp-sleep.sh");
+      fs.writeFileSync(
+        sleepScriptPath,
+        [
+          "#!/bin/sh",
+          "OUT=''",
+          'while [ $# -gt 0 ]; do if [ "$1" = "-o" ]; then OUT="$2"; shift 2; else shift; fi; done',
+          'printf "seed" > "$OUT"',
+          "exec sleep 5",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      cfg.binaries.ytDlp = sleepScriptPath;
+
+      owned = true;
+      const activeDlRunner = createYtDlpRunner(cfg, undefined, {
+        canAccessCacheDir: () => owned,
+      });
+      const dlStart = Date.now();
+      const revokeDlTimer = setTimeout(() => {
+        owned = false;
+      }, 60);
+      try {
+        await expect(
+          activeDlRunner.downloadFormat("vidOwn00002", "137", path.join(tmpRoot, "vidOwn00002", "137.mp4"), {
+            useAuth: false,
+            timeoutMs: 5000,
+          }),
+        ).rejects.toThrow(/Cache ownership marker missing/);
+      } finally {
+        clearTimeout(revokeDlTimer);
+      }
+      expect(Date.now() - dlStart).toBeLessThan(2000);
+      expect(fs.existsSync(path.join(tmpRoot, "vidOwn00002", "137.mp4"))).toBe(false);
+
+      owned = true;
+      const activeProgRunner = createYtDlpRunner(cfg, undefined, {
+        canAccessCacheDir: () => owned,
+      });
+      const progStart = Date.now();
+      const progHandle = await activeProgRunner.startProgressiveDownload!(
+        "vidOwn00003",
+        "137",
+        path.join(tmpRoot, "vidOwn00003", "137.mp4"),
+        {
+          useAuth: false,
+          mimeType: "video/mp4",
+          expectedSize: 1000,
+          maxBytes: 10_000,
+          stallTimeoutMs: 5000,
+          idleTimeoutMs: 5000,
+          maxTotalTimeoutMs: 5000,
+        },
+      );
+      const revokeProgTimer = setTimeout(() => {
+        owned = false;
+      }, 60);
+      try {
+        await expect(progHandle.done).rejects.toThrow(/Cache ownership marker missing/);
+      } finally {
+        clearTimeout(revokeProgTimer);
+      }
+      expect(Date.now() - progStart).toBeLessThan(2000);
+      expect(progHandle.getStatus()).toBe("failed");
+      expect(fs.existsSync(path.join(tmpRoot, "vidOwn00003", "137.mp4"))).toBe(false);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

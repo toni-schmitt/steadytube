@@ -4138,6 +4138,9 @@ export class VideoResolver {
     }
 
     if (!this.ephemeralStore.hasValidOwnership()) {
+      if (remuxReserveKey) {
+        this.ephemeralStore.releaseReservation(remuxReserveKey);
+      }
       throw new Error("Cache ownership marker missing");
     }
     const parentDir = path.dirname(filePath);
@@ -4149,6 +4152,7 @@ export class VideoResolver {
     let code = -1;
     let timedOut = false;
     let budgetExceeded = false;
+    let ownershipRevoked = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let sizePollTimer: ReturnType<typeof setInterval> | null = null;
     let trackedRemux: { killSync: () => void; exited: Promise<unknown> } | null = null;
@@ -4204,28 +4208,36 @@ export class VideoResolver {
       }, remuxTimeoutMs);
       timer.unref?.();
 
-      if (remuxReserveKey) {
-        let highWater = inputSize;
-        sizePollTimer = setInterval(() => {
-          try {
-            const st = fs.statSync(remuxPath);
-            if (st.size > highWater) {
-              highWater = st.size;
-              if (!this.ephemeralStore.reserveBytes(remuxReserveKey, st.size)) {
-                budgetExceeded = true;
-                proc.killGroupSync();
-              }
+      let highWater = inputSize;
+      sizePollTimer = setInterval(() => {
+        if (!this.ephemeralStore.hasValidOwnership()) {
+          ownershipRevoked = true;
+          proc.killGroupSync();
+          return;
+        }
+        if (!remuxReserveKey) return;
+        try {
+          const st = fs.statSync(remuxPath);
+          if (st.size > highWater) {
+            highWater = st.size;
+            if (!this.ephemeralStore.reserveBytes(remuxReserveKey, st.size)) {
+              budgetExceeded = true;
+              proc.killGroupSync();
             }
-          } catch {
-            // File not yet created
           }
-        }, 100);
-        sizePollTimer.unref?.();
-      }
+        } catch {
+          // File not yet created
+        }
+      }, 100);
+      sizePollTimer.unref?.();
 
       code = await proc.exited;
       proc.killGroupSync();
-      await withTimeoutNull(proc.stderrPromise, timedOut || budgetExceeded ? 100 : 500);
+      await withTimeoutNull(proc.stderrPromise, timedOut || budgetExceeded || ownershipRevoked ? 100 : 500);
+
+      if (ownershipRevoked || !this.ephemeralStore.hasValidOwnership()) {
+        throw new Error("Cache ownership marker missing");
+      }
 
       if (budgetExceeded) {
         const budgetErr = new Error(`Remux output exceeded shared ephemeral disk budget for ${filePath}`);

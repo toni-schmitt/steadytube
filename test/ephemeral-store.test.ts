@@ -980,30 +980,49 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(fs.existsSync(path.join(otherUnmarked, ".steadytube.flock"))).toBe(false);
       expect(fs.existsSync(path.join(otherUnmarked, ".steadytube.lock"))).toBe(false);
 
-      // Removing the marker from the explicit cache blocks lookups, stream opens, admission, and deletion
+      // Removing the marker from the explicit cache blocks lookups, stream opens (including HEAD/pre-wait), admission, and deletion
       const markerPath = path.join(realExplicit, ".steadytube.cache-v1");
       fs.unlinkSync(markerPath);
       expect(primary.hasExclusiveLock()).toBe(false);
       expect(primary.get("vidActive", "137")).toBeNull();
       expect(primary.findEntriesForVideo("vidActive")).toEqual([]);
       expect(primary.serveFile(activeEntry, new Request("http://127.0.0.1/videoplayback")).status).toBe(503);
-      const progRes = await primary.serveProgressive(
-        {
-          videoId: "vidActive",
-          formatId: "137",
-          mimeType: "video/mp4",
-          expectedSize: 64,
-          getReadablePath: () => activePath,
-          getAvailableBytes: () => 64,
-          getStatus: () => "completed",
-          getError: () => null,
-          touch: () => {},
-          waitForBytes: () => Promise.resolve(),
+      expect(
+        primary.serveFile(activeEntry, new Request("http://127.0.0.1/videoplayback", { method: "HEAD" })).status,
+      ).toBe(503);
+      let waitedForBytes = false;
+      let touchedSource = false;
+      const progSource = {
+        videoId: "vidActive",
+        formatId: "137",
+        mimeType: "video/mp4",
+        expectedSize: 64,
+        getReadablePath: () => activePath,
+        getAvailableBytes: () => 0,
+        getStatus: () => "downloading" as const,
+        getError: () => null,
+        touch: () => {
+          touchedSource = true;
         },
+        waitForBytes: () => {
+          waitedForBytes = true;
+          return new Promise<void>(() => {});
+        },
+      };
+      const progHeadRes = await primary.serveProgressive(
+        progSource,
+        new Request("http://127.0.0.1/videoplayback", { method: "HEAD" }),
+        1000,
+      );
+      expect(progHeadRes.status).toBe(503);
+      const progGetRes = await primary.serveProgressive(
+        progSource,
         new Request("http://127.0.0.1/videoplayback"),
         1000,
       );
-      expect(progRes.status).toBe(503);
+      expect(progGetRes.status).toBe(503);
+      expect(touchedSource).toBe(false);
+      expect(waitedForBytes).toBe(false);
       expect(primary.reserveBytes("vid2:137", 100)).toBe(false);
       expect(primary.getAvailableBudgetFor("vid2:137")).toBe(0);
       expect(() => primary.getPathFor("vid2", "137", "mp4")).toThrow(/cache marker/);

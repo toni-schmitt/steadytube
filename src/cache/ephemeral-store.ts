@@ -1009,6 +1009,9 @@ export class EphemeralStore {
   }
 
   serveFile(entry: EphemeralFileEntry, req: Request): Response {
+    if (!this.hasValidOwnership()) {
+      return new Response("Cached stream expired; reload required", { status: 503 });
+    }
     entry.lastAccessedAt = Date.now();
     const totalSize = entry.size;
 
@@ -1183,6 +1186,9 @@ export class EphemeralStore {
     req: Request,
     stallTimeoutMs: number,
   ): Promise<Response> {
+    if (!this.hasValidOwnership()) {
+      return new Response("Tier 3 progressive stream unavailable", { status: 503 });
+    }
     source.touch();
     const totalSize = source.expectedSize;
     if (!Number.isFinite(totalSize) || totalSize <= 0) {

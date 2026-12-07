@@ -643,9 +643,16 @@ export function createYtDlpRunner(
     timer.unref?.();
 
     let sizePollTimer: ReturnType<typeof setInterval> | null = null;
-    if (monitor && ((monitor.maxBytes && monitor.maxBytes > 0) || monitor.onStagingBytes)) {
+    if (monitor) {
       let highWater = 0;
       sizePollTimer = setInterval(() => {
+        if (!canAccessCacheDir()) {
+          killProc(new YtDlpError("Cache ownership marker missing", "unknown", "", null));
+          return;
+        }
+        if (!((monitor.maxBytes && monitor.maxBytes > 0) || monitor.onStagingBytes)) {
+          return;
+        }
         const dirBytes = getDirectoryBytes(monitor.stagingDir);
         if (monitor.maxBytes && monitor.maxBytes > 0 && dirBytes > monitor.maxBytes) {
           const budgetErr = new Error(
@@ -839,6 +846,10 @@ export function createYtDlpRunner(
         });
         const elapsedMs = Date.now() - startMs;
 
+        if (!canAccessCacheDir()) {
+          throw new YtDlpError("Cache ownership marker missing", "unknown", "", null);
+        }
+
         if (exitCode !== 0 || !fs.existsSync(stagingFile)) {
           const kind = classifyYtDlpError(stderr);
           throw new YtDlpError(
@@ -995,6 +1006,10 @@ export function createYtDlpRunner(
       let stagingHighWater = 0;
       const pollTimer = setInterval(() => {
         if (status !== "downloading") return;
+        if (!canAccessCacheDir()) {
+          terminateProc(new YtDlpError("Cache ownership marker missing", "unknown", "", null));
+          return;
+        }
         const now = Date.now();
         try {
           const stat = fs.statSync(stagingFile);
@@ -1086,6 +1101,10 @@ export function createYtDlpRunner(
 
           if (killReason) {
             throw killReason;
+          }
+
+          if (!canAccessCacheDir()) {
+            throw new YtDlpError("Cache ownership marker missing", "unknown", "", null);
           }
 
           const stderr = await awaitWithGrace(proc.stderrPromise, 500, "");
