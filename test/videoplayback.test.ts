@@ -4320,6 +4320,1178 @@ describe("Mid-playback recovery state machine", () => {
     }
   });
 
+  test("mid-playback Tier 3 skips download when fresh yt-dlp lookup fails to match seeded selector", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-unmatched-selector-"));
+    try {
+      // Part A: Non-DASH target without dashRanges where fresh Step 1b listing reports a new lmt
+      // with identical byte length — must NOT download with stale selector or serve under old rev!
+      {
+        const origLen = 1000;
+        const wrongBytes = Buffer.alloc(origLen, 0xbb);
+        let extractPhase = 1;
+        let downloadCalls = 0;
+
+        const ytDlpNonDash: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            const lmt = extractPhase === 1 ? "1700000100" : "1700000200";
+            return {
+              id: videoId,
+              title: "Non-DASH Revision Drift",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origLen,
+                  url: `https://rr1---p${extractPhase}.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origLen}&lmt=${lmt}`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, _sel, outPath) {
+            downloadCalls++;
+            fs.writeFileSync(outPath, wrongBytes);
+            return outPath;
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "non-dash"), { authEnabled: false }), {
+          logger: noopLogger,
+          ytDlp: ytDlpNonDash,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes1 = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/nonDashRev1"));
+        expect(vidRes1.status).toBe(200);
+        const vidJson1 = (await vidRes1.json()) as any;
+        const muxedUrl = vidJson1.formatStreams[0].url as string;
+        expect(muxedUrl).toContain("rev=1700000100");
+
+        // Age the Tier 1 yt-dlp target so Step 1b performs a fresh yt-dlp lookup
+        const cached = app.resolver.getCached("nonDashRev1")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("18");
+        if (target?.kind === "remote") {
+          target.resolvedAt = Date.now() - 30_000;
+        }
+
+        // Upstream now serves a different revision (lmt=1700000200) of equal byte length
+        extractPhase = 2;
+        const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(503);
+        expect(downloadCalls).toBe(0);
+        expect(app.ephemeralStore.findEntriesForVideo("nonDashRev1")).toEqual([]);
+
+        // Metadata refresh was flagged so reloading video metadata surfaces the new revision
+        const vidRes2 = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/nonDashRev1"));
+        expect(vidRes2.status).toBe(200);
+        const vidJson2 = (await vidRes2.json()) as any;
+        expect(vidJson2.formatStreams[0].url).toContain("rev=1700000200");
+
+        app.stop();
+      }
+
+      // Part B: Aged Tier 1 DASH target where fresh Step 1b listing no longer matches clen
+      // must skip Tier 3 instead of downloading and discarding
+      {
+        const mp4Bytes = makeMp4StreamBytes(800);
+        let extractPhase = 1;
+        let downloadCalls = 0;
+        let progressiveCalls = 0;
+
+        const ytDlpDash: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            const clen = extractPhase === 1 ? mp4Bytes.byteLength : mp4Bytes.byteLength + 500;
+            return {
+              id: videoId,
+              title: "DASH Clen Drift",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "137",
+                  ext: "mp4",
+                  protocol: "https",
+                  container: "mp4_dash",
+                  vcodec: "avc1.640028",
+                  acodec: "none",
+                  width: 1920,
+                  height: 1080,
+                  fps: 30,
+                  tbr: 2000,
+                  filesize: clen,
+                  url: `https://rr1---p${extractPhase}.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${clen}`,
+                },
+                {
+                  format_id: "140",
+                  ext: "m4a",
+                  protocol: "https",
+                  container: "m4a_dash",
+                  vcodec: "none",
+                  acodec: "mp4a.40.2",
+                  tbr: 128,
+                  filesize: mp4Bytes.byteLength,
+                  url: `https://rr1---p${extractPhase}.googlevideo.com/videoplayback?itag=140&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, _sel, outPath) {
+            downloadCalls++;
+            fs.writeFileSync(outPath, Buffer.alloc(mp4Bytes.byteLength + 500));
+            return outPath;
+          },
+          async startProgressiveDownload() {
+            progressiveCalls++;
+            throw new Error("Should not start progressive Tier 3 when fresh lookup unmatched");
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "dash-step1b"), { authEnabled: false }), {
+          logger: noopLogger,
+          ytDlp: ytDlpDash,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/dashStep1b1"));
+        expect(vidRes.status).toBe(200);
+        const vidJson = (await vidRes.json()) as any;
+        const videoUrl = vidJson.adaptiveFormats.find((f: any) => f.itag === "137").url as string;
+
+        const cached = app.resolver.getCached("dashStep1b1")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("137");
+        if (target?.kind === "remote") {
+          target.resolvedAt = Date.now() - 30_000;
+        }
+
+        extractPhase = 2;
+        const segRes = await app.fetch(new Request(videoUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(503);
+        expect(downloadCalls).toBe(0);
+        expect(progressiveCalls).toBe(0);
+
+        app.stop();
+      }
+
+      // Part C: Aged Tier 2 target where fresh Step 2 listing no longer matches must also skip Tier 3
+      {
+        const origLen = 1000;
+        let authExtractCount = 0;
+        let downloadCalls = 0;
+
+        const ytDlpTier2: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            if (!useAuth) {
+              throw new YtDlpError("Sign in to confirm you're not a bot", "bot_check", "", 1);
+            }
+            authExtractCount++;
+            const lmt = authExtractCount === 1 ? "1700000100" : "1700000200";
+            return {
+              id: videoId,
+              title: "Tier 2 Revision Drift",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origLen,
+                  url: `https://rr1---t2p${authExtractCount}.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origLen}&lmt=${lmt}`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, _sel, outPath) {
+            downloadCalls++;
+            fs.writeFileSync(outPath, Buffer.alloc(origLen, 0xcc));
+            return outPath;
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "tier2-step2"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpTier2,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/tier2Drift1"));
+        expect(vidRes.status).toBe(200);
+        const vidJson = (await vidRes.json()) as any;
+        const muxedUrl = vidJson.formatStreams[0].url as string;
+
+        const cached = app.resolver.getCached("tier2Drift1")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("18");
+        if (target?.kind === "remote") {
+          target.resolvedAt = Date.now() - 30_000;
+        }
+
+        const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(503);
+        expect(authExtractCount).toBe(2);
+        expect(downloadCalls).toBe(0);
+        expect(app.ephemeralStore.findEntriesForVideo("tier2Drift1")).toEqual([]);
+
+        app.stop();
+      }
+
+      // Part D: Fresh HLS-only listing with selector 18, same clen, and new revision must NOT
+      // keep the stale cached selector or accept new bytes under the old revision
+      {
+        const origLen = 1000;
+        let extractPhase = 1;
+        let downloadCalls = 0;
+
+        const ytDlpHlsOnly: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            if (extractPhase === 1) {
+              return {
+                id: videoId,
+                title: "HLS Drift",
+                duration: 60,
+                formats: [
+                  {
+                    format_id: "18",
+                    ext: "mp4",
+                    protocol: "https",
+                    vcodec: "avc1.42001E",
+                    acodec: "mp4a.40.2",
+                    width: 640,
+                    height: 360,
+                    fps: 30,
+                    tbr: 500,
+                    filesize: origLen,
+                    url: `https://rr1---p1.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origLen}&lmt=1700000100`,
+                  },
+                ],
+              };
+            }
+            return {
+              id: videoId,
+              title: "HLS Drift",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "m3u8_native",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origLen,
+                  url: `https://manifest.googlevideo.com/api/manifest/hls_playlist?itag=18&dur=60&expire=1999999999&clen=${origLen}&lmt=1700000200`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, _sel, outPath) {
+            downloadCalls++;
+            fs.writeFileSync(outPath, Buffer.alloc(origLen, 0xdd));
+            return outPath;
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "hls-only-drift"), { authEnabled: false }), {
+          logger: noopLogger,
+          ytDlp: ytDlpHlsOnly,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/hlsDrift001"));
+        expect(vidRes.status).toBe(200);
+        const muxedUrl = ((await vidRes.json()) as any).formatStreams[0].url as string;
+
+        const cached = app.resolver.getCached("hlsDrift001")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("18");
+        if (target?.kind === "remote") target.resolvedAt = Date.now() - 30_000;
+
+        extractPhase = 2;
+        const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(503);
+        expect(downloadCalls).toBe(0);
+        expect(app.ephemeralStore.findEntriesForVideo("hlsDrift001")).toEqual([]);
+
+        app.stop();
+      }
+
+      // Part E: Matching DASH format dropped from direct record because its range probe got 403
+      // must still match against raw yt-dlp formats and succeed via Tier 3
+      {
+        const mp4Bytes = makeMp4StreamBytes(800);
+        let probeMode: "ok" | "403" = "ok";
+        let downloadCalls = 0;
+
+        const noHintInnertube = {
+          async getClient() {
+            return {
+              async getInfo() {
+                return { streaming_data: { adaptive_formats: [] }, basic_info: {}, watch_next_feed: [] };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider;
+
+        const ytDlpProbe403: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            return {
+              id: videoId,
+              title: "Probe 403 Recovery",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "137",
+                  ext: "mp4",
+                  protocol: "https",
+                  container: "mp4_dash",
+                  vcodec: "avc1.640028",
+                  acodec: "none",
+                  width: 1920,
+                  height: 1080,
+                  fps: 30,
+                  tbr: 2000,
+                  filesize: mp4Bytes.byteLength,
+                  url: `https://rr1---p403.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}&lmt=1700000100`,
+                },
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: mp4Bytes.byteLength,
+                  url: `https://rr1---p403.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}&lmt=1700000100`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, selector, outPath) {
+            expect(selector).toBe("137");
+            downloadCalls++;
+            fs.writeFileSync(outPath, mp4Bytes);
+            return outPath;
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "probe-403"), { authEnabled: false }), {
+          logger: noopLogger,
+          ytDlp: ytDlpProbe403,
+          innertube: noHintInnertube,
+          fetchRawFn: async (_u, init) => {
+            if (probeMode === "ok") {
+              const rangeHdr = new Headers(init?.headers).get("range") || "bytes=0-16383";
+              const m = /^bytes=(\d+)-(\d+)$/.exec(rangeHdr)!;
+              const start = Number(m[1]);
+              const end = Math.min(Number(m[2]), mp4Bytes.byteLength - 1);
+              return new Response(mp4Bytes.subarray(start, end + 1), {
+                status: 206,
+                headers: {
+                  "Content-Type": "video/mp4",
+                  "Content-Range": `bytes ${start}-${end}/${mp4Bytes.byteLength}`,
+                  "Content-Length": String(end - start + 1),
+                },
+              });
+            }
+            return new Response("Forbidden", { status: 403 });
+          },
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/probe403001"));
+        expect(vidRes.status).toBe(200);
+        const videoUrl = ((await vidRes.json()) as any).adaptiveFormats.find((f: any) => f.itag === "137").url as string;
+
+        const cached = app.resolver.getCached("probe403001")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("137");
+        if (target?.kind === "remote") target.resolvedAt = Date.now() - 30_000;
+
+        // Direct fetches + range probes now return 403 -> Step 1b drops 137 from direct record,
+        // but raw listing still matches 137 so Tier 3 MUST proceed and serve 206!
+        probeMode = "403";
+        const segRes = await app.fetch(new Request(videoUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(206);
+        expect(downloadCalls).toBe(1);
+
+        app.stop();
+      }
+
+      // Part F: Signed-in refresh mismatch must NOT disable a freshly verified anonymous fallback,
+      // and must NOT fall back to the mismatched signed-in mode if anonymous download fails
+      {
+        const origBytes = Buffer.alloc(1000, 0xaa);
+        const downloadCalls: Array<{ useAuth: boolean; selector: string }> = [];
+        let failAnonDownload = false;
+
+        const ytDlpAnonVerifiedAuthMismatch: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            const lmt = useAuth ? "1700000200" : "1700000100";
+            return {
+              id: videoId,
+              title: "Anon Verified Auth Mismatch",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origBytes.byteLength,
+                  // Anonymous refresh returns the same failed URL; signed-in returns a different rev
+                  url: `https://rr1---${useAuth ? "auth" : "anon"}.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origBytes.byteLength}&lmt=${lmt}`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, selector, outPath, { useAuth }) {
+            downloadCalls.push({ useAuth, selector });
+            if (failAnonDownload) {
+              throw new Error("anon download failed");
+            }
+            fs.writeFileSync(outPath, origBytes);
+            return outPath;
+          },
+        };
+
+        // F1: Anonymous refresh confirms selector+rev (same failed URL), signed-in mismatches ->
+        // Tier 3 proceeds anonymously with the verified selector and serves 206!
+        const app1 = createApp(makeTestConfig(path.join(tmpDir, "anon-ok-auth-miss-1"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpAnonVerifiedAuthMismatch,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes1 = await app1.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/anonOkAuth1"));
+        expect(vidRes1.status).toBe(200);
+        const muxedUrl1 = ((await vidRes1.json()) as any).formatStreams[0].url as string;
+        const cached1 = app1.resolver.getCached("anonOkAuth1")!;
+        cached1.resolvedAt = Date.now() - 30_000;
+        const target1 = cached1.targetsByFid.get("18");
+        if (target1?.kind === "remote") target1.resolvedAt = Date.now() - 30_000;
+
+        const segRes1 = await app1.fetch(new Request(muxedUrl1, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes1.status).toBe(206);
+        expect(downloadCalls).toEqual([{ useAuth: false, selector: "18" }]);
+        const metrics1 = app1.resolver.getMetrics();
+        expect(metrics1.totalRequests).toBe(3);
+        expect(metrics1.tier1Hits + metrics1.tier2Hits).toBe(3);
+        app1.stop();
+
+        // F2: If that anonymous download fails, Tier 3 MUST NOT fall back to the mismatched signed-in mode
+        downloadCalls.length = 0;
+        failAnonDownload = true;
+        const app2 = createApp(makeTestConfig(path.join(tmpDir, "anon-ok-auth-miss-2"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpAnonVerifiedAuthMismatch,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes2 = await app2.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/anonOkAuth2"));
+        const muxedUrl2 = ((await vidRes2.json()) as any).formatStreams[0].url as string;
+        const cached2 = app2.resolver.getCached("anonOkAuth2")!;
+        cached2.resolvedAt = Date.now() - 30_000;
+        const target2 = cached2.targetsByFid.get("18");
+        if (target2?.kind === "remote") target2.resolvedAt = Date.now() - 30_000;
+
+        const segRes2 = await app2.fetch(new Request(muxedUrl2, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes2.status).toBe(503);
+        expect(downloadCalls).toEqual([{ useAuth: false, selector: "18" }]);
+        app2.stop();
+      }
+
+      // Part G: Mirror case — anonymous refresh misses while signed-in refresh confirms selector ->
+      // Tier 3 downloads directly with useAuth: true (the mode that verified the selector)
+      {
+        const mp4Bytes = makeMp4StreamBytes(800);
+        let phase = 1;
+        const downloadCalls: Array<{ useAuth: boolean; selector: string }> = [];
+
+        const noHintInnertube = {
+          async getClient() {
+            return {
+              async getInfo() {
+                return { streaming_data: { adaptive_formats: [] }, basic_info: {}, watch_next_feed: [] };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider;
+
+        const ytDlpAnonMissAuthOk: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            const lmt = phase === 2 && !useAuth ? "1700000200" : "1700000100";
+            return {
+              id: videoId,
+              title: "Anon Miss Auth Ok",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "137",
+                  ext: "mp4",
+                  protocol: "https",
+                  container: "mp4_dash",
+                  vcodec: "avc1.640028",
+                  acodec: "none",
+                  width: 1920,
+                  height: 1080,
+                  fps: 30,
+                  tbr: 2000,
+                  filesize: mp4Bytes.byteLength,
+                  url: `https://rr1---${useAuth ? "auth" : "anon"}.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}&lmt=${lmt}`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, selector, outPath, { useAuth }) {
+            downloadCalls.push({ useAuth, selector });
+            fs.writeFileSync(outPath, mp4Bytes);
+            return outPath;
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "anon-miss-auth-ok"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpAnonMissAuthOk,
+          innertube: noHintInnertube,
+          fetchRawFn: async (_u, init) => {
+            if (phase === 1) {
+              const rangeHdr = new Headers(init?.headers).get("range") || "bytes=0-16383";
+              const m = /^bytes=(\d+)-(\d+)$/.exec(rangeHdr)!;
+              const start = Number(m[1]);
+              const end = Math.min(Number(m[2]), mp4Bytes.byteLength - 1);
+              return new Response(mp4Bytes.subarray(start, end + 1), {
+                status: 206,
+                headers: {
+                  "Content-Type": "video/mp4",
+                  "Content-Range": `bytes ${start}-${end}/${mp4Bytes.byteLength}`,
+                  "Content-Length": String(end - start + 1),
+                },
+              });
+            }
+            return new Response("Forbidden", { status: 403 });
+          },
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/authOnlyOk1"));
+        const videoUrl = ((await vidRes.json()) as any).adaptiveFormats.find((f: any) => f.itag === "137").url as string;
+        const cached = app.resolver.getCached("authOnlyOk1")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("137");
+        if (target?.kind === "remote") target.resolvedAt = Date.now() - 30_000;
+
+        phase = 2;
+        const segRes = await app.fetch(new Request(videoUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(206);
+        expect(downloadCalls).toEqual([{ useAuth: true, selector: "137" }]);
+
+        app.stop();
+      }
+
+      // Part H: Fresh (<20s) Tier 1 target where signed-in Step 2 freshly matched must prefer
+      // the verified signed-in selector over the unchecked cached anonymous selector
+      {
+        const origBytes = Buffer.alloc(1000, 0xee);
+        const downloadCalls: Array<{ useAuth: boolean; selector: string }> = [];
+
+        const ytDlpPreferVerifiedAuth: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            return {
+              id: videoId,
+              title: "Prefer Verified Auth",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: useAuth ? "m3u8_native" : "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origBytes.byteLength,
+                  url: `https://rr1---${useAuth ? "auth" : "anon"}.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origBytes.byteLength}&lmt=1700000100`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, selector, outPath, { useAuth }) {
+            downloadCalls.push({ useAuth, selector });
+            fs.writeFileSync(outPath, origBytes);
+            return outPath;
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "prefer-verified-auth"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpPreferVerifiedAuth,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/prefAuth001"));
+        const muxedUrl = ((await vidRes.json()) as any).formatStreams[0].url as string;
+
+        // Target is <20s old so Step 1b is skipped (anon stays unchecked), Step 2 verifies selector 18
+        const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(206);
+        expect(downloadCalls).toEqual([{ useAuth: true, selector: "18" }]);
+        app.stop();
+      }
+
+      // Part I: When signed-in Step 2 errors (unchecked) and anonymous download fails, Tier 3
+      // must verify the selector in signed-in mode before switching modes
+      {
+        const mp4Bytes = makeMp4StreamBytes(800);
+        const downloadCalls: Array<{ useAuth: boolean; selector: string }> = [];
+        let authExtractCalls = 0;
+
+        const ytDlpVerifyBeforeSwitch: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            if (useAuth) {
+              authExtractCalls++;
+              throw new Error("signed-in lookup failed");
+            }
+            return {
+              id: videoId,
+              title: "Verify Before Auth Switch",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "137",
+                  ext: "mp4",
+                  protocol: "https",
+                  container: "mp4_dash",
+                  vcodec: "avc1.640028",
+                  acodec: "none",
+                  width: 1920,
+                  height: 1080,
+                  fps: 30,
+                  tbr: 2000,
+                  filesize: mp4Bytes.byteLength,
+                  url: `https://rr1---anon.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, selector, _outPath, { useAuth }) {
+            downloadCalls.push({ useAuth, selector });
+            throw new Error("download failed");
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "verify-before-switch"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpVerifyBeforeSwitch,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/verifySw001"));
+        const videoUrl = ((await vidRes.json()) as any).adaptiveFormats.find((f: any) => f.itag === "137").url as string;
+
+        const segRes = await app.fetch(new Request(videoUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(503);
+        // Step 2 signed-in attempt + Tier 3 pre-switch signed-in verification
+        expect(authExtractCalls).toBe(2);
+        expect(downloadCalls).toEqual([{ useAuth: false, selector: "137" }]);
+        app.stop();
+      }
+
+      // Part J: Recent Tier 1 target prefers freshly verified signed-in selector; if that signed-in
+      // download fails with a retryable error, recovery verifies unchecked anonymous mode and retries
+      {
+        const origBytes = Buffer.alloc(1000, 0xaa);
+        const extractCalls: boolean[] = [];
+        const downloadCalls: Array<{ useAuth: boolean; selector: string }> = [];
+
+        const ytDlpAuthFailFallbackAnon: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            extractCalls.push(useAuth);
+            return {
+              id: videoId,
+              title: "Auth Fail Fallback Anon",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: useAuth ? "m3u8_native" : "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origBytes.byteLength,
+                  url: `https://rr1---${useAuth ? "auth" : "anon"}.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origBytes.byteLength}&lmt=1700000100`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, selector, outPath, { useAuth }) {
+            downloadCalls.push({ useAuth, selector });
+            if (useAuth) {
+              throw new Error("signed-in download failed");
+            }
+            fs.writeFileSync(outPath, origBytes);
+            return outPath;
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "auth-fail-fallback-anon"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpAuthFailFallbackAnon,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/authFailAn1"));
+        const muxedUrl = ((await vidRes.json()) as any).formatStreams[0].url as string;
+
+        const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(206);
+        // Initial Tier 1 anon -> Step 2 auth match -> anon verification before fallback
+        expect(extractCalls).toEqual([false, true, false]);
+        expect(downloadCalls).toEqual([
+          { useAuth: true, selector: "18" },
+          { useAuth: false, selector: "18" },
+        ]);
+        app.stop();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("mid-playback recovery stops escalating after yt-dlp extraction timeout while reusing existing local data", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-mid-timeout-"));
+    try {
+      const origBytes = Buffer.alloc(1000, 0xaa);
+
+      // Part A: Anonymous Step 1b extraction timeout skips signed-in Step 2 and skips starting a new Tier 3 download
+      {
+        const recoveryExtractCalls: boolean[] = [];
+        let phase = 1;
+        let downloadCalls = 0;
+
+        const ytDlpTimeout1b: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            if (phase === 2) {
+              recoveryExtractCalls.push(useAuth);
+              throw new YtDlpError("yt-dlp extraction queue busy: Semaphore queue full (256)", "timeout", "", null);
+            }
+            return {
+              id: videoId,
+              title: "Mid-Playback Timeout 1b",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origBytes.byteLength,
+                  url: `https://rr1---t1.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origBytes.byteLength}&lmt=1700000100`,
+                },
+              ],
+            };
+          },
+          async downloadFormat() {
+            downloadCalls++;
+            throw new Error("Should not start Tier 3 download after extraction timeout");
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "timeout-1b"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpTimeout1b,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/midTime1b01"));
+        const muxedUrl = ((await vidRes.json()) as any).formatStreams[0].url as string;
+        const cached = app.resolver.getCached("midTime1b01")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("18");
+        if (target?.kind === "remote") target.resolvedAt = Date.now() - 30_000;
+
+        phase = 2;
+        const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(503);
+        expect(recoveryExtractCalls).toEqual([false]);
+        expect(downloadCalls).toBe(0);
+        app.stop();
+      }
+
+      // Part B: Signed-in Step 2 extraction timeout (after fresh Tier 1 skip) also stops before starting Tier 3
+      {
+        const recoveryExtractCalls: boolean[] = [];
+        let phase = 1;
+        let downloadCalls = 0;
+
+        const ytDlpTimeout2: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            if (phase === 2) {
+              recoveryExtractCalls.push(useAuth);
+              throw new YtDlpError("yt-dlp timed out after 10000ms", "timeout", "", null);
+            }
+            return {
+              id: videoId,
+              title: "Mid-Playback Timeout Step 2",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origBytes.byteLength,
+                  url: `https://rr1---t1.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origBytes.byteLength}&lmt=1700000100`,
+                },
+              ],
+            };
+          },
+          async downloadFormat() {
+            downloadCalls++;
+            throw new Error("Should not start Tier 3 download after Step 2 timeout");
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "timeout-step2"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpTimeout2,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/midTime2001"));
+        const muxedUrl = ((await vidRes.json()) as any).formatStreams[0].url as string;
+
+        phase = 2;
+        const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(503);
+        expect(recoveryExtractCalls).toEqual([true]);
+        expect(downloadCalls).toBe(0);
+        app.stop();
+      }
+
+      // Part C: Existing compatible local buffer is still reused even when extraction times out
+      {
+        const recoveryExtractCalls: boolean[] = [];
+        let phase = 1;
+        let downloadCalls = 0;
+
+        const ytDlpTimeoutLocal: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            if (phase === 2) {
+              recoveryExtractCalls.push(useAuth);
+              throw new YtDlpError("yt-dlp timed out after 10000ms", "timeout", "", null);
+            }
+            return {
+              id: videoId,
+              title: "Mid-Playback Timeout Reuse Local",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origBytes.byteLength,
+                  url: `https://rr1---t1.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origBytes.byteLength}&lmt=1700000100`,
+                },
+              ],
+            };
+          },
+          async downloadFormat() {
+            downloadCalls++;
+            throw new Error("Should reuse existing local file instead of downloading");
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "timeout-reuse-local"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpTimeoutLocal,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/midReuse001"));
+        const muxedUrl = ((await vidRes.json()) as any).formatStreams[0].url as string;
+        const cached = app.resolver.getCached("midReuse001")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("18");
+        if (target?.kind === "remote") target.resolvedAt = Date.now() - 30_000;
+
+        // Pre-populate a compatible local file in ephemeralStore for the same representation
+        const localPath = app.ephemeralStore.getPathFor("midReuse001", "18-cached", "mp4");
+        fs.writeFileSync(localPath, origBytes);
+        app.ephemeralStore.register("midReuse001", "18-cached", localPath, "video/mp4", {
+          formatId: "18",
+          rev: "1700000100",
+          xtags: null,
+        });
+
+        phase = 2;
+        const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(206);
+        expect(recoveryExtractCalls).toEqual([false]);
+        expect(downloadCalls).toBe(0);
+        app.stop();
+      }
+
+      // Part D: Aged InnerTube target where Step 1a falls through to yt-dlp and times out
+      // must NOT trigger a second anonymous extraction in Step 1b or escalate to Step 2/Tier 3
+      {
+        const mp4Bytes = makeMp4StreamBytes(800);
+        let phase = 1;
+        const extractCalls: boolean[] = [];
+        let downloadCalls = 0;
+
+        const fastInnertube = {
+          async getClient() {
+            return {
+              async getBasicInfo() {
+                if (phase === 2) {
+                  return { playability_status: { status: "ERROR" }, streaming_data: {} };
+                }
+                return {
+                  playability_status: { status: "OK" },
+                  basic_info: { title: "Fast InnerTube Aged", duration: 60 },
+                  streaming_data: {
+                    adaptive_formats: [
+                      {
+                        itag: 137,
+                        url: `https://rr1---it.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+                        mime_type: 'video/mp4; codecs="avc1.640028"',
+                        width: 1920,
+                        height: 1080,
+                        fps: 30,
+                        bitrate: 2000000,
+                        content_length: mp4Bytes.byteLength,
+                        init_range: { start: 0, end: 231 },
+                        index_range: { start: 232, end: 303 },
+                      },
+                      {
+                        itag: 140,
+                        url: `https://rr1---it.googlevideo.com/videoplayback?itag=140&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+                        mime_type: 'audio/mp4; codecs="mp4a.40.2"',
+                        bitrate: 128000,
+                        content_length: mp4Bytes.byteLength,
+                        init_range: { start: 0, end: 231 },
+                        index_range: { start: 232, end: 303 },
+                      },
+                    ],
+                  },
+                };
+              },
+              async getInfo() {
+                return { streaming_data: { adaptive_formats: [] }, basic_info: {}, watch_next_feed: [] };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider;
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "aged-it-step1a-timeout"), { authEnabled: true }), {
+          logger: noopLogger,
+          innertube: fastInnertube,
+          ytDlp: {
+            async isBgutilAvailable() { return false; },
+            async extractVideoInfo(_id, { useAuth }) {
+              extractCalls.push(useAuth);
+              throw new YtDlpError("yt-dlp timed out after 10000ms", "timeout", "", null);
+            },
+            async downloadFormat() {
+              downloadCalls++;
+              throw new Error("Should not call Tier 3 after Step 1a timeout");
+            },
+          },
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/agedItTime1"));
+        expect(vidRes.status).toBe(200);
+        const videoUrl = ((await vidRes.json()) as any).adaptiveFormats.find((f: any) => f.itag === "137").url as string;
+
+        const cached = app.resolver.getCached("agedItTime1")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("137");
+        if (target?.kind === "remote") target.resolvedAt = Date.now() - 30_000;
+
+        phase = 2;
+        const segRes = await app.fetch(new Request(videoUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(503);
+        expect(extractCalls).toEqual([false]);
+        expect(downloadCalls).toBe(0);
+        app.stop();
+      }
+
+      // Part E: A second request whose extraction times out MUST still join an already-running
+      // compatible Tier 3 download and receive the completed buffer
+      {
+        let phase = 1;
+        let downloadCalls = 0;
+        let downloadStarted!: () => void;
+        let releaseDownload!: () => void;
+        const downloadStartedPromise = new Promise<void>((r) => { downloadStarted = r; });
+        const releaseDownloadPromise = new Promise<void>((r) => { releaseDownload = r; });
+        let timedOutExtractCalls = 0;
+
+        const ytDlpJoinInflight: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            if (phase === 2) {
+              timedOutExtractCalls++;
+              throw new YtDlpError("yt-dlp timed out after 10000ms", "timeout", "", null);
+            }
+            return {
+              id: videoId,
+              title: "Join Inflight Tier 3 On Timeout",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origBytes.byteLength,
+                  url: `https://rr1---join.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origBytes.byteLength}&lmt=1700000100`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, _sel, outPath) {
+            downloadCalls++;
+            downloadStarted();
+            await releaseDownloadPromise;
+            fs.writeFileSync(outPath, origBytes);
+            return outPath;
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "timeout-join-inflight"), { authEnabled: false }), {
+          logger: noopLogger,
+          ytDlp: ytDlpJoinInflight,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/joinInf0001"));
+        const muxedUrl = ((await vidRes.json()) as any).formatStreams[0].url as string;
+
+        // Request 1 starts a non-progressive Tier 3 download (target is <20s old so Step 1b is skipped)
+        const req1Promise = app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        let req2Promise: Promise<Response> | null = null;
+        try {
+          let startTimer: ReturnType<typeof setTimeout> | null = null;
+          const started = await Promise.race([
+            downloadStartedPromise.then(() => true),
+            new Promise<boolean>((resolve) => {
+              startTimer = setTimeout(() => resolve(false), 2_000);
+            }),
+          ]);
+          if (startTimer) clearTimeout(startTimer);
+          expect(started).toBe(true);
+
+          // Age the target while Request 1's download is still in flight; Request 2 hits a Step 1b timeout
+          const cached = app.resolver.getCached("joinInf0001")!;
+          cached.resolvedAt = Date.now() - 30_000;
+          const target = cached.targetsByFid.get("18");
+          if (target?.kind === "remote") target.resolvedAt = Date.now() - 30_000;
+          phase = 2;
+
+          req2Promise = app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=100-199" } }));
+          // Wait for Request 2's Step 1b timeout to run and join the in-flight Tier 3 promise
+          const waitDeadline = Date.now() + 2_000;
+          while (timedOutExtractCalls < 1 && Date.now() < waitDeadline) {
+            await new Promise((r) => setTimeout(r, 10));
+          }
+          expect(timedOutExtractCalls).toBe(1);
+
+          releaseDownload();
+          const [res1, res2] = await Promise.all([req1Promise, req2Promise]);
+          expect(res1.status).toBe(206);
+          expect(res2.status).toBe(206);
+          expect(downloadCalls).toBe(1);
+        } finally {
+          releaseDownload();
+          await Promise.allSettled(req2Promise ? [req1Promise, req2Promise] : [req1Promise]);
+          app.stop();
+        }
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   test("DASH manifest emits separate lang-tagged audio AdaptationSets for multi-language videos (InnerTube and yt-dlp)", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-dash-lang-"));
     try {

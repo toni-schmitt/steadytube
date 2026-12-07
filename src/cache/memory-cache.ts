@@ -148,8 +148,8 @@ export class Semaphore {
   private readonly maxQueueSize: number;
 
   constructor(private readonly maxConcurrency: number, maxQueueSize = Infinity) {
-    if (maxConcurrency < 1) {
-      throw new Error("Semaphore maxConcurrency must be >= 1");
+    if (!Number.isSafeInteger(maxConcurrency) || maxConcurrency < 1) {
+      throw new Error("Semaphore maxConcurrency must be an integer >= 1");
     }
     this.maxQueueSize = maxQueueSize;
   }
