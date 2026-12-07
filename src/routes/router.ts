@@ -74,7 +74,7 @@ export function normalizePathname(pathname: string): string {
 
 export function createRequestHandler(deps: RouterDeps) {
   const logger = deps.logger ?? noopLogger;
-  const enforceLoopbackHost = !deps.allowRemoteBind;
+  const enforceLoopbackHost = deps.allowRemoteBind !== true;
 
   return async function handleRequest(req: Request): Promise<Response> {
     const startMs = Date.now();
