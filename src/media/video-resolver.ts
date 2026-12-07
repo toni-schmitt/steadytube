@@ -2665,6 +2665,7 @@ export class VideoResolver {
     const key = `${videoId}:t${tier}:${variant}`;
     const existing = this.ytDlpRefreshInflight.get(key);
     if (existing) return existing;
+    this.metrics.totalRequests++;
     const p = (async () => {
       const hintsPromise = this.fetchInnertubeHints(videoId, origin);
       const ytInfo = await this.ytDlp.extractVideoInfo(videoId, { useAuth: tier === 2 });

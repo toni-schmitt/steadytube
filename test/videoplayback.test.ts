@@ -4808,6 +4808,9 @@ describe("Mid-playback recovery state machine", () => {
         const segRes1 = await app1.fetch(new Request(muxedUrl1, { headers: { Range: "bytes=0-99" } }));
         expect(segRes1.status).toBe(206);
         expect(downloadCalls).toEqual([{ useAuth: false, selector: "18" }]);
+        const metrics1 = app1.resolver.getMetrics();
+        expect(metrics1.totalRequests).toBe(3);
+        expect(metrics1.tier1Hits + metrics1.tier2Hits).toBe(3);
         app1.stop();
 
         // F2: If that anonymous download fails, Tier 3 MUST NOT fall back to the mismatched signed-in mode
