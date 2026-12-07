@@ -1773,7 +1773,7 @@ export function buildStaticDashMpdXml(
       (role) => `      <Role schemeIdUri="urn:mpeg:dash:role:2011" value="${xmlEscape(role)}"/>`,
     );
     const labelLines = label ? [`      <Label>${xmlEscape(label)}</Label>`] : [];
-    const body = [...roleLines, ...labelLines, ...items.map((f) => renderRep(f, repIdx++, false))].join("\n");
+    const body = [...labelLines, ...roleLines, ...items.map((f) => renderRep(f, repIdx++, false))].join("\n");
     sets.push(
       `    <AdaptationSet id="${setId++}" mimeType="${xmlEscape(mime)}"${langAttr} subsegmentAlignment="true" startWithSAP="1">\n${body}\n    </AdaptationSet>`,
     );

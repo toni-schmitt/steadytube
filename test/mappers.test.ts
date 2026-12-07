@@ -266,6 +266,8 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
     expect(sets[1]![2]!.indexOf("<Role")).toBeLessThan(sets[1]![2]!.indexOf("<Representation"));
     expect(sets[2]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="enhanced-audio-intelligibility"/>');
     expect(sets[2]![2]).toContain("<Label>Stable Volume</Label>");
+    expect(sets[2]![2]!.indexOf("<Label>")).toBeLessThan(sets[2]![2]!.indexOf("<Role"));
+    expect(sets[2]![2]!.indexOf("<Role")).toBeLessThan(sets[2]![2]!.indexOf("<Representation"));
     expect(sets[2]![2]).toContain("fid=drc");
     expect(sets[2]![2]).not.toContain("fid=vb");
     expect(sets[3]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="enhanced-audio-intelligibility"/>');
