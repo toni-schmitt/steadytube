@@ -1644,6 +1644,7 @@ export class VideoResolver {
               }
               if (nextTarget.ytDlpFormatId) {
                 verifiedYtDlpFormatId = nextTarget.ytDlpFormatId;
+                ytDlpCheckedAndUnmatched = false;
               }
               if (nextTarget.url !== failedTarget.url) {
                 const digestCheck = await verifyRemoteCandidateDigests(nextTarget);
@@ -1666,6 +1667,7 @@ export class VideoResolver {
                 sawIncompatibleRefresh = true;
               }
             } else {
+              verifiedYtDlpFormatId = undefined;
               ytDlpCheckedAndUnmatched = true;
               sawIncompatibleRefresh = true;
             }
@@ -1729,6 +1731,7 @@ export class VideoResolver {
                 sawIncompatibleRefresh = true;
               }
             } else {
+              verifiedYtDlpFormatId = undefined;
               ytDlpCheckedAndUnmatched = true;
               sawIncompatibleRefresh = true;
             }
@@ -1870,7 +1873,9 @@ export class VideoResolver {
         }
 
         // Verify the real yt-dlp format_id selector (never blindly pass synthetic InnerTube IDs)
-        let verifiedYtDlpFormatId = remoteOutcome.verifiedYtDlpFormatId;
+        let verifiedYtDlpFormatId = remoteOutcome.ytDlpCheckedAndUnmatched
+          ? undefined
+          : remoteOutcome.verifiedYtDlpFormatId;
         if (!verifiedYtDlpFormatId) {
           if (!remoteOutcome.ytDlpCheckedAndUnmatched) {
             verifiedYtDlpFormatId =
@@ -2718,21 +2723,33 @@ export class VideoResolver {
     // - Video is permanently unavailable (from either Tier 1 or Tier 2)
     // - Video is members-only / paywalled and Tier 2 was disabled or its extraction threw
     // - Tier 2 ran with signed-in cookies and still failed with auth_required
+    // - Extraction timed out (from either Tier 1 or Tier 2)
     const isPermanentUnavailableAfterTier2 =
       lastError instanceof YtDlpError &&
       (lastError.kind === "unavailable" ||
         lastError.kind === "members_only" ||
         (tier2Attempted && lastError.kind === "auth_required"));
+    const isTransientTimeoutAfterTier2 =
+      lastError instanceof YtDlpError && lastError.kind === "timeout";
     const shouldSkipTier3ForKnownPaywall = sawMembersOnly && (!tier2Attempted || tier2Threw);
 
-    if (isPermanentUnavailableAfterTier2 || shouldSkipTier3ForKnownPaywall) {
-      this.logger.info("Skipping Tier 3 ephemeral buffer for unavailable/restricted video", {
-        videoId,
-        kind: lastError instanceof YtDlpError ? lastError.kind : "unknown",
-        sawMembersOnly,
-        tier2Attempted,
-        tier2Threw,
-      });
+    if (
+      isPermanentUnavailableAfterTier2 ||
+      isTransientTimeoutAfterTier2 ||
+      shouldSkipTier3ForKnownPaywall
+    ) {
+      this.logger.info(
+        isTransientTimeoutAfterTier2
+          ? "Skipping Tier 3 ephemeral buffer after extraction timeout"
+          : "Skipping Tier 3 ephemeral buffer for unavailable/restricted video",
+        {
+          videoId,
+          kind: lastError instanceof YtDlpError ? lastError.kind : "unknown",
+          sawMembersOnly,
+          tier2Attempted,
+          tier2Threw,
+        },
+      );
     } else if (maxTier >= 3 && this.config.playback.ephemeralBuffer.enabled && !this.stopped) {
       try {
         const hints = await hintsPromise;

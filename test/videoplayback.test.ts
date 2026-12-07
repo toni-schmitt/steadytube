@@ -6,10 +6,11 @@ import { EphemeralStore } from "../src/cache/ephemeral-store.ts";
 import type { AppConfig } from "../src/config.ts";
 import { noopLogger } from "../src/logger.ts";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
-import type {
-  ProgressiveDownloadHandle,
-  YtDlpRunner,
-  YtDlpVideoInfo,
+import {
+  YtDlpError,
+  type ProgressiveDownloadHandle,
+  type YtDlpRunner,
+  type YtDlpVideoInfo,
 } from "../src/media/ytdlp.ts";
 import {
   computeRepresentationRev,
@@ -4314,6 +4315,244 @@ describe("Mid-playback recovery state machine", () => {
       expect(diskAudioRes.status).toBe(206);
       expect(diskAudioRes.headers.get("content-type")).toBe("audio/webm");
       appMisc.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("mid-playback Tier 3 skips download when fresh yt-dlp lookup fails to match seeded selector", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-unmatched-selector-"));
+    try {
+      // Part A: Non-DASH target without dashRanges where fresh Step 1b listing reports a new lmt
+      // with identical byte length — must NOT download with stale selector or serve under old rev!
+      {
+        const origLen = 1000;
+        const wrongBytes = Buffer.alloc(origLen, 0xbb);
+        let extractPhase = 1;
+        let downloadCalls = 0;
+
+        const ytDlpNonDash: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            const lmt = extractPhase === 1 ? "1700000100" : "1700000200";
+            return {
+              id: videoId,
+              title: "Non-DASH Revision Drift",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origLen,
+                  url: `https://rr1---p${extractPhase}.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origLen}&lmt=${lmt}`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, _sel, outPath) {
+            downloadCalls++;
+            fs.writeFileSync(outPath, wrongBytes);
+            return outPath;
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "non-dash"), { authEnabled: false }), {
+          logger: noopLogger,
+          ytDlp: ytDlpNonDash,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes1 = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/nonDashRev1"));
+        expect(vidRes1.status).toBe(200);
+        const vidJson1 = (await vidRes1.json()) as any;
+        const muxedUrl = vidJson1.formatStreams[0].url as string;
+        expect(muxedUrl).toContain("rev=1700000100");
+
+        // Age the Tier 1 yt-dlp target so Step 1b performs a fresh yt-dlp lookup
+        const cached = app.resolver.getCached("nonDashRev1")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("18");
+        if (target?.kind === "remote") {
+          target.resolvedAt = Date.now() - 30_000;
+        }
+
+        // Upstream now serves a different revision (lmt=1700000200) of equal byte length
+        extractPhase = 2;
+        const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(503);
+        expect(downloadCalls).toBe(0);
+        expect(app.ephemeralStore.findEntriesForVideo("nonDashRev1")).toEqual([]);
+
+        // Metadata refresh was flagged so reloading video metadata surfaces the new revision
+        const vidRes2 = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/nonDashRev1"));
+        expect(vidRes2.status).toBe(200);
+        const vidJson2 = (await vidRes2.json()) as any;
+        expect(vidJson2.formatStreams[0].url).toContain("rev=1700000200");
+
+        app.stop();
+      }
+
+      // Part B: Aged Tier 1 DASH target where fresh Step 1b listing no longer matches clen
+      // must skip Tier 3 instead of downloading and discarding
+      {
+        const mp4Bytes = makeMp4StreamBytes(800);
+        let extractPhase = 1;
+        let downloadCalls = 0;
+        let progressiveCalls = 0;
+
+        const ytDlpDash: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            const clen = extractPhase === 1 ? mp4Bytes.byteLength : mp4Bytes.byteLength + 500;
+            return {
+              id: videoId,
+              title: "DASH Clen Drift",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "137",
+                  ext: "mp4",
+                  protocol: "https",
+                  container: "mp4_dash",
+                  vcodec: "avc1.640028",
+                  acodec: "none",
+                  width: 1920,
+                  height: 1080,
+                  fps: 30,
+                  tbr: 2000,
+                  filesize: clen,
+                  url: `https://rr1---p${extractPhase}.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${clen}`,
+                },
+                {
+                  format_id: "140",
+                  ext: "m4a",
+                  protocol: "https",
+                  container: "m4a_dash",
+                  vcodec: "none",
+                  acodec: "mp4a.40.2",
+                  tbr: 128,
+                  filesize: mp4Bytes.byteLength,
+                  url: `https://rr1---p${extractPhase}.googlevideo.com/videoplayback?itag=140&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, _sel, outPath) {
+            downloadCalls++;
+            fs.writeFileSync(outPath, Buffer.alloc(mp4Bytes.byteLength + 500));
+            return outPath;
+          },
+          async startProgressiveDownload() {
+            progressiveCalls++;
+            throw new Error("Should not start progressive Tier 3 when fresh lookup unmatched");
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "dash-step1b"), { authEnabled: false }), {
+          logger: noopLogger,
+          ytDlp: ytDlpDash,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/dashStep1b1"));
+        expect(vidRes.status).toBe(200);
+        const vidJson = (await vidRes.json()) as any;
+        const videoUrl = vidJson.adaptiveFormats.find((f: any) => f.itag === "137").url as string;
+
+        const cached = app.resolver.getCached("dashStep1b1")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("137");
+        if (target?.kind === "remote") {
+          target.resolvedAt = Date.now() - 30_000;
+        }
+
+        extractPhase = 2;
+        const segRes = await app.fetch(new Request(videoUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(503);
+        expect(downloadCalls).toBe(0);
+        expect(progressiveCalls).toBe(0);
+
+        app.stop();
+      }
+
+      // Part C: Aged Tier 2 target where fresh Step 2 listing no longer matches must also skip Tier 3
+      {
+        const origLen = 1000;
+        let authExtractCount = 0;
+        let downloadCalls = 0;
+
+        const ytDlpTier2: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            if (!useAuth) {
+              throw new YtDlpError("Sign in to confirm you're not a bot", "bot_check", "", 1);
+            }
+            authExtractCount++;
+            const lmt = authExtractCount === 1 ? "1700000100" : "1700000200";
+            return {
+              id: videoId,
+              title: "Tier 2 Revision Drift",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origLen,
+                  url: `https://rr1---t2p${authExtractCount}.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origLen}&lmt=${lmt}`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, _sel, outPath) {
+            downloadCalls++;
+            fs.writeFileSync(outPath, Buffer.alloc(origLen, 0xcc));
+            return outPath;
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "tier2-step2"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpTier2,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/tier2Drift1"));
+        expect(vidRes.status).toBe(200);
+        const vidJson = (await vidRes.json()) as any;
+        const muxedUrl = vidJson.formatStreams[0].url as string;
+
+        const cached = app.resolver.getCached("tier2Drift1")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("18");
+        if (target?.kind === "remote") {
+          target.resolvedAt = Date.now() - 30_000;
+        }
+
+        const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(503);
+        expect(authExtractCount).toBe(2);
+        expect(downloadCalls).toBe(0);
+        expect(app.ephemeralStore.findEntriesForVideo("tier2Drift1")).toEqual([]);
+
+        app.stop();
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

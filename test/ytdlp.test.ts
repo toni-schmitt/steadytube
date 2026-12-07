@@ -600,4 +600,74 @@ echo '{"id":"dQw4w9WgXcQ","formats":[]}'
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  test("extractVideoInfo maps extraction semaphore timeout and full queue to YtDlpError('timeout')", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-extract-queue-"));
+    try {
+      const sleepStub = path.join(tmpRoot, "stub-sleep.sh");
+      fs.writeFileSync(sleepStub, "#!/bin/sh\nexec sleep 10\n", { mode: 0o755 });
+
+      // 1) Semaphore wait timeout -> YtDlpError("timeout")
+      {
+        const cfg = makeTestConfig();
+        cfg.binaries.ytDlp = sleepStub;
+        cfg.playback.enableBgutilPot = false;
+        cfg.playback.ytDlpTimeoutMs = 120;
+        const runner = createYtDlpRunner(cfg);
+
+        const active = Array.from({ length: 4 }, (_, i) =>
+          runner.extractVideoInfo(`actWait000${i}`, { useAuth: false }).catch((err) => err),
+        );
+
+        let waitErr: unknown = null;
+        try {
+          await runner.extractVideoInfo("queuedWait1", { useAuth: false });
+        } catch (err) {
+          waitErr = err;
+        }
+        expect(waitErr).toBeInstanceOf(YtDlpError);
+        expect((waitErr as YtDlpError).kind).toBe("timeout");
+        expect((waitErr as YtDlpError).shouldEscalateToAuth).toBe(false);
+
+        runner.stop?.();
+        await runner.awaitShutdown?.(1000);
+        await Promise.allSettled(active);
+      }
+
+      // 2) Full extraction queue (4 active + 256 queued) -> immediate YtDlpError("timeout"),
+      //    while runner.stop() still rejects queued callers with kind "unknown"
+      {
+        const cfg = makeTestConfig();
+        cfg.binaries.ytDlp = sleepStub;
+        cfg.playback.enableBgutilPot = false;
+        cfg.playback.ytDlpTimeoutMs = 10_000;
+        const runner = createYtDlpRunner(cfg);
+
+        const activeAndQueued = Array.from({ length: 260 }, (_, i) =>
+          runner
+            .extractVideoInfo(`actQ${String(i).padStart(7, "0")}`, { useAuth: false })
+            .catch((err) => err),
+        );
+
+        let fullErr: unknown = null;
+        try {
+          await runner.extractVideoInfo("overflow001", { useAuth: false });
+        } catch (err) {
+          fullErr = err;
+        }
+        expect(fullErr).toBeInstanceOf(YtDlpError);
+        expect((fullErr as YtDlpError).kind).toBe("timeout");
+        expect((fullErr as YtDlpError).shouldEscalateToAuth).toBe(false);
+
+        runner.stop?.();
+        await runner.awaitShutdown?.(1000);
+        const settled = await Promise.all(activeAndQueued);
+        const queuedErr = settled[10];
+        expect(queuedErr).toBeInstanceOf(YtDlpError);
+        expect((queuedErr as YtDlpError).kind).toBe("unknown");
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });
