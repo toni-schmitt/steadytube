@@ -35,7 +35,7 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(() => store.getPathFor("../../../etc", "137", "mp4")).toThrow();
       expect(() => store.getPathFor("..", "137", "mp4")).toThrow();
       const safe = store.getPathFor("abc123XYZ99", "140-drc", "m4a");
-      expect(safe.startsWith(path.resolve(tmpDir) + path.sep)).toBe(true);
+      expect(safe.startsWith(fs.realpathSync(tmpDir) + path.sep)).toBe(true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -946,8 +946,13 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       const regularFile = path.join(tmpDir, "not-a-dir");
       fs.writeFileSync(regularFile, "file");
       expect(() => new EphemeralStore(regularFile, 10_000, 60_000)).toThrow(/not a directory.*STEADYTUBE_CACHE_DIR/);
+      // Ancestor-is-a-file (ENOTDIR) must also include the recovery guidance
+      expect(() => new EphemeralStore(path.join(regularFile, "nested"), 10_000, 60_000)).toThrow(
+        /not a directory.*STEADYTUBE_CACHE_DIR/,
+      );
 
-      // Standby on an explicit cacheDir must NOT mark or scan a replacement directory if symlink is redirected
+      // Active owner & standby bound to realpath never write/delete in a redirected symlink target,
+      // and removing the marker from an explicit cache blocks active owner & standby disk operations
       const realExplicit = path.join(tmpDir, "explicit-real");
       const otherUnmarked = path.join(tmpDir, "explicit-other");
       const explicitLink = path.join(tmpDir, "explicit-link");
@@ -963,16 +968,34 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(primary.hasExclusiveLock()).toBe(true);
       expect(standby.hasExclusiveLock()).toBe(false);
 
-      primary.close();
+      // Redirect symlink while primary is active: primary stays bound to validated realpath
       fs.unlinkSync(explicitLink);
       fs.symlinkSync(otherUnmarked, explicitLink);
-
-      expect(standby.reserveBytes("vid1:137", 100)).toBe(false);
-      expect(standby.hasExclusiveLock()).toBe(false);
+      const activePath = primary.getPathFor("vidActive", "137", "mp4");
+      expect(activePath.startsWith(fs.realpathSync(realExplicit) + path.sep)).toBe(true);
+      fs.writeFileSync(activePath, new Uint8Array(64));
+      primary.register("vidActive", "137", activePath, "video/mp4");
       expect(fs.readFileSync(victimMovie, "utf8")).toBe("keep me");
       expect(fs.existsSync(path.join(otherUnmarked, ".steadytube.cache-v1"))).toBe(false);
       expect(fs.existsSync(path.join(otherUnmarked, ".steadytube.flock"))).toBe(false);
       expect(fs.existsSync(path.join(otherUnmarked, ".steadytube.lock"))).toBe(false);
+
+      // Removing the marker from the explicit cache blocks active owner and standby admission/deletion
+      fs.unlinkSync(path.join(realExplicit, ".steadytube.cache-v1"));
+      expect(primary.hasExclusiveLock()).toBe(false);
+      expect(primary.reserveBytes("vid2:137", 100)).toBe(false);
+      expect(primary.getAvailableBudgetFor("vid2:137")).toBe(0);
+      expect(() => primary.getPathFor("vid2", "137", "mp4")).toThrow(/cache marker/);
+      expect(() => primary.register("vidActive", "137", activePath, "video/mp4")).toThrow(/cache marker/);
+      primary.delete("vidActive", "137");
+      expect(fs.existsSync(activePath)).toBe(true);
+
+      primary.close();
+      expect(() => standby.getPathFor("vidStandby", "137", "mp4")).toThrow(/cache marker/);
+      expect(standby.reserveBytes("vidStandby:137", 100)).toBe(false);
+      expect(standby.hasExclusiveLock()).toBe(false);
+      expect(fs.existsSync(path.join(realExplicit, "vidStandby"))).toBe(false);
+      expect(fs.existsSync(path.join(otherUnmarked, ".steadytube.cache-v1"))).toBe(false);
       standby.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1027,7 +1050,7 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(fs.existsSync(path.join(defaultDir, ".steadytube.cache-v1"))).toBe(false);
       defaultStore.initialize();
       expect(fs.existsSync(path.join(defaultDir, ".steadytube.cache-v1"))).toBe(true);
-      expect(defaultStore.get("dQw4w9WgXcQ", "137")?.filePath).toBe(warmMedia);
+      expect(defaultStore.get("dQw4w9WgXcQ", "137")?.filePath).toBe(fs.realpathSync(warmMedia));
       expect(fs.existsSync(expiredMedia)).toBe(false);
       expect(fs.existsSync(expiredVidDir)).toBe(false);
       expect(fs.existsSync(orphanStageDir)).toBe(false);

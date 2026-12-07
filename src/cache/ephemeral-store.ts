@@ -306,81 +306,101 @@ export class EphemeralStore {
     private readonly logger: Logger = noopLogger,
     options: EphemeralStoreOptions = {},
   ) {
-    this.resolvedBaseDir = path.resolve(this.baseDir);
     this.adoptUnmarked = Boolean(options.adoptUnmarked);
-    this.ensureOwnedCacheDir();
+    this.resolvedBaseDir = this.ensureOwnedCacheDir(path.resolve(this.baseDir));
     if (!options.deferScan) {
       this.initialize();
     }
   }
 
-  private ensureCacheMarker(): void {
-    const markerPath = path.join(this.resolvedBaseDir, CACHE_MARKER_FILENAME);
+  private hasValidOwnership(): boolean {
+    return this.adoptUnmarked || hasValidCacheMarker(this.resolvedBaseDir);
+  }
+
+  private ensureCacheMarker(targetDir = this.resolvedBaseDir): void {
+    const markerPath = path.join(targetDir, CACHE_MARKER_FILENAME);
     try {
       const fd = fs.openSync(markerPath, "wx");
       fs.closeSync(fd);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === "EEXIST" && hasValidCacheMarker(this.resolvedBaseDir)) {
+      if ((err as NodeJS.ErrnoException)?.code === "EEXIST" && hasValidCacheMarker(targetDir)) {
         return;
       }
       throw err;
     }
   }
 
-  private ensureOwnedCacheDir(): void {
+  private ensureOwnedCacheDir(configuredDir: string): string {
     const recoveryHint =
       "Point cacheDir (config.json) or STEADYTUBE_CACHE_DIR at an empty directory, or remove both settings to use the default cache directory.";
+    const notDirError = () =>
+      new Error(`Refusing cache directory path "${configuredDir}" because it is not a directory. ${recoveryHint}`);
+
     let dirExists = false;
     try {
-      const st = fs.statSync(this.resolvedBaseDir);
+      const st = fs.statSync(configuredDir);
       if (!st.isDirectory()) {
-        throw new Error(
-          `Refusing cache directory path "${this.resolvedBaseDir}" because it is not a directory. ${recoveryHint}`,
-        );
+        throw notDirError();
       }
       dirExists = true;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "ENOTDIR") {
+        throw notDirError();
+      }
+      if (code !== "ENOENT") {
         throw err;
       }
     }
 
     if (!dirExists) {
-      fs.mkdirSync(this.resolvedBaseDir, { recursive: true });
+      try {
+        fs.mkdirSync(configuredDir, { recursive: true });
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === "ENOTDIR" || code === "EEXIST") {
+          throw notDirError();
+        }
+        throw err;
+      }
     }
 
-    if (hasValidCacheMarker(this.resolvedBaseDir)) {
-      return;
+    // Bind all subsequent store I/O to the validated physical directory so redirecting a symlink
+    // later cannot steer active writers, lockfiles, or cleanup into a replacement directory.
+    const physicalDir = fs.realpathSync(configuredDir);
+
+    if (hasValidCacheMarker(physicalDir)) {
+      return physicalDir;
     }
 
     if (this.adoptUnmarked) {
       // Default cacheDir belongs to SteadyTube; defer marker creation until lock acquisition
       // so empty and populated read-only default directories behave consistently.
-      return;
+      return physicalDir;
     }
 
-    const entries = fs.readdirSync(this.resolvedBaseDir, { withFileTypes: true });
-    if (hasValidCacheMarker(this.resolvedBaseDir)) {
-      return;
+    const entries = fs.readdirSync(physicalDir, { withFileTypes: true });
+    if (hasValidCacheMarker(physicalDir)) {
+      return physicalDir;
     }
 
     const isEmpty = entries.every((entry) => entry.isFile() && entry.name === ".DS_Store");
     if (isEmpty) {
-      this.ensureCacheMarker();
-      return;
+      this.ensureCacheMarker(physicalDir);
+      return physicalDir;
     }
 
-    if (hasValidCacheMarker(this.resolvedBaseDir)) {
-      return;
+    if (hasValidCacheMarker(physicalDir)) {
+      return physicalDir;
     }
 
     throw new Error(
-      `Refusing to use non-empty cache directory "${this.resolvedBaseDir}" without a SteadyTube cache marker (${CACHE_MARKER_FILENAME}). ${recoveryHint}`,
+      `Refusing to use non-empty cache directory "${configuredDir}" without a SteadyTube cache marker (${CACHE_MARKER_FILENAME}). ${recoveryHint}`,
     );
   }
 
   hasExclusiveLock(): boolean {
-    return this.ownsCleanupLock && !this.closed;
+    return this.ownsCleanupLock && !this.closed && this.hasValidOwnership();
   }
 
   isClosed(): boolean {
@@ -426,8 +446,7 @@ export class EphemeralStore {
   }
 
   private tryAcquireCleanupLock(isInitialScan = false): boolean {
-    if (this.closed) return false;
-    if (!this.adoptUnmarked && !hasValidCacheMarker(this.resolvedBaseDir)) {
+    if (this.closed || !this.hasValidOwnership()) {
       return false;
     }
     if (this.ownsCleanupLock) return true;
@@ -442,7 +461,7 @@ export class EphemeralStore {
     const payload = JSON.stringify({ pid: process.pid, lockId: this.lockId, ts: Date.now() });
 
     const finalizeOwnership = (heldFd: number | null): boolean => {
-      if (!this.adoptUnmarked && !hasValidCacheMarker(this.resolvedBaseDir)) {
+      if (!this.hasValidOwnership()) {
         try {
           if (fs.existsSync(lockPath)) {
             const raw = fs.readFileSync(lockPath, "utf8");
@@ -669,6 +688,9 @@ export class EphemeralStore {
   }
 
   getPathFor(videoId: string, formatId: string, ext: string): string {
+    if (!this.hasValidOwnership()) {
+      throw new Error(`Refusing cache path without valid SteadyTube cache marker: ${this.resolvedBaseDir}`);
+    }
     const safeVideo = sanitizeSegment(videoId, "videoId");
     const safeFormat = sanitizeSegment(formatId, "formatId");
     const safeExt = ext.replace(/^\./, "").replace(/[^A-Za-z0-9]/g, "").slice(0, 12) || "bin";
@@ -698,13 +720,13 @@ export class EphemeralStore {
         for (const entry of retired) {
           this.retiredPaths.delete(entry.filePath);
           if (liveEntry && liveEntry.filePath === entry.filePath) continue;
-          if (this.ownsCleanupLock) {
+          if (this.ownsCleanupLock && this.hasValidOwnership()) {
             if (!unlinkWithMetaSidecar(entry.filePath)) {
               this.failedUnlinkEntries.set(entry.filePath, entry);
             }
           }
         }
-        if (this.ownsCleanupLock) {
+        if (this.ownsCleanupLock && this.hasValidOwnership()) {
           this.pruneEmptySubdirs();
         }
       }
@@ -753,7 +775,7 @@ export class EphemeralStore {
    * evict or over-subscribe the primary daemon's cache.
    */
   reserveBytes(key: string, bytes: number): boolean {
-    if (this.closed) return false;
+    if (this.closed || !this.hasValidOwnership()) return false;
     if (!this.ownsCleanupLock && !this.tryAcquireCleanupLock()) {
       return false;
     }
@@ -810,7 +832,7 @@ export class EphemeralStore {
    * entries, retired pinned entries, and other active reservations.
    */
   getAvailableBudgetFor(key: string): number {
-    if (this.closed) return 0;
+    if (this.closed || !this.hasValidOwnership()) return 0;
     if (!this.ownsCleanupLock && !this.tryAcquireCleanupLock()) {
       return 0;
     }
@@ -835,6 +857,9 @@ export class EphemeralStore {
     if (this.closed) {
       throw new Error("EphemeralStore is closed");
     }
+    if (!this.hasValidOwnership()) {
+      throw new Error(`Refusing to register cache entry without valid SteadyTube cache marker: ${this.resolvedBaseDir}`);
+    }
     const safePath = this.assertContainedPath(filePath);
     if (this.retiredPaths.has(safePath)) {
       throw new Error(`Refusing to re-register retired cache path: ${safePath}`);
@@ -849,7 +874,7 @@ export class EphemeralStore {
         list.push(prev);
         this.retiredEntriesByKey.set(key, list);
         this.retiredPaths.add(prev.filePath);
-      } else if (this.ownsCleanupLock) {
+      } else if (this.ownsCleanupLock && this.hasValidOwnership()) {
         // Unpinned replacement at a different path: unlink previous file so it is never orphaned
         this.removeEntry(key, prev);
       }
@@ -859,7 +884,7 @@ export class EphemeralStore {
       mimeType,
       ...(meta ?? {}),
     };
-    if (this.ownsCleanupLock) {
+    if (this.ownsCleanupLock && this.hasValidOwnership()) {
       writeMetaSidecar(safePath, mergedMeta);
     }
     const entry: EphemeralFileEntry = {
@@ -1382,7 +1407,7 @@ export class EphemeralStore {
 
   cleanup(extraReservedBytes = this.getReservedBytes()): { removedCount: number; freedBytes: number } {
     // Never evict or unlink files from disk unless this instance owns the exclusive cacheDir lock.
-    if (!this.ownsCleanupLock || this.closed || (!this.adoptUnmarked && !hasValidCacheMarker(this.resolvedBaseDir))) {
+    if (!this.ownsCleanupLock || this.closed || !this.hasValidOwnership()) {
       return { removedCount: 0, freedBytes: 0 };
     }
     const now = Date.now();
@@ -1453,7 +1478,7 @@ export class EphemeralStore {
 
   private removeEntry(key: string, entry: EphemeralFileEntry): number {
     this.entries.delete(key);
-    if (!this.ownsCleanupLock) {
+    if (!this.ownsCleanupLock || !this.hasValidOwnership()) {
       return 0;
     }
     if (!unlinkWithMetaSidecar(entry.filePath)) {
@@ -1469,7 +1494,7 @@ export class EphemeralStore {
   }
 
   private scanExistingFiles(): void {
-    if (!this.adoptUnmarked && !hasValidCacheMarker(this.resolvedBaseDir)) {
+    if (!this.hasValidOwnership()) {
       this.logger.warn("Cache ownership marker missing before startup scan; skipping scan and lock acquisition", {
         baseDir: this.resolvedBaseDir,
       });
@@ -1489,7 +1514,7 @@ export class EphemeralStore {
   }
 
   private performDiskScan(canCleanStaging: boolean, preservePinnedExisting: boolean): void {
-    if (!this.adoptUnmarked && !hasValidCacheMarker(this.resolvedBaseDir)) {
+    if (!this.hasValidOwnership()) {
       return;
     }
     if (preservePinnedExisting) {
@@ -1647,6 +1672,7 @@ export class EphemeralStore {
   }
 
   private pruneEmptySubdirs(): void {
+    if (!this.hasValidOwnership()) return;
     try {
       const dirents = fs.readdirSync(this.resolvedBaseDir, { withFileTypes: true });
       for (const d of dirents) {

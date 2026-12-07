@@ -2926,7 +2926,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     }
   });
 
-  test("createApp adopts unmarked default cacheDir while refusing explicit non-empty unmarked cacheDir", () => {
+  test("createApp adopts unmarked default cacheDir while refusing explicit non-empty unmarked cacheDir", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-default-vs-explicit-"));
     try {
       // 1) Explicitly configured non-empty unmarked cacheDir is refused without deleting files
@@ -2968,9 +2968,29 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       );
       expect(app.config.cacheDir).toBe(legacyDefaultDir);
       expect(fs.existsSync(path.join(legacyDefaultDir, ".steadytube.cache-v1"))).toBe(true);
-      expect(app.ephemeralStore.get("dQw4w9WgXcQ", "137")?.filePath).toBe(warmMedia);
+      expect(app.ephemeralStore.get("dQw4w9WgXcQ", "137")?.filePath).toBe(fs.realpathSync(warmMedia));
       expect(fs.existsSync(rssPath)).toBe(true);
       app.stop();
+
+      // 3) Symlinked explicit cacheDir binds RSS persistence to the validated realpath
+      const realLinkedDir = path.join(tmpDir, "linked-real");
+      const redirectedTarget = path.join(tmpDir, "linked-other");
+      const cacheLink = path.join(tmpDir, "linked-cache");
+      fs.mkdirSync(realLinkedDir, { recursive: true });
+      fs.mkdirSync(redirectedTarget, { recursive: true });
+      fs.symlinkSync(realLinkedDir, cacheLink);
+
+      const linkedApp = createApp(makeTestConfig(cacheLink, false), {
+        logger: noopLogger,
+        fetchFn: async () => new Response("<feed/>", { status: 200 }),
+        innertube: makeMockInnertube(),
+      });
+      expect((await linkedApp.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULFbound00001"))).status).toBe(200);
+      fs.unlinkSync(cacheLink);
+      fs.symlinkSync(redirectedTarget, cacheLink);
+      linkedApp.stop();
+      expect(fs.existsSync(path.join(realLinkedDir, "rss-families.json"))).toBe(true);
+      expect(fs.existsSync(path.join(redirectedTarget, "rss-families.json"))).toBe(false);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
