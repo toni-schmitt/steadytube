@@ -4869,6 +4869,151 @@ describe("Mid-playback recovery state machine", () => {
       expect(tier3Audio?.language).toBeUndefined();
       expect(tier3Audio?.audioRoles).toBeUndefined();
       appTier3.stop();
+
+      // 6) Hint safety: conflicting same-language hints probe instead of colliding, URL clen mismatches probe,
+      // and URL-only xtags drc=1 hints validate cleanly without probing
+      const hintProbedUrls: string[] = [];
+      const probedMp4A = makeMp4StreamBytes(500); // init 0-231, index 232-303
+      const probedMp4B = makeGlobalSidxMp4Bytes(200); // init 0-151, index 152-195
+      const hintSafetyInnertube = {
+        async getClient() {
+          return {
+            async getInfo() {
+              return {
+                streaming_data: {
+                  adaptive_formats: [
+                    { itag: 137, init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
+                    // Conflicting same-language hints (original vs secondary with different byte ranges)
+                    { itag: 140, language: "en", audio_track: { id: "en.4" }, init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
+                    { itag: 140, language: "en", audio_track: { id: "en.6" }, init_range: { start: 0, end: 180 }, index_range: { start: 181, end: 250 } },
+                    // Hint whose clen is only in URL query string (1000 bytes, mismatches 900-byte yt-dlp stream)
+                    {
+                      itag: 140,
+                      audio_track: { id: "fr.3" },
+                      init_range: { start: 0, end: 199 },
+                      index_range: { start: 200, end: 271 },
+                      url: "https://rr1---it.googlevideo.com/videoplayback?itag=140&clen=1000",
+                    },
+                    // Hint whose DRC flag is only in URL xtags (drc=1)
+                    {
+                      itag: 140,
+                      language: "es",
+                      init_range: { start: 0, end: 210 },
+                      index_range: { start: 211, end: 280 },
+                      url: "https://rr1---it.googlevideo.com/videoplayback?itag=140&xtags=acont%3Ddubbed%3Adrc%3D1%3Alang%3Des",
+                    },
+                  ],
+                },
+                basic_info: {},
+                watch_next_feed: [],
+              };
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
+
+      const hintSafetyYtDlp: YtDlpRunner = {
+        async isBgutilAvailable() { return false; },
+        async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+          return {
+            id: videoId,
+            title: "Hint Safety Video",
+            duration: 120,
+            formats: [
+              {
+                format_id: "137",
+                ext: "mp4",
+                protocol: "https",
+                container: "mp4_dash",
+                vcodec: "avc1.640028",
+                acodec: "none",
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                tbr: 2000,
+                filesize: mp4Bytes.byteLength,
+                url: `https://rr1---sn-test.googlevideo.com/videoplayback?itag=137&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+              },
+              {
+                format_id: "140-en-orig",
+                ext: "m4a",
+                protocol: "https",
+                container: "m4a_dash",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                tbr: 128,
+                language: "en",
+                filesize: probedMp4A.byteLength,
+                url: `https://rr1---sn-en-orig.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=${probedMp4A.byteLength}&xtags=acont%3Doriginal%3Alang%3Den`,
+              },
+              {
+                format_id: "140-en-sec",
+                ext: "m4a",
+                protocol: "https",
+                container: "m4a_dash",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                tbr: 128,
+                language: "en",
+                filesize: probedMp4A.byteLength,
+                url: `https://rr1---sn-en-sec.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=${probedMp4A.byteLength}&xtags=acont%3Dsecondary%3Alang%3Den`,
+              },
+              {
+                format_id: "140-fr-900",
+                ext: "m4a",
+                protocol: "https",
+                container: "m4a_dash",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                tbr: 128,
+                language: "fr",
+                filesize: 900,
+                url: "https://rr1---sn-fr-900.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=900&xtags=acont%3Ddubbed%3Alang%3Dfr",
+              },
+              {
+                format_id: "140-drc-es",
+                ext: "m4a",
+                protocol: "https",
+                container: "m4a_dash",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                tbr: 128,
+                language: "es",
+                filesize: mp4Bytes.byteLength,
+                url: `https://rr1---sn-es-drc.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}&xtags=acont%3Ddubbed%3Adrc%3D1%3Alang%3Des`,
+              },
+            ],
+          };
+        },
+        async downloadFormat() { throw new Error("unused"); },
+      };
+
+      const appHintSafety = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+        logger: noopLogger,
+        ytDlp: hintSafetyYtDlp,
+        innertube: hintSafetyInnertube,
+        fetchRawFn: async (url) => {
+          const u = String(url);
+          hintProbedUrls.push(u);
+          const body = u.includes("sn-en-orig") ? probedMp4A : probedMp4B;
+          return new Response(body, {
+            status: 206,
+            headers: { "Content-Range": `bytes 0-${body.byteLength - 1}/${body.byteLength}` },
+          });
+        },
+      });
+      const hsMpd = await (await appHintSafety.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang07"))).text();
+      expect(hintProbedUrls.some((u) => u.includes("sn-en-orig"))).toBe(true);
+      expect(hintProbedUrls.some((u) => u.includes("sn-en-sec"))).toBe(true);
+      expect(hintProbedUrls.some((u) => u.includes("sn-fr-900"))).toBe(true);
+      expect(hintProbedUrls.some((u) => u.includes("sn-es-drc"))).toBe(false);
+      expect(hsMpd).toContain("fid=140-en-orig");
+      expect(hsMpd).toContain("fid=140-en-sec");
+      expect(hsMpd).toContain("fid=140-fr-900");
+      expect(hsMpd).toContain("fid=140-drc-es");
+      expect(hsMpd).toContain('indexRange="211-280"');
+      appHintSafety.stop();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

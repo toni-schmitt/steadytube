@@ -3296,7 +3296,12 @@ export class VideoResolver {
         }
       }
       if (streaming && Array.isArray(streaming.adaptive_formats)) {
-        const seenStdLangsByItag = new Map<number, Set<string>>();
+        const conflictingRangeKeys = new Set<string>();
+        const seenStdHintByItag = new Map<
+          number,
+          { sig: string; init: string; index: string; clen?: number }
+        >();
+        const conflictingItags = new Set<number>();
         for (const fmt of streaming.adaptive_formats) {
           const itag = Number(fmt.itag);
           if (!itag) continue;
@@ -3312,18 +3317,9 @@ export class VideoResolver {
               Number.isFinite(indexStart) &&
               Number.isFinite(indexEnd)
             ) {
-              const rangeObj: HintedRange = {
-                init: `${initStart}-${initEnd}`,
-                index: `${indexStart}-${indexEnd}`,
-                initStart,
-                initEnd,
-                indexStart,
-                indexEnd,
-                clen: Number(fmt.content_length) || undefined,
-                isDrc: Boolean(fmt.is_drc),
-              };
+              const hintUrlMeta = extractUrlMeta(fmt.url, 0);
               const hintXtags =
-                extractUrlMeta(fmt.url, 0).xtags || (typeof fmt.xtags === "string" ? fmt.xtags : null);
+                hintUrlMeta.xtags || (typeof fmt.xtags === "string" ? fmt.xtags : null);
               const hintMeta = resolveAudioTrackMeta({
                 language: fmt.language,
                 audioTrackId: fmt.audio_track?.id,
@@ -3338,25 +3334,66 @@ export class VideoResolver {
                 isSecondary: fmt.is_secondary,
                 isOriginal: fmt.is_original,
               });
+              const rangeObj: HintedRange = {
+                init: `${initStart}-${initEnd}`,
+                index: `${indexStart}-${indexEnd}`,
+                initStart,
+                initEnd,
+                indexStart,
+                indexEnd,
+                clen: Number(fmt.content_length) || hintUrlMeta.clen || undefined,
+                isDrc: hintMeta.isDrc,
+              };
               const key = makeRangeKey(
                 itag,
                 hintMeta.isDrc,
                 hintMeta.language,
                 hintMeta.rangeVariant,
               );
-              empty.rangesByKey.set(key, rangeObj);
-              if (!hintMeta.isDrc) {
-                const langs = seenStdLangsByItag.get(itag) ?? new Set<string>();
-                langs.add(
-                  `${(hintMeta.language || "").toLowerCase()}:${hintMeta.rangeVariant || ""}`,
-                );
-                seenStdLangsByItag.set(itag, langs);
-                if (langs.size > 1) {
-                  empty.rangesByItag.delete(itag);
+              if (!conflictingRangeKeys.has(key)) {
+                const prev = empty.rangesByKey.get(key);
+                if (prev) {
+                  if (
+                    prev.init !== rangeObj.init ||
+                    prev.index !== rangeObj.index ||
+                    prev.clen !== rangeObj.clen
+                  ) {
+                    empty.rangesByKey.delete(key);
+                    conflictingRangeKeys.add(key);
+                  }
                 } else {
-                  empty.rangesByItag.set(itag, rangeObj);
+                  empty.rangesByKey.set(key, rangeObj);
                 }
-              } else if (!empty.rangesByItag.has(itag) && !seenStdLangsByItag.has(itag)) {
+              }
+              if (!hintMeta.isDrc) {
+                const sig = `${(hintMeta.language || "").toLowerCase()}:${hintMeta.rangeVariant || ""}:${hintMeta.audioTrackId || ""}`;
+                if (!conflictingItags.has(itag)) {
+                  const prevItag = seenStdHintByItag.get(itag);
+                  if (prevItag) {
+                    if (
+                      prevItag.sig !== sig ||
+                      prevItag.init !== rangeObj.init ||
+                      prevItag.index !== rangeObj.index ||
+                      prevItag.clen !== rangeObj.clen
+                    ) {
+                      empty.rangesByItag.delete(itag);
+                      conflictingItags.add(itag);
+                    }
+                  } else {
+                    seenStdHintByItag.set(itag, {
+                      sig,
+                      init: rangeObj.init,
+                      index: rangeObj.index,
+                      clen: rangeObj.clen,
+                    });
+                    empty.rangesByItag.set(itag, rangeObj);
+                  }
+                }
+              } else if (
+                !empty.rangesByItag.has(itag) &&
+                !seenStdHintByItag.has(itag) &&
+                !conflictingItags.has(itag)
+              ) {
                 empty.rangesByItag.set(itag, rangeObj);
               }
             }
