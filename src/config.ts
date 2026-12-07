@@ -86,6 +86,185 @@ export interface PartialAppConfig {
 }
 
 const APP_NAME = "steadytube";
+const VALID_LOG_LEVELS = new Set<string>(["debug", "info", "warn", "error"]);
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+type JsonObject = Record<string, unknown>;
+
+function isPlainObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function invalidFileValue(setting: string, configPath: string, reason: string): Error {
+  return new Error(`Invalid config value for "${setting}" in ${configPath}: ${reason}`);
+}
+
+function invalidEnvValue(setting: string, envVar: string, reason: string): Error {
+  return new Error(`Invalid value for "${setting}" from environment variable ${envVar}: ${reason}`);
+}
+
+function readOptionalObject(
+  obj: JsonObject | undefined,
+  key: string,
+  setting: string,
+  configPath: string,
+): JsonObject | undefined {
+  const value = obj?.[key];
+  if (value === undefined) return undefined;
+  if (!isPlainObject(value)) {
+    throw invalidFileValue(setting, configPath, "expected a JSON object");
+  }
+  return value;
+}
+
+function readOptionalBoolean(
+  obj: JsonObject | undefined,
+  key: string,
+  setting: string,
+  configPath: string,
+): boolean | undefined {
+  const value = obj?.[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "boolean") {
+    throw invalidFileValue(setting, configPath, "expected a boolean");
+  }
+  return value;
+}
+
+function readOptionalString(
+  obj: JsonObject | undefined,
+  key: string,
+  setting: string,
+  configPath: string,
+  allowEmpty = false,
+): string | undefined {
+  const value = obj?.[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") {
+    throw invalidFileValue(setting, configPath, "expected a string");
+  }
+  if (!allowEmpty && value.trim() === "") {
+    throw invalidFileValue(setting, configPath, "expected a non-empty string");
+  }
+  return value;
+}
+
+function readOptionalNullableString(
+  obj: JsonObject | undefined,
+  key: string,
+  setting: string,
+  configPath: string,
+): string | null | undefined {
+  const value = obj?.[key];
+  if (value === undefined || value === null) return value;
+  if (typeof value !== "string" || value.trim() === "") {
+    throw invalidFileValue(setting, configPath, "expected a non-empty string or null");
+  }
+  return value;
+}
+
+function readOptionalInt(
+  obj: JsonObject | undefined,
+  key: string,
+  setting: string,
+  configPath: string,
+  min: number,
+  max = Number.MAX_SAFE_INTEGER,
+): number | undefined {
+  const value = obj?.[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+    const expected =
+      max === Number.MAX_SAFE_INTEGER
+        ? `an integer >= ${min}`
+        : `an integer between ${min} and ${max}`;
+    throw invalidFileValue(setting, configPath, `expected ${expected}`);
+  }
+  return value === 0 ? 0 : value;
+}
+
+function readOptionalLogLevel(
+  obj: JsonObject | undefined,
+  key: string,
+  setting: string,
+  configPath: string,
+): LogLevel | undefined {
+  const value = obj?.[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !VALID_LOG_LEVELS.has(value)) {
+    throw invalidFileValue(setting, configPath, 'expected one of "debug", "info", "warn", "error"');
+  }
+  return value as LogLevel;
+}
+
+function readOptionalHttpUrl(
+  obj: JsonObject | undefined,
+  key: string,
+  setting: string,
+  configPath: string,
+): string | undefined {
+  const value = readOptionalString(obj, key, setting, configPath, true);
+  if (value === undefined || value === "") return value;
+  const trimmed = value.trim();
+  if (trimmed === "") {
+    throw invalidFileValue(setting, configPath, "expected a valid http(s) URL or empty string");
+  }
+  if (!/^https?:\/\/[^/\\]/i.test(trimmed)) {
+    throw invalidFileValue(setting, configPath, "expected a valid http(s) URL");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw invalidFileValue(setting, configPath, "expected a valid http(s) URL");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw invalidFileValue(setting, configPath, "expected a valid http(s) URL");
+  }
+  return trimmed;
+}
+
+function readEnvNonEmptyString(envVar: string, setting: string): string | undefined {
+  const raw = process.env[envVar];
+  if (raw === undefined || raw === "") return undefined;
+  if (raw.trim() === "") {
+    throw invalidEnvValue(setting, envVar, "expected a non-empty string");
+  }
+  return raw;
+}
+
+function readEnvBoolean(envVar: string, setting: string): boolean | undefined {
+  const raw = process.env[envVar];
+  if (raw === undefined || raw === "") return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "1" || normalized === "true") return true;
+  if (normalized === "0" || normalized === "false") return false;
+  throw invalidEnvValue(setting, envVar, 'expected "true", "false", "1", or "0"');
+}
+
+function readEnvPort(envVar: string, setting: string): number | undefined {
+  const raw = process.env[envVar];
+  if (raw === undefined || raw === "") return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw invalidEnvValue(setting, envVar, "expected an integer between 1 and 65535");
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw invalidEnvValue(setting, envVar, "expected an integer between 1 and 65535");
+  }
+  return parsed;
+}
+
+function readEnvLogLevel(envVar: string, setting: string): LogLevel | undefined {
+  const raw = process.env[envVar];
+  if (raw === undefined || raw === "") return undefined;
+  const trimmed = raw.trim();
+  if (!VALID_LOG_LEVELS.has(trimmed)) {
+    throw invalidEnvValue(setting, envVar, 'expected one of "debug", "info", "warn", "error"');
+  }
+  return trimmed as LogLevel;
+}
 
 export function getDefaultConfigPath(): string {
   const xdgConfig = process.env.XDG_CONFIG_HOME;
@@ -137,10 +316,12 @@ function isExecutable(filePath: string): boolean {
 
 export function resolveBinary(name: string, configured?: string | null): string | null {
   if (configured === null) return null;
-  if (configured && configured.trim() !== "") {
-    const expanded = expandHome(configured.trim());
+  if (configured !== undefined) {
+    const trimmed = configured.trim();
+    if (trimmed === "") return null;
+    const expanded = expandHome(trimmed);
     if (expanded.includes("/")) {
-      return expanded;
+      return isExecutable(expanded) ? expanded : null;
     }
     name = expanded;
   }
@@ -170,63 +351,139 @@ export function resolveBinary(name: string, configured?: string | null): string 
 
 export function loadConfig(overridePath?: string): AppConfig {
   const configPath = expandHome(
-    overridePath || process.env.STEADYTUBE_CONFIG || getDefaultConfigPath(),
+    overridePath || readEnvNonEmptyString("STEADYTUBE_CONFIG", "configPath") || getDefaultConfigPath(),
   );
 
-  let fileConfig: PartialAppConfig = {};
+  let fileConfig: JsonObject = {};
   if (fs.existsSync(configPath)) {
+    let parsed: unknown;
     try {
       const raw = fs.readFileSync(configPath, "utf8");
-      fileConfig = JSON.parse(raw) as PartialAppConfig;
+      parsed = JSON.parse(raw);
     } catch (err) {
       throw new Error(
         `Failed to parse config file at ${configPath}: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+    if (!isPlainObject(parsed)) {
+      throw new Error(`Invalid config file at ${configPath}: expected a JSON object`);
+    }
+    fileConfig = parsed;
   }
 
-  const host = process.env.STEADYTUBE_HOST || fileConfig.host || "127.0.0.1";
+  const envHost = readEnvNonEmptyString("STEADYTUBE_HOST", "host");
+  const host = (
+    envHost ??
+    readOptionalString(fileConfig, "host", "host", configPath) ??
+    "127.0.0.1"
+  ).trim();
+
+  const envAllowRemoteBind = readEnvBoolean("STEADYTUBE_ALLOW_REMOTE_BIND", "allowRemoteBind");
   const allowRemoteBind =
-    process.env.STEADYTUBE_ALLOW_REMOTE_BIND === "1" ||
-    process.env.STEADYTUBE_ALLOW_REMOTE_BIND === "true" ||
-    Boolean(fileConfig.allowRemoteBind);
+    envAllowRemoteBind ??
+    readOptionalBoolean(fileConfig, "allowRemoteBind", "allowRemoteBind", configPath) ??
+    false;
+
   const isLoopbackHost =
     host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
   if (!isLoopbackHost && !allowRemoteBind) {
+    if (envAllowRemoteBind === false) {
+      throw new Error(
+        `Refusing non-loopback bind host "${host}" because STEADYTUBE_ALLOW_REMOTE_BIND disables remote binding. Set STEADYTUBE_ALLOW_REMOTE_BIND=1, or unset it and set allowRemoteBind: true in config.json.`,
+      );
+    }
     throw new Error(
       `Refusing non-loopback bind host "${host}". Set allowRemoteBind: true in config.json or STEADYTUBE_ALLOW_REMOTE_BIND=1 to override.`,
     );
   }
-  const envPort = process.env.STEADYTUBE_PORT ? Number(process.env.STEADYTUBE_PORT) : undefined;
-  const port = envPort && Number.isInteger(envPort) && envPort > 0 && envPort <= 65535
-    ? envPort
-    : (fileConfig.port ?? 8787);
 
-  const logLevel = (process.env.STEADYTUBE_LOG_LEVEL as LogLevel | undefined)
-    || fileConfig.logLevel
-    || "info";
+  const envPort = readEnvPort("STEADYTUBE_PORT", "port");
+  const port = envPort ?? readOptionalInt(fileConfig, "port", "port", configPath, 1, 65535) ?? 8787;
 
-  const explicitCacheDir = process.env.STEADYTUBE_CACHE_DIR || fileConfig.cacheDir;
-  const cacheDir = expandHome(explicitCacheDir || getDefaultCacheDir());
-  const cacheDirIsDefault = !explicitCacheDir;
+  const envLogLevel = readEnvLogLevel("STEADYTUBE_LOG_LEVEL", "logLevel");
+  const logLevel =
+    envLogLevel ?? readOptionalLogLevel(fileConfig, "logLevel", "logLevel", configPath) ?? "info";
+
+  const envCacheDir = readEnvNonEmptyString("STEADYTUBE_CACHE_DIR", "cacheDir");
+  const configuredCacheDir =
+    envCacheDir ?? readOptionalString(fileConfig, "cacheDir", "cacheDir", configPath);
+  const cacheDir = expandHome(configuredCacheDir ?? getDefaultCacheDir());
+  const cacheDirIsDefault = configuredCacheDir === undefined;
+
+  const envLogDir = readEnvNonEmptyString("STEADYTUBE_LOG_DIR", "logDir");
   const logDir = expandHome(
-    process.env.STEADYTUBE_LOG_DIR || fileConfig.logDir || getDefaultLogDir(),
+    envLogDir ??
+      readOptionalString(fileConfig, "logDir", "logDir", configPath) ??
+      getDefaultLogDir(),
   );
 
-  const ytDlp = resolveBinary("yt-dlp", fileConfig.binaries?.ytDlp) || "yt-dlp";
-  const deno = resolveBinary("deno", fileConfig.binaries?.deno);
-  const ffmpeg = resolveBinary("ffmpeg", fileConfig.binaries?.ffmpeg);
+  const binariesFile = readOptionalObject(fileConfig, "binaries", "binaries", configPath);
+  const configuredYtDlp = readOptionalString(binariesFile, "ytDlp", "binaries.ytDlp", configPath);
+  const configuredDeno = readOptionalNullableString(binariesFile, "deno", "binaries.deno", configPath);
+  const configuredFfmpeg = readOptionalNullableString(binariesFile, "ffmpeg", "binaries.ffmpeg", configPath);
 
-  const authFile = fileConfig.playback?.authFallback;
+  const resolvedYtDlp = resolveBinary("yt-dlp", configuredYtDlp);
+  if (configuredYtDlp !== undefined && resolvedYtDlp === null) {
+    throw invalidFileValue("binaries.ytDlp", configPath, `executable not found for "${configuredYtDlp}"`);
+  }
+  const ytDlp = resolvedYtDlp || "yt-dlp";
+
+  const deno = resolveBinary("deno", configuredDeno);
+  if (typeof configuredDeno === "string" && configuredDeno.trim() !== "deno" && deno === null) {
+    throw invalidFileValue("binaries.deno", configPath, `executable not found for "${configuredDeno}"`);
+  }
+
+  const ffmpeg = resolveBinary("ffmpeg", configuredFfmpeg);
+  if (typeof configuredFfmpeg === "string" && configuredFfmpeg.trim() !== "ffmpeg" && ffmpeg === null) {
+    throw invalidFileValue("binaries.ffmpeg", configPath, `executable not found for "${configuredFfmpeg}"`);
+  }
+
+  const playbackFile = readOptionalObject(fileConfig, "playback", "playback", configPath);
+  const authFile = readOptionalObject(
+    playbackFile,
+    "authFallback",
+    "playback.authFallback",
+    configPath,
+  );
+  const fileCookiesFromBrowser = readOptionalString(
+    authFile,
+    "cookiesFromBrowser",
+    "playback.authFallback.cookiesFromBrowser",
+    configPath,
+  );
+  const fileAuthEnabled = readOptionalBoolean(
+    authFile,
+    "enabled",
+    "playback.authFallback.enabled",
+    configPath,
+  );
+
   const envFirefoxProfile = process.env.STEADYTUBE_FIREFOX_PROFILE;
-  const firefoxProfile = (envFirefoxProfile ?? authFile?.firefoxProfile ?? "").trim();
-  const cookiesFromBrowser = (authFile?.cookiesFromBrowser || "firefox").trim();
+  const firefoxProfile = (
+    envFirefoxProfile ??
+    readOptionalString(
+      authFile,
+      "firefoxProfile",
+      "playback.authFallback.firefoxProfile",
+      configPath,
+      true,
+    ) ??
+    ""
+  ).trim();
+  const cookiesFromBrowser = (fileCookiesFromBrowser ?? "firefox").trim();
   // Auto-enable auth fallback when firefoxProfile is explicitly provided unless enabled is explicitly false
-  const authEnabled = authFile?.enabled !== undefined
-    ? Boolean(authFile.enabled && firefoxProfile.length > 0)
+  const authEnabled = fileAuthEnabled !== undefined
+    ? fileAuthEnabled && firefoxProfile.length > 0
     : firefoxProfile.length > 0;
 
-  const ephemFile = fileConfig.playback?.ephemeralBuffer;
+  const ephemFile = readOptionalObject(
+    playbackFile,
+    "ephemeralBuffer",
+    "playback.ephemeralBuffer",
+    configPath,
+  );
+  const rssFile = readOptionalObject(fileConfig, "rss", "rss", configPath);
+  const thumbsFile = readOptionalObject(fileConfig, "thumbnails", "thumbnails", configPath);
 
   return {
     host,
@@ -243,32 +500,115 @@ export function loadConfig(overridePath?: string): AppConfig {
       ffmpeg,
     },
     playback: {
-      videoCacheTtlSec: fileConfig.playback?.videoCacheTtlSec ?? 1800,
-      ytDlpTimeoutMs: fileConfig.playback?.ytDlpTimeoutMs ?? 25_000,
-      streamStallTimeoutMs: fileConfig.playback?.streamStallTimeoutMs ?? 15_000,
-      bgutilPotUrl: fileConfig.playback?.bgutilPotUrl ?? "http://127.0.0.1:4416",
-      enableBgutilPot: fileConfig.playback?.enableBgutilPot ?? true,
+      videoCacheTtlSec: readOptionalInt(
+        playbackFile,
+        "videoCacheTtlSec",
+        "playback.videoCacheTtlSec",
+        configPath,
+        1,
+      ) ?? 1800,
+      ytDlpTimeoutMs: readOptionalInt(
+        playbackFile,
+        "ytDlpTimeoutMs",
+        "playback.ytDlpTimeoutMs",
+        configPath,
+        1,
+        MAX_TIMEOUT_MS,
+      ) ?? 25_000,
+      streamStallTimeoutMs: readOptionalInt(
+        playbackFile,
+        "streamStallTimeoutMs",
+        "playback.streamStallTimeoutMs",
+        configPath,
+        1,
+        MAX_TIMEOUT_MS,
+      ) ?? 15_000,
+      bgutilPotUrl: readOptionalHttpUrl(
+        playbackFile,
+        "bgutilPotUrl",
+        "playback.bgutilPotUrl",
+        configPath,
+      ) ?? "http://127.0.0.1:4416",
+      enableBgutilPot: readOptionalBoolean(
+        playbackFile,
+        "enableBgutilPot",
+        "playback.enableBgutilPot",
+        configPath,
+      ) ?? true,
       authFallback: {
         enabled: authEnabled,
         cookiesFromBrowser,
         firefoxProfile,
       },
       ephemeralBuffer: {
-        enabled: ephemFile?.enabled ?? true,
-        maxCacheBytes: ephemFile?.maxCacheBytes ?? 2 * 1024 * 1024 * 1024, // 2 GiB
-        ttlSeconds: ephemFile?.ttlSeconds ?? 3600,
-        maxFormatHeight: ephemFile?.maxFormatHeight ?? 1080,
+        enabled: readOptionalBoolean(
+          ephemFile,
+          "enabled",
+          "playback.ephemeralBuffer.enabled",
+          configPath,
+        ) ?? true,
+        maxCacheBytes: readOptionalInt(
+          ephemFile,
+          "maxCacheBytes",
+          "playback.ephemeralBuffer.maxCacheBytes",
+          configPath,
+          1,
+        ) ?? 2 * 1024 * 1024 * 1024, // 2 GiB
+        ttlSeconds: readOptionalInt(
+          ephemFile,
+          "ttlSeconds",
+          "playback.ephemeralBuffer.ttlSeconds",
+          configPath,
+          1,
+        ) ?? 3600,
+        maxFormatHeight: readOptionalInt(
+          ephemFile,
+          "maxFormatHeight",
+          "playback.ephemeralBuffer.maxFormatHeight",
+          configPath,
+          1,
+        ) ?? 1080,
       },
     },
     rss: {
-      cacheTtlSec: fileConfig.rss?.cacheTtlSec ?? 300,
-      negativeCacheTtlSec: fileConfig.rss?.negativeCacheTtlSec ?? 60,
-      maxConcurrentUpstream: fileConfig.rss?.maxConcurrentUpstream ?? 32,
+      cacheTtlSec: readOptionalInt(rssFile, "cacheTtlSec", "rss.cacheTtlSec", configPath, 0) ?? 300,
+      negativeCacheTtlSec: readOptionalInt(
+        rssFile,
+        "negativeCacheTtlSec",
+        "rss.negativeCacheTtlSec",
+        configPath,
+        0,
+      ) ?? 60,
+      maxConcurrentUpstream: readOptionalInt(
+        rssFile,
+        "maxConcurrentUpstream",
+        "rss.maxConcurrentUpstream",
+        configPath,
+        1,
+      ) ?? 32,
     },
     thumbnails: {
-      cacheTtlSec: fileConfig.thumbnails?.cacheTtlSec ?? 1800,
-      maxEntries: fileConfig.thumbnails?.maxEntries ?? 1000,
-      maxEntryBytes: fileConfig.thumbnails?.maxEntryBytes ?? 2 * 1024 * 1024,
+      cacheTtlSec: readOptionalInt(
+        thumbsFile,
+        "cacheTtlSec",
+        "thumbnails.cacheTtlSec",
+        configPath,
+        0,
+      ) ?? 1800,
+      maxEntries: readOptionalInt(
+        thumbsFile,
+        "maxEntries",
+        "thumbnails.maxEntries",
+        configPath,
+        1,
+      ) ?? 1000,
+      maxEntryBytes: readOptionalInt(
+        thumbsFile,
+        "maxEntryBytes",
+        "thumbnails.maxEntryBytes",
+        configPath,
+        0,
+      ) ?? 2 * 1024 * 1024,
     },
   };
 }

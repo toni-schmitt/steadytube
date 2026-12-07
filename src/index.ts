@@ -31,14 +31,20 @@ Paths:
   Logs:   ${getDefaultLogDir()}
 
 Environment overrides:
-  STEADYTUBE_HOST, STEADYTUBE_PORT, STEADYTUBE_CONFIG,
-  STEADYTUBE_CACHE_DIR, STEADYTUBE_LOG_DIR, STEADYTUBE_LOG_LEVEL,
-  STEADYTUBE_FIREFOX_PROFILE`);
+  STEADYTUBE_HOST, STEADYTUBE_PORT, STEADYTUBE_ALLOW_REMOTE_BIND,
+  STEADYTUBE_CONFIG, STEADYTUBE_CACHE_DIR, STEADYTUBE_LOG_DIR,
+  STEADYTUBE_LOG_LEVEL, STEADYTUBE_FIREFOX_PROFILE`);
   process.exit(0);
 }
 
-const config = loadConfig();
-const running = startServer(config);
+let running: ReturnType<typeof startServer>;
+try {
+  const config = loadConfig();
+  running = startServer(config);
+} catch (err) {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+}
 
 let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {
