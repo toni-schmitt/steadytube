@@ -4423,7 +4423,9 @@ describe("Mid-playback recovery state machine", () => {
       expect(new Set(itRepIds).size).toBe(itRepIds.length);
       appIt.stop();
 
-      // 2) yt-dlp path with two audio languages (explicit language field + xtags lang fallback)
+      // 2) yt-dlp path with distinct per-language byte ranges (explicit language, xtags fallback, and probe fallback)
+      const probedUrls: string[] = [];
+      const deMp4Bytes = makeGlobalSidxMp4Bytes(200);
       const emptyInnertube = {
         async getClient() {
           return {
@@ -4433,7 +4435,7 @@ describe("Mid-playback recovery state machine", () => {
                   adaptive_formats: [
                     { itag: 137, init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
                     { itag: 140, language: "en", init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
-                    { itag: 140, language: "fr", init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
+                    { itag: 140, audio_track: { id: "fr.3" }, init_range: { start: 0, end: 199 }, index_range: { start: 200, end: 271 } },
                   ],
                 },
                 basic_info: {},
@@ -4490,6 +4492,17 @@ describe("Mid-playback recovery state machine", () => {
                 filesize: mp4Bytes.byteLength,
                 url: `https://rr1---sn-test.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}&xtags=acont%3Ddubbed%3Alang%3Dfr`,
               },
+              {
+                format_id: "140-2",
+                ext: "m4a",
+                protocol: "https",
+                container: "m4a_dash",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                tbr: 128,
+                filesize: mp4Bytes.byteLength,
+                url: `https://rr1---sn-de.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}&xtags=acont%3Ddubbed%3Alang%3Dde`,
+              },
             ],
           };
         },
@@ -4500,18 +4513,34 @@ describe("Mid-playback recovery state machine", () => {
         logger: noopLogger,
         ytDlp: multiLangYtDlp,
         innertube: emptyInnertube,
+        fetchRawFn: async (url) => {
+          probedUrls.push(String(url));
+          return new Response(deMp4Bytes, {
+            status: 206,
+            headers: { "Content-Range": `bytes 0-${deMp4Bytes.byteLength - 1}/${deMp4Bytes.byteLength}` },
+          });
+        },
       });
       const ytRes = await appYt.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang02"));
       expect(ytRes.status).toBe(200);
       const ytMpd = await ytRes.text();
       const ytAudioSets = [...ytMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
-      expect(ytAudioSets.length).toBe(2);
+      expect(ytAudioSets.length).toBe(3);
       expect(ytAudioSets[0]![1]).toContain('lang="en"');
       expect(ytAudioSets[0]![2]).toContain("fid=140-0");
+      expect(ytAudioSets[0]![2]).toContain('indexRange="232-303"');
       expect(ytAudioSets[0]![2]).not.toContain("fid=140-1");
       expect(ytAudioSets[1]![1]).toContain('lang="fr"');
       expect(ytAudioSets[1]![2]).toContain("fid=140-1");
+      expect(ytAudioSets[1]![2]).toContain('indexRange="200-271"');
+      expect(ytAudioSets[1]![2]).toContain('<Initialization range="0-199"/>');
       expect(ytAudioSets[1]![2]).not.toContain("fid=140-0");
+      expect(ytAudioSets[2]![1]).toContain('lang="de"');
+      expect(ytAudioSets[2]![2]).toContain("fid=140-2");
+      expect(ytAudioSets[2]![2]).toContain('indexRange="152-195"');
+      expect(ytAudioSets[2]![2]).toContain('<Initialization range="0-151"/>');
+      expect(probedUrls.length).toBe(1);
+      expect(probedUrls[0]).toContain("rr1---sn-de.googlevideo.com");
       appYt.stop();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

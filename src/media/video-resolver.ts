@@ -3144,6 +3144,7 @@ export class VideoResolver {
         }
       }
       if (streaming && Array.isArray(streaming.adaptive_formats)) {
+        const seenStdLangsByItag = new Map<number, Set<string>>();
         for (const fmt of streaming.adaptive_formats) {
           const itag = Number(fmt.itag);
           if (!itag) continue;
@@ -3169,9 +3170,21 @@ export class VideoResolver {
                 clen: Number(fmt.content_length) || undefined,
                 isDrc: Boolean(fmt.is_drc),
               };
-              const key = makeRangeKey(itag, Boolean(fmt.is_drc), fmt.language);
+              const hintXtags =
+                extractUrlMeta(fmt.url, 0).xtags || (typeof fmt.xtags === "string" ? fmt.xtags : null);
+              const hintLang = resolveAudioLanguage(fmt.language, fmt.audio_track?.id, hintXtags);
+              const key = makeRangeKey(itag, Boolean(fmt.is_drc), hintLang);
               empty.rangesByKey.set(key, rangeObj);
-              if (!empty.rangesByItag.has(itag) || !fmt.is_drc) {
+              if (!fmt.is_drc) {
+                const langs = seenStdLangsByItag.get(itag) ?? new Set<string>();
+                langs.add((hintLang || "").toLowerCase());
+                seenStdLangsByItag.set(itag, langs);
+                if (langs.size > 1) {
+                  empty.rangesByItag.delete(itag);
+                } else {
+                  empty.rangesByItag.set(itag, rangeObj);
+                }
+              } else if (!empty.rangesByItag.has(itag) && !seenStdLangsByItag.has(itag)) {
                 empty.rangesByItag.set(itag, rangeObj);
               }
             }
@@ -3302,10 +3315,14 @@ export class VideoResolver {
       const itag = parseNumericItag(fmt.format_id, fmt.url);
       const isDrc = fmt.format_id.includes("drc") || (fmt.format_note || "").includes("DRC");
       const mimeType = buildMimeTypeFromYtDlp(fmt);
+      const isVideo = mimeType.startsWith("video/");
 
       const fmtMeta = extractUrlMeta(fmt.url, durationSec);
       const fmtClen = fmtMeta.clen || Number(fmt.filesize || 0);
-      const exactHint = hints.rangesByKey.get(makeRangeKey(itag, isDrc, fmt.language));
+      const resolvedLang = isVideo
+        ? undefined
+        : resolveAudioLanguage(fmt.language, undefined, fmtMeta.xtags);
+      const exactHint = hints.rangesByKey.get(makeRangeKey(itag, isDrc, resolvedLang));
       const itagHint = hints.rangesByItag.get(itag);
       const hintMatchesLayout = (h: HintedRange | undefined): h is HintedRange => {
         if (!h) return false;
@@ -3316,7 +3333,7 @@ export class VideoResolver {
 
       let ranges: DashByteRanges | null =
         (hintMatchesLayout(exactHint) ? exactHint : null) ||
-        (!isDrc && !fmt.language && hintMatchesLayout(itagHint) ? itagHint : null);
+        (!isDrc && !resolvedLang && hintMatchesLayout(itagHint) ? itagHint : null);
 
       if (!ranges && fmt.url && Date.now() < probeDeadline) {
         const remainingMs = probeDeadline - Date.now();
@@ -3336,12 +3353,12 @@ export class VideoResolver {
         }
       }
 
-      return { fmt, itag, mimeType, ranges };
+      return { fmt, itag, mimeType, ranges, resolvedLang };
     });
 
     const probedFormats = await Promise.all(rangeTasks);
 
-    for (const { fmt, itag, mimeType, ranges } of probedFormats) {
+    for (const { fmt, itag, mimeType, ranges, resolvedLang } of probedFormats) {
       if (!fmt.url || !ranges) continue;
 
       const meta = extractUrlMeta(fmt.url, durationSec);
@@ -3410,8 +3427,7 @@ export class VideoResolver {
         out.audioQuality = inferAudioQuality(fmt.abr || fmt.tbr, fmt.format_note);
         out.audioSampleRate = String(fmt.asr || 48000);
         out.audioChannels = Number(fmt.audio_channels) || 2;
-        const audioLang = resolveAudioLanguage(fmt.language, undefined, meta.xtags);
-        if (audioLang) out.language = audioLang;
+        if (resolvedLang) out.language = resolvedLang;
       }
 
       adaptiveFormats.push(out);
