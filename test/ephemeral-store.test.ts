@@ -35,7 +35,7 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(() => store.getPathFor("../../../etc", "137", "mp4")).toThrow();
       expect(() => store.getPathFor("..", "137", "mp4")).toThrow();
       const safe = store.getPathFor("abc123XYZ99", "140-drc", "m4a");
-      expect(safe.startsWith(path.resolve(tmpDir) + path.sep)).toBe(true);
+      expect(safe.startsWith(fs.realpathSync(tmpDir) + path.sep)).toBe(true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -1043,7 +1043,7 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(fs.existsSync(path.join(legacyFlockDir, ".steadytube.cache-v1"))).toBe(false);
       legacyStore.initialize();
       expect(fs.existsSync(path.join(legacyFlockDir, ".steadytube.cache-v1"))).toBe(true);
-      expect(legacyStore.get("dQw4w9WgXcQ", "137")?.filePath).toBe(warmMedia);
+      expect(legacyStore.get("dQw4w9WgXcQ", "137")?.filePath).toBe(fs.realpathSync(warmMedia));
       expect(fs.existsSync(expiredMedia)).toBe(false);
       expect(fs.existsSync(expiredVidDir)).toBe(false);
       expect(fs.existsSync(orphanStageDir)).toBe(false);
@@ -1118,10 +1118,32 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(primary.hasExclusiveLock()).toBe(true);
       expect(standby.hasExclusiveLock()).toBe(false);
 
-      // Close primary and redirect the symlink to an unrelated directory before standby takeover / deferred init
-      primary.close();
+      // Paths returned to workers are rooted in the validated physical directory, not through the symlink
+      const workerPath = primary.getPathFor("vid1", "137", "mp4");
+      expect(workerPath.startsWith(fs.realpathSync(realCache) + path.sep)).toBe(true);
+      fs.writeFileSync(workerPath, "real cached bytes");
+      const entry = primary.register("vid1", "137", workerPath, "video/mp4");
+
+      // Also create a same-name file inside the replacement directory to verify active owner cannot serve/register it
+      fs.mkdirSync(path.join(otherData, "vid1"), { recursive: true });
+      const otherSameName = path.join(otherData, "vid1", "137.mp4");
+      fs.writeFileSync(otherSameName, "secret replacement file");
+
+      // Redirect the symlink WHILE primary is still the active owner
       fs.unlinkSync(cacheLink);
       fs.symlinkSync(otherData, cacheLink);
+
+      expect(primary.hasExclusiveLock()).toBe(false);
+      expect(primary.reserveBytes("vid2:137", 100)).toBe(false);
+      expect(primary.getAvailableBudgetFor("vid2:137")).toBe(0);
+      expect(primary.get("vid1", "137")).toBeNull();
+      expect(() => primary.register("vid1", "137", workerPath, "video/mp4")).toThrow(/replaced base directory/);
+      expect(() => primary.getPathFor("vid2", "137", "mp4")).toThrow(/replaced base directory/);
+      const blockedServe = primary.serveFile(entry, new Request("http://127.0.0.1/videoplayback"));
+      expect(blockedServe.status).toBe(503);
+
+      // Now close primary; standby takeover and deferred init must also refuse the replacement directory
+      primary.close();
 
       expect(standby.reserveBytes("vid1:137", 100)).toBe(false);
       expect(standby.hasExclusiveLock()).toBe(false);
@@ -1134,6 +1156,8 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       // Replacement directory must remain completely untouched
       expect(fs.readFileSync(victimMovie, "utf8")).toBe("keep this movie");
       expect(fs.readFileSync(victimTmp, "utf8")).toBe("keep this temp");
+      expect(fs.readFileSync(otherSameName, "utf8")).toBe("secret replacement file");
+      expect(fs.existsSync(`${otherSameName}.meta.json`)).toBe(false);
       expect(fs.existsSync(path.join(otherData, ".steadytube.cache-v1"))).toBe(false);
       expect(fs.existsSync(path.join(otherData, ".steadytube.flock"))).toBe(false);
       expect(fs.existsSync(path.join(otherData, ".steadytube.lock"))).toBe(false);

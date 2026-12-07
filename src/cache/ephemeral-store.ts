@@ -504,6 +504,7 @@ export class CacheDirOwnershipError extends Error {
 
 export class EphemeralStore {
   private readonly resolvedBaseDir: string;
+  private physicalBaseDir!: string;
   private baseDirDev = -1;
   private baseDirIno = -1;
   private readonly entries = new Map<string, EphemeralFileEntry>();
@@ -537,8 +538,20 @@ export class EphemeralStore {
 
   private isExpectedBaseDir(): boolean {
     try {
-      const st = fs.statSync(this.resolvedBaseDir);
-      return st.isDirectory() && st.dev === this.baseDirDev && st.ino === this.baseDirIno;
+      const configuredStat = fs.statSync(this.resolvedBaseDir);
+      if (
+        !configuredStat.isDirectory() ||
+        configuredStat.dev !== this.baseDirDev ||
+        configuredStat.ino !== this.baseDirIno
+      ) {
+        return false;
+      }
+      const physicalStat = fs.statSync(this.physicalBaseDir);
+      return (
+        physicalStat.isDirectory() &&
+        physicalStat.dev === this.baseDirDev &&
+        physicalStat.ino === this.baseDirIno
+      );
     } catch {
       return false;
     }
@@ -546,12 +559,12 @@ export class EphemeralStore {
 
   private ensureCacheMarker(): void {
     if (!this.isExpectedBaseDir()) return;
-    const markerPath = path.join(this.resolvedBaseDir, CACHE_MARKER_FILENAME);
+    const markerPath = path.join(this.physicalBaseDir, CACHE_MARKER_FILENAME);
     try {
       const fd = fs.openSync(markerPath, "wx");
       fs.closeSync(fd);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === "EEXIST" && hasValidCacheMarker(this.resolvedBaseDir)) {
+      if ((err as NodeJS.ErrnoException)?.code === "EEXIST" && hasValidCacheMarker(this.physicalBaseDir)) {
         return;
       }
       throw err;
@@ -579,15 +592,20 @@ export class EphemeralStore {
         throw new Error(`Refusing cache directory path that is not a directory: ${this.resolvedBaseDir}`);
       }
     }
-    this.baseDirDev = baseStat.dev;
-    this.baseDirIno = baseStat.ino;
+    this.physicalBaseDir = fs.realpathSync(this.resolvedBaseDir);
+    const physicalStat = fs.statSync(this.physicalBaseDir);
+    if (!physicalStat.isDirectory() || physicalStat.dev !== baseStat.dev || physicalStat.ino !== baseStat.ino) {
+      throw new Error(`Cache directory changed during validation: ${this.resolvedBaseDir}`);
+    }
+    this.baseDirDev = physicalStat.dev;
+    this.baseDirIno = physicalStat.ino;
 
-    if (hasValidCacheMarker(this.resolvedBaseDir)) {
+    if (hasValidCacheMarker(this.physicalBaseDir)) {
       return;
     }
 
-    const entries = fs.readdirSync(this.resolvedBaseDir, { withFileTypes: true });
-    if (hasValidCacheMarker(this.resolvedBaseDir)) {
+    const entries = fs.readdirSync(this.physicalBaseDir, { withFileTypes: true });
+    if (hasValidCacheMarker(this.physicalBaseDir)) {
       return;
     }
 
@@ -597,12 +615,12 @@ export class EphemeralStore {
       return;
     }
 
-    if (!hasAnyCacheMarkerEntry(entries) && isLegacySteadyTubeCacheDir(this.resolvedBaseDir, entries)) {
+    if (!hasAnyCacheMarkerEntry(entries) && isLegacySteadyTubeCacheDir(this.physicalBaseDir, entries)) {
       return;
     }
 
     // Recheck once more in case a concurrent first start published the marker while scanning entries
-    if (hasValidCacheMarker(this.resolvedBaseDir)) {
+    if (hasValidCacheMarker(this.physicalBaseDir)) {
       return;
     }
 
@@ -659,13 +677,13 @@ export class EphemeralStore {
     if (this.closed) return false;
     if (!this.isExpectedBaseDir()) return false;
     if (this.ownsCleanupLock) return true;
-    const existingToken = activeStoreLocks.get(this.resolvedBaseDir);
+    const existingToken = activeStoreLocks.get(this.physicalBaseDir);
     if (existingToken && existingToken !== this.lockToken) {
       return false;
     }
 
-    const lockPath = path.join(this.resolvedBaseDir, LOCK_FILENAME);
-    const flockPath = path.join(this.resolvedBaseDir, FLOCK_FILENAME);
+    const lockPath = path.join(this.physicalBaseDir, LOCK_FILENAME);
+    const flockPath = path.join(this.physicalBaseDir, FLOCK_FILENAME);
     const tmpPath = `${lockPath}.tmp-${this.lockId}`;
     const payload = JSON.stringify({ pid: process.pid, lockId: this.lockId, ts: Date.now() });
 
@@ -681,7 +699,7 @@ export class EphemeralStore {
         return false;
       }
       this.lockFd = heldFd;
-      activeStoreLocks.set(this.resolvedBaseDir, this.lockToken);
+      activeStoreLocks.set(this.physicalBaseDir, this.lockToken);
       this.ownsCleanupLock = true;
       try {
         this.ensureCacheMarker();
@@ -759,7 +777,7 @@ export class EphemeralStore {
         const parsed = JSON.parse(raw) as { pid?: number; lockId?: string };
         if (typeof parsed.pid === "number" && parsed.pid > 0) {
           if (parsed.pid !== process.pid && isPidAlive(parsed.pid)) return false;
-          if (parsed.pid === process.pid && activeStoreLocks.has(this.resolvedBaseDir)) return false;
+          if (parsed.pid === process.pid && activeStoreLocks.has(this.physicalBaseDir)) return false;
           return true;
         }
       } catch {
@@ -845,7 +863,7 @@ export class EphemeralStore {
   private releaseCleanupLock(): void {
     if (!this.ownsCleanupLock && this.lockFd === null) return;
     this.ownsCleanupLock = false;
-    const lockPath = path.join(this.resolvedBaseDir, LOCK_FILENAME);
+    const lockPath = path.join(this.physicalBaseDir, LOCK_FILENAME);
     try {
       if (this.isExpectedBaseDir() && fs.existsSync(lockPath)) {
         const raw = fs.readFileSync(lockPath, "utf8");
@@ -867,15 +885,25 @@ export class EphemeralStore {
         // Ignore
       }
     }
-    if (activeStoreLocks.get(this.resolvedBaseDir) === this.lockToken) {
-      activeStoreLocks.delete(this.resolvedBaseDir);
+    if (activeStoreLocks.get(this.physicalBaseDir) === this.lockToken) {
+      activeStoreLocks.delete(this.physicalBaseDir);
     }
   }
 
   private assertContainedPath(candidatePath: string): string {
     const resolved = path.resolve(candidatePath);
-    if (!resolved.startsWith(this.resolvedBaseDir + path.sep)) {
+    if (!resolved.startsWith(this.physicalBaseDir + path.sep)) {
       throw new Error(`Refusing cache path outside base directory: ${candidatePath}`);
+    }
+    try {
+      const real = fs.realpathSync(resolved);
+      if (!real.startsWith(this.physicalBaseDir + path.sep)) {
+        throw new Error(`Refusing cache path escaping base directory via symlink: ${candidatePath}`);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw err;
+      }
     }
     return resolved;
   }
@@ -887,7 +915,7 @@ export class EphemeralStore {
     const safeVideo = sanitizeSegment(videoId, "videoId");
     const safeFormat = sanitizeSegment(formatId, "formatId");
     const safeExt = ext.replace(/^\./, "").replace(/[^A-Za-z0-9]/g, "").slice(0, 12) || "bin";
-    const videoDir = this.assertContainedPath(path.join(this.resolvedBaseDir, safeVideo));
+    const videoDir = this.assertContainedPath(path.join(this.physicalBaseDir, safeVideo));
     fs.mkdirSync(videoDir, { recursive: true });
     return this.assertContainedPath(path.join(videoDir, `${safeFormat}.${safeExt}`));
   }
@@ -968,7 +996,7 @@ export class EphemeralStore {
    * evict or over-subscribe the primary daemon's cache.
    */
   reserveBytes(key: string, bytes: number): boolean {
-    if (this.closed) return false;
+    if (this.closed || !this.isExpectedBaseDir()) return false;
     if (!this.ownsCleanupLock && !this.tryAcquireCleanupLock()) {
       return false;
     }
@@ -1025,7 +1053,7 @@ export class EphemeralStore {
    * entries, retired pinned entries, and other active reservations.
    */
   getAvailableBudgetFor(key: string): number {
-    if (this.closed) return 0;
+    if (this.closed || !this.isExpectedBaseDir()) return 0;
     if (!this.ownsCleanupLock && !this.tryAcquireCleanupLock()) {
       return 0;
     }
@@ -1050,6 +1078,9 @@ export class EphemeralStore {
     if (this.closed) {
       throw new Error("EphemeralStore is closed");
     }
+    if (!this.isExpectedBaseDir()) {
+      throw new Error(`Refusing to register cache entry in replaced base directory: ${this.resolvedBaseDir}`);
+    }
     const safePath = this.assertContainedPath(filePath);
     if (this.retiredPaths.has(safePath)) {
       throw new Error(`Refusing to re-register retired cache path: ${safePath}`);
@@ -1064,7 +1095,7 @@ export class EphemeralStore {
         list.push(prev);
         this.retiredEntriesByKey.set(key, list);
         this.retiredPaths.add(prev.filePath);
-      } else if (this.ownsCleanupLock) {
+      } else if (this.ownsCleanupLock && this.isExpectedBaseDir()) {
         // Unpinned replacement at a different path: unlink previous file so it is never orphaned
         this.removeEntry(key, prev);
       }
@@ -1074,7 +1105,7 @@ export class EphemeralStore {
       mimeType,
       ...(meta ?? {}),
     };
-    if (this.ownsCleanupLock) {
+    if (this.ownsCleanupLock && this.isExpectedBaseDir()) {
       writeMetaSidecar(safePath, mergedMeta);
     }
     const entry: EphemeralFileEntry = {
@@ -1121,6 +1152,7 @@ export class EphemeralStore {
   }
 
   getByKey(key: string): EphemeralFileEntry | null {
+    if (!this.isExpectedBaseDir()) return null;
     const entry = this.entries.get(key);
     if (!entry) return null;
     if (this.retiredPaths.has(entry.filePath) || !fs.existsSync(entry.filePath)) {
@@ -1136,6 +1168,7 @@ export class EphemeralStore {
    * across immutable per-representation storage keys).
    */
   findEntriesForVideo(videoId: string): EphemeralFileEntry[] {
+    if (!this.isExpectedBaseDir()) return [];
     const safeVideo = videoId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
     const prefix = `${safeVideo}:`;
     const out: EphemeralFileEntry[] = [];
@@ -1204,6 +1237,9 @@ export class EphemeralStore {
     // evicted/unlinked files return a clean 503 instead of a truncated 206 stream.
     let openFd: number;
     try {
+      if (!this.isExpectedBaseDir()) {
+        return new Response("Cached stream expired; reload required", { status: 503 });
+      }
       this.assertContainedPath(entry.filePath);
       openFd = fs.openSync(entry.filePath, "r");
     } catch {
@@ -1407,12 +1443,20 @@ export class EphemeralStore {
     // Open FD safely, retrying once if an atomic rename to the final path raced with openSync
     let openFd: number;
     try {
+      if (!this.isExpectedBaseDir()) {
+        endReaderTracking();
+        return new Response("Tier 3 progressive file unavailable", { status: 503 });
+      }
       const firstPath = source.getReadablePath();
       this.assertContainedPath(firstPath);
       openFd = fs.openSync(firstPath, "r");
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
         try {
+          if (!this.isExpectedBaseDir()) {
+            endReaderTracking();
+            return new Response("Tier 3 progressive file unavailable", { status: 503 });
+          }
           const retryPath = source.getReadablePath();
           this.assertContainedPath(retryPath);
           openFd = fs.openSync(retryPath, "r");
@@ -1713,12 +1757,12 @@ export class EphemeralStore {
       }
     }
     try {
-      const videoDirs = fs.readdirSync(this.resolvedBaseDir, { withFileTypes: true });
+      const videoDirs = fs.readdirSync(this.physicalBaseDir, { withFileTypes: true });
       const now = Date.now();
       for (const dirent of videoDirs) {
         if (!dirent.isDirectory()) continue;
         if (dirent.name.startsWith(".")) continue;
-        const dirPath = path.join(this.resolvedBaseDir, dirent.name);
+        const dirPath = path.join(this.physicalBaseDir, dirent.name);
         const files = fs.readdirSync(dirPath, { withFileTypes: true });
         for (const f of files) {
           const filePath = path.join(dirPath, f.name);
@@ -1862,12 +1906,12 @@ export class EphemeralStore {
   private pruneEmptySubdirs(): void {
     if (!this.isExpectedBaseDir()) return;
     try {
-      const dirents = fs.readdirSync(this.resolvedBaseDir, { withFileTypes: true });
+      const dirents = fs.readdirSync(this.physicalBaseDir, { withFileTypes: true });
       for (const d of dirents) {
         if (!d.isDirectory()) continue;
         if (d.name.startsWith(".")) continue;
         if (this.isVideoDirActive(d.name)) continue;
-        const full = path.join(this.resolvedBaseDir, d.name);
+        const full = path.join(this.physicalBaseDir, d.name);
         try {
           if (fs.readdirSync(full).length === 0) {
             fs.rmdirSync(full);
