@@ -4929,6 +4929,14 @@ describe("Mid-playback recovery state machine", () => {
                       index_range: { start: 211, end: 280 },
                       url: "https://rr1---it.googlevideo.com/videoplayback?itag=140&xtags=acont%3Ddubbed%3Adrc%3D1%3Alang%3Des",
                     },
+                    // Hint with lmt=1 must NOT satisfy an equal-length yt-dlp stream with lmt=2
+                    {
+                      itag: 140,
+                      audio_track: { id: "pt.3" },
+                      init_range: { start: 0, end: 199 },
+                      index_range: { start: 200, end: 271 },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=140&clen=${probedMp4B.byteLength}&lmt=1`,
+                    },
                   ],
                 },
                 basic_info: {},
@@ -5022,6 +5030,18 @@ describe("Mid-playback recovery state machine", () => {
                 filesize: mp4Bytes.byteLength,
                 url: `https://rr1---sn-es-drc.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}&xtags=acont%3Ddubbed%3Adrc%3D1%3Alang%3Des`,
               },
+              {
+                format_id: "140-pt-lmt2",
+                ext: "m4a",
+                protocol: "https",
+                container: "m4a_dash",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                tbr: 128,
+                language: "pt",
+                filesize: probedMp4B.byteLength,
+                url: `https://rr1---sn-pt-lmt2.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=${probedMp4B.byteLength}&lmt=2&xtags=acont%3Ddubbed%3Alang%3Dpt`,
+              },
             ],
           };
         },
@@ -5047,6 +5067,7 @@ describe("Mid-playback recovery state machine", () => {
       expect(hintProbedUrls.some((u) => u.includes("sn-it"))).toBe(true);
       expect(hintProbedUrls.some((u) => u.includes("sn-fr-900"))).toBe(true);
       expect(hintProbedUrls.some((u) => u.includes("sn-es-drc"))).toBe(false);
+      expect(hintProbedUrls.some((u) => u.includes("sn-pt-lmt2"))).toBe(true);
       expect(hsMpd).toContain("fid=140-en-orig");
       expect(hsMpd).toContain('indexRange="232-303"');
       expect(hsMpd).toContain("fid=140-en-sec");

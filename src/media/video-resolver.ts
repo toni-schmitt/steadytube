@@ -193,6 +193,7 @@ export interface PlaybackMetrics {
 interface HintedRange extends DashByteRanges {
   clen?: number;
   isDrc?: boolean;
+  lmt?: string;
 }
 
 interface InnertubeMetaHints {
@@ -3369,7 +3370,7 @@ export class VideoResolver {
         const conflictingRangeKeys = new Set<string>();
         const seenStdHintByItag = new Map<
           number,
-          { sig: string; init: string; index: string; clen?: number }
+          { sig: string; init: string; index: string; clen?: number; lmt?: string }
         >();
         const conflictingItags = new Set<number>();
         for (const fmt of streaming.adaptive_formats) {
@@ -3404,6 +3405,10 @@ export class VideoResolver {
                 isSecondary: fmt.is_secondary,
                 isOriginal: fmt.is_original,
               });
+              const rawHintLmt =
+                (fmt.last_modified_ms != null ? String(fmt.last_modified_ms) : "") ||
+                (hintUrlMeta.lmt !== "0" ? hintUrlMeta.lmt : "");
+              const hintLmt = rawHintLmt && rawHintLmt !== "0" ? rawHintLmt : undefined;
               const rangeObj: HintedRange = {
                 init: `${initStart}-${initEnd}`,
                 index: `${indexStart}-${indexEnd}`,
@@ -3413,6 +3418,7 @@ export class VideoResolver {
                 indexEnd,
                 clen: Number(fmt.content_length) || hintUrlMeta.clen || undefined,
                 isDrc: hintMeta.isDrc,
+                ...(hintLmt ? { lmt: hintLmt } : {}),
               };
               const key = makeRangeKey(
                 itag,
@@ -3426,7 +3432,8 @@ export class VideoResolver {
                   if (
                     prev.init !== rangeObj.init ||
                     prev.index !== rangeObj.index ||
-                    prev.clen !== rangeObj.clen
+                    prev.clen !== rangeObj.clen ||
+                    (prev.lmt && rangeObj.lmt && prev.lmt !== rangeObj.lmt)
                   ) {
                     empty.rangesByKey.delete(key);
                     conflictingRangeKeys.add(key);
@@ -3444,7 +3451,8 @@ export class VideoResolver {
                       prevItag.sig !== sig ||
                       prevItag.init !== rangeObj.init ||
                       prevItag.index !== rangeObj.index ||
-                      prevItag.clen !== rangeObj.clen
+                      prevItag.clen !== rangeObj.clen ||
+                      (prevItag.lmt && rangeObj.lmt && prevItag.lmt !== rangeObj.lmt)
                     ) {
                       empty.rangesByItag.delete(itag);
                       conflictingItags.add(itag);
@@ -3455,6 +3463,7 @@ export class VideoResolver {
                       init: rangeObj.init,
                       index: rangeObj.index,
                       clen: rangeObj.clen,
+                      lmt: rangeObj.lmt,
                     });
                     empty.rangesByItag.set(itag, rangeObj);
                   }
@@ -3617,6 +3626,7 @@ export class VideoResolver {
         if (!h) return false;
         if (h.isDrc !== undefined && h.isDrc !== isDrc) return false;
         if (h.clen && fmtClen > 0 && h.clen !== fmtClen) return false;
+        if (h.lmt && fmtMeta.lmt !== "0" && h.lmt !== fmtMeta.lmt) return false;
         return true;
       };
 
