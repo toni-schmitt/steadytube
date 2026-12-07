@@ -24,7 +24,6 @@ export interface RouterDeps {
 const LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
 
 function isAllowedOrigin(origin: string): boolean {
-  if (origin === "null") return true; // Electron file:// / FreeTube renderer
   if (origin.startsWith("file://") || origin.startsWith("app://")) return true;
   try {
     const parsed = new URL(origin);
@@ -85,7 +84,10 @@ export function createRequestHandler(deps: RouterDeps) {
 
     // Block DNS rebinding when bound to loopback
     const hostHeader = req.headers.get("host");
-    if (enforceLoopbackHost && hostHeader && !LOOPBACK_HOST_RE.test(hostHeader.trim())) {
+    if (
+      enforceLoopbackHost &&
+      (!LOOPBACK_HOST_RE.test(url.host) || (hostHeader !== null && !LOOPBACK_HOST_RE.test(hostHeader.trim())))
+    ) {
       return Response.json({ error: "Forbidden Host header" }, { status: 403 });
     }
 

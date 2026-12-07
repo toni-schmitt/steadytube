@@ -82,8 +82,13 @@ STATUS_BAD_ORIGIN="$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: https://
   exit 1
 }
 STATUS_NULL_ORIGIN="$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: null' "http://127.0.0.1:${PORT}/api/v1/stats")"
-[[ "${STATUS_NULL_ORIGIN}" == "200" ]] || {
-  echo "Expected 200 on Electron/FreeTube Origin: null, got ${STATUS_NULL_ORIGIN}" >&2
+[[ "${STATUS_NULL_ORIGIN}" == "403" ]] || {
+  echo "Expected 403 on Origin: null, got ${STATUS_NULL_ORIGIN}" >&2
+  exit 1
+}
+STATUS_APP_ORIGIN="$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: app://bundle' "http://127.0.0.1:${PORT}/api/v1/stats")"
+[[ "${STATUS_APP_ORIGIN}" == "200" ]] || {
+  echo "Expected 200 on FreeTube Origin: app://bundle, got ${STATUS_APP_ORIGIN}" >&2
   exit 1
 }
 

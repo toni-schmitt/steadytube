@@ -5,6 +5,7 @@ import { TtlLruCache } from "../cache/memory-cache.ts";
 import type { AnonymousInnertubeProvider } from "../innertube/client.ts";
 import { ContinuationStore } from "../innertube/continuation-store.ts";
 import {
+  CACHE_ORIGIN,
   descriptionToHtml,
   mapChannelHeaderAndMeta,
   mapCommentThreadToInvidious,
@@ -14,6 +15,8 @@ import {
   normalizeAuthorThumbnails,
   parseCompactNumber,
   parseRelativeTimeToUnixSec,
+  rebindThumbnailsOrigin,
+  rebindUrlOrigin,
   textOf,
 } from "../innertube/mappers.ts";
 
@@ -207,6 +210,54 @@ async function getNextSearchPage(lastResult: any): Promise<any> {
   return await lastResult.getContinuation();
 }
 
+function rebindBrowseItemOrigin(
+  item: Record<string, unknown>,
+  fromOrigin: string,
+  toOrigin: string,
+): Record<string, unknown> {
+  const copy: Record<string, unknown> = { ...item };
+  if (Array.isArray(item.videoThumbnails)) {
+    copy.videoThumbnails = rebindThumbnailsOrigin(
+      item.videoThumbnails as Array<{ url: string }>,
+      fromOrigin,
+      toOrigin,
+    );
+  }
+  if (Array.isArray(item.authorThumbnails)) {
+    copy.authorThumbnails = rebindThumbnailsOrigin(
+      item.authorThumbnails as Array<{ url: string }>,
+      fromOrigin,
+      toOrigin,
+    );
+  }
+  if (typeof item.playlistThumbnail === "string") {
+    copy.playlistThumbnail = rebindUrlOrigin(item.playlistThumbnail, fromOrigin, toOrigin);
+  }
+  if (Array.isArray(item.videos)) {
+    copy.videos = (item.videos as Array<Record<string, unknown>>).map((v) =>
+      Array.isArray(v.videoThumbnails)
+        ? {
+            ...v,
+            videoThumbnails: rebindThumbnailsOrigin(
+              v.videoThumbnails as Array<{ url: string }>,
+              fromOrigin,
+              toOrigin,
+            ),
+          }
+        : v,
+    );
+  }
+  return copy;
+}
+
+function rebindBrowseItemsOrigin(
+  items: Array<Record<string, unknown>>,
+  fromOrigin: string,
+  toOrigin: string,
+): Array<Record<string, unknown>> {
+  return items.map((item) => rebindBrowseItemOrigin(item, fromOrigin, toOrigin));
+}
+
 export class BrowseRoutes {
   private readonly searchSessions = new TtlLruCache<string, CachedSearchSession>(100, 10 * 60 * 1000);
   private readonly playlistSessions = new TtlLruCache<string, CachedPlaylistSession>(100, 10 * 60 * 1000);
@@ -330,7 +381,7 @@ export class BrowseRoutes {
           Object.keys(filters).length > 0 ? filters : undefined,
         );
         const seenKeys = new Set<string>();
-        const mapped = mapSearchResultsList(res.results, origin, seenKeys, {
+        const mapped = mapSearchResultsList(res.results, CACHE_ORIGIN, seenKeys, {
           flattenShortsShelves,
         });
         return {
@@ -396,7 +447,7 @@ export class BrowseRoutes {
               if (!current?.has_continuation) break;
               const next: any = await getNextSearchPage(current);
               current = next;
-              const pageItems = mapSearchResultsList(next.results, origin, activeSession.seenKeys, {
+              const pageItems = mapSearchResultsList(next.results, CACHE_ORIGIN, activeSession.seenKeys, {
                 flattenShortsShelves,
               });
               if (pageItems.length > 0) {
@@ -457,7 +508,7 @@ export class BrowseRoutes {
         break;
       }
 
-      return Response.json(session.pages[page - 1] || []);
+      return Response.json(rebindBrowseItemsOrigin(session.pages[page - 1] || [], CACHE_ORIGIN, origin));
     } catch (err) {
       this.logger.warn("Search failed", {
         q,
@@ -684,7 +735,7 @@ export class BrowseRoutes {
           const searchFeed: any = await channel.search(q);
           const items = (searchFeed.videos || searchFeed.posts || [])
             .map((n: unknown) =>
-              mapYoutubeiVideoNode(n, origin, { author: channelAuthor, authorId: channelId }),
+              mapYoutubeiVideoNode(n, CACHE_ORIGIN, { author: channelAuthor, authorId: channelId }),
             )
             .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
           return { pages: [items], lastResult: searchFeed };
@@ -743,7 +794,7 @@ export class BrowseRoutes {
               const next: any = await activeSession.lastResult.getContinuation();
               const more = (next.videos || next.posts || [])
                 .map((n: unknown) =>
-                  mapYoutubeiVideoNode(n, origin, { author: channelAuthor, authorId: channelId }),
+                  mapYoutubeiVideoNode(n, CACHE_ORIGIN, { author: channelAuthor, authorId: channelId }),
                 )
                 .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
               activeSession.pages.push(more);
@@ -797,7 +848,7 @@ export class BrowseRoutes {
           break;
         }
 
-        return Response.json(session.pages[page - 1] || []);
+        return Response.json(rebindBrowseItemsOrigin(session.pages[page - 1] || [], CACHE_ORIGIN, origin));
       }
 
       let feed: any;
@@ -938,7 +989,7 @@ export class BrowseRoutes {
         const totalCount = parseCompactNumber(info.total_items) || (pl.items?.length ?? 0);
 
         const initialVideos = (pl.items || [])
-          .map((v: unknown) => mapYoutubeiVideoNode(v, origin, { author: authorName, authorId }))
+          .map((v: unknown) => mapYoutubeiVideoNode(v, CACHE_ORIGIN, { author: authorName, authorId }))
           .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
         const descText = textOf(info.description);
 
@@ -949,7 +1000,7 @@ export class BrowseRoutes {
             author: authorName,
             authorId,
             authorUrl: authorId ? `/channel/${authorId}` : "",
-            authorThumbnails: normalizeAuthorThumbnails(info.author?.thumbnails, origin),
+            authorThumbnails: normalizeAuthorThumbnails(info.author?.thumbnails, CACHE_ORIGIN),
             description: descText,
             descriptionHtml: descriptionToHtml(descText),
             videoCount: Math.max(totalCount, initialVideos.length),
@@ -964,6 +1015,7 @@ export class BrowseRoutes {
       if (startOffset > MAX_PLAYLIST_OFFSET) {
         return Response.json({
           ...session.meta,
+          authorThumbnails: rebindThumbnailsOrigin(session.meta.authorThumbnails, CACHE_ORIGIN, origin),
           videoCount: Math.max(session.meta.videoCount, session.videos.length),
           videos: [],
         });
@@ -1025,7 +1077,7 @@ export class BrowseRoutes {
             const next: any = await activeSession.lastFeed.getContinuation();
             const more = (next.items || [])
               .map((v: unknown) =>
-                mapYoutubeiVideoNode(v, origin, {
+                mapYoutubeiVideoNode(v, CACHE_ORIGIN, {
                   author: activeSession.meta.author,
                   authorId: activeSession.meta.authorId,
                 }),
@@ -1094,8 +1146,9 @@ export class BrowseRoutes {
       const slice = session.videos.slice(startOffset, startOffset + pageSize);
       return Response.json({
         ...session.meta,
+        authorThumbnails: rebindThumbnailsOrigin(session.meta.authorThumbnails, CACHE_ORIGIN, origin),
         videoCount: Math.max(session.meta.videoCount, session.videos.length),
-        videos: slice,
+        videos: rebindBrowseItemsOrigin(slice, CACHE_ORIGIN, origin),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

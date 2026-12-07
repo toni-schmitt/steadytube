@@ -20,12 +20,15 @@ import {
   buildProxyPlaybackUrl,
   buildStoryboardWebVtt,
   buildVideoThumbnails,
+  CACHE_ORIGIN,
   descriptionToHtml,
   formatCompactCount,
   inferAudioQuality,
   mapYoutubeiVideoNode,
   normalizeAuthorThumbnails,
   parseUploadDateToUnixSec,
+  rebindThumbnailsOrigin,
+  rebindUrlOrigin,
   textOf,
 } from "../innertube/mappers.ts";
 import { ipv4FetchRaw, type FetchLike } from "../net/ipv4-fetch.ts";
@@ -151,6 +154,7 @@ export interface CaptionTrackRef {
 
 export interface ResolvedVideoRecord {
   videoId: string;
+  origin: string;
   tier: PlaybackTier;
   resolvedBy: "innertube" | "ytdlp" | "ephemeral";
   resolvedAt: number;
@@ -765,11 +769,17 @@ export function selectColdTier3Formats(
   };
 }
 
+type YtDlpModeSelectorState =
+  | { status: "unchecked"; selector?: string }
+  | { status: "matched"; selector: string }
+  | { status: "unmatched" };
+
 interface RemoteRecoveryOutcome {
   target: StreamTarget | null;
-  verifiedYtDlpFormatId?: string;
-  ytDlpCheckedAndUnmatched: boolean;
+  anonSelector: YtDlpModeSelectorState;
+  authSelector: YtDlpModeSelectorState;
   sawIncompatibleRefresh: boolean;
+  timedOut: boolean;
 }
 
 interface ProgressiveBinding {
@@ -793,6 +803,70 @@ interface ActiveProgressiveEntry {
   bindings: ProgressiveBinding[];
 }
 
+function rebindRecordOrigin(record: ResolvedVideoRecord, origin: string): ResolvedVideoRecord {
+  const fromOrigin = record.origin;
+  const targetOrigin = origin.replace(/\/+$/, "");
+  if (fromOrigin === targetOrigin) return record;
+  const adaptiveFormats = record.adaptiveFormats.map((f) => ({
+    ...f,
+    url: rebindUrlOrigin(f.url, fromOrigin, targetOrigin),
+  }));
+  const p = record.payload;
+  const formatStreams = Array.isArray(p.formatStreams)
+    ? (p.formatStreams as Array<Record<string, unknown>>).map((s) =>
+        typeof s.url === "string" ? { ...s, url: rebindUrlOrigin(s.url, fromOrigin, targetOrigin) } : s,
+      )
+    : p.formatStreams;
+  const recommendedVideos = Array.isArray(p.recommendedVideos)
+    ? (p.recommendedVideos as Array<Record<string, unknown>>).map((v) =>
+        Array.isArray(v.videoThumbnails)
+          ? {
+              ...v,
+              videoThumbnails: rebindThumbnailsOrigin(
+                v.videoThumbnails as Array<{ url: string }>,
+                fromOrigin,
+                targetOrigin,
+              ),
+            }
+          : v,
+      )
+    : p.recommendedVideos;
+  const payload: Record<string, unknown> = {
+    ...p,
+    ...(Array.isArray(p.videoThumbnails)
+      ? {
+          videoThumbnails: rebindThumbnailsOrigin(
+            p.videoThumbnails as Array<{ url: string }>,
+            fromOrigin,
+            targetOrigin,
+          ),
+        }
+      : {}),
+    ...(Array.isArray(p.authorThumbnails)
+      ? {
+          authorThumbnails: rebindThumbnailsOrigin(
+            p.authorThumbnails as Array<{ url: string }>,
+            fromOrigin,
+            targetOrigin,
+          ),
+        }
+      : {}),
+    dashUrl:
+      typeof p.dashUrl === "string"
+        ? rebindUrlOrigin(p.dashUrl, fromOrigin, targetOrigin)
+        : p.dashUrl,
+    adaptiveFormats,
+    formatStreams,
+    recommendedVideos,
+  };
+  return {
+    ...record,
+    origin: targetOrigin,
+    adaptiveFormats,
+    payload,
+  };
+}
+
 export class VideoResolver {
   private readonly cache: TtlLruCache<string, ResolvedVideoRecord>;
   private readonly remoteRecoveryInflight = new Map<string, Promise<RemoteRecoveryOutcome>>();
@@ -803,6 +877,10 @@ export class VideoResolver {
   private readonly tier3RecoveryInflight = new Map<string, Promise<StreamTarget | null>>();
   private readonly coldTier3Inflight = new Map<string, Promise<ResolvedVideoRecord>>();
   private readonly videoRefreshInflight = new Map<string, Promise<ResolvedVideoRecord>>();
+  private readonly ytDlpRefreshInflight = new Map<
+    string,
+    Promise<{ record: ResolvedVideoRecord; rawFormats: YtDlpFormat[] }>
+  >();
   private readonly activeProgressive = new Map<string, ActiveProgressiveEntry>();
   private readonly startingHandles = new Set<ProgressiveDownloadHandle>();
   private readonly claimedDestinations = new Set<string>();
@@ -1039,21 +1117,22 @@ export class VideoResolver {
       !cached!.needsMetadataRefresh &&
       (!requireDashPair || hasCompleteDashPair(cached!.adaptiveFormats));
     if (cachedUsable) {
-      return cached!;
+      return rebindRecordOrigin(cached!, origin);
     }
 
     // Mid-playback refreshes (`publishToCache: false`) are already single-flighted per
     // manifest generation by `singleFlightRefresh`; bypass the cache inflight key so two
     // different manifest generations never collide inside `cache.getOrCompute`.
     if (!publishToCache) {
-      return await this.executeEscalationLadder(
+      const resolved = await this.executeEscalationLadder(
         videoId,
-        origin,
+        CACHE_ORIGIN,
         minTier,
         maxTier,
         Boolean(options.skipFastInnertube),
         requireDashPair,
       );
+      return rebindRecordOrigin(resolved, origin);
     }
 
     const forceBecauseStaleOrIncomplete = Boolean(cached && !cachedUsable);
@@ -1077,7 +1156,7 @@ export class VideoResolver {
       const producerStartSeq = ++this.resolveSeq;
       const resolved = await this.executeEscalationLadder(
         videoId,
-        origin,
+        CACHE_ORIGIN,
         minTier,
         maxTier,
         Boolean(options.skipFastInnertube),
@@ -1089,12 +1168,13 @@ export class VideoResolver {
       return { value: resolved, ttlMs: 60_000, cache: false };
     });
 
-    return this.publishPrimaryRecord(videoId, candidate, {
+    const published = this.publishPrimaryRecord(videoId, candidate, {
       startedAt: candidate.startedAt ?? candidate.resolvedAt,
       startSeq: candidate.startedSeq ?? 0,
       forceRefresh: Boolean(candidate.producerForceRefresh),
       requireDashPair,
     });
+    return rebindRecordOrigin(published, origin);
   }
 
   private storePrimaryRecord(videoId: string, record: ResolvedVideoRecord, startSeq: number): void {
@@ -1555,9 +1635,16 @@ export class VideoResolver {
         const currentRec = this.cache.get(videoId);
         const targetResolvedAt = failedTarget.resolvedAt || currentRec?.resolvedAt || 0;
         const ageMs = targetResolvedAt > 0 ? Date.now() - targetResolvedAt : Infinity;
-        let verifiedYtDlpFormatId: string | undefined = failedTarget.ytDlpFormatId;
-        let ytDlpCheckedAndUnmatched = false;
+        let anonSelector: YtDlpModeSelectorState =
+          failedTarget.tier === 1 && failedTarget.ytDlpFormatId
+            ? { status: "unchecked", selector: failedTarget.ytDlpFormatId }
+            : { status: "unchecked" };
+        let authSelector: YtDlpModeSelectorState =
+          failedTarget.tier === 2 && failedTarget.ytDlpFormatId
+            ? { status: "unchecked", selector: failedTarget.ytDlpFormatId }
+            : { status: "unchecked" };
         let sawIncompatibleRefresh = false;
+        let timedOut = false;
         let attemptedRemoteStep = false;
 
         const refreshGen = failedTarget.recordGen ?? 0;
@@ -1586,7 +1673,7 @@ export class VideoResolver {
             const nextTarget = findByteCompatibleTarget(fresh);
             if (nextTarget) {
               if (nextTarget.kind !== "remote") {
-                return { target: nextTarget, verifiedYtDlpFormatId, ytDlpCheckedAndUnmatched, sawIncompatibleRefresh };
+                return { target: nextTarget, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
               }
               if (nextTarget.url !== failedTarget.url) {
                 const digestCheck = await verifyRemoteCandidateDigests(nextTarget);
@@ -1601,9 +1688,10 @@ export class VideoResolver {
                     });
                     return {
                       target: merged,
-                      verifiedYtDlpFormatId,
-                      ytDlpCheckedAndUnmatched,
+                      anonSelector,
+                      authSelector,
                       sawIncompatibleRefresh,
+                      timedOut,
                     };
                   }
                 }
@@ -1613,37 +1701,58 @@ export class VideoResolver {
               sawIncompatibleRefresh = true;
             }
           } catch (err) {
+            if (err instanceof YtDlpError && err.kind === "timeout") {
+              timedOut = true;
+            }
             this.logger.warn("Tier 1 fast refresh failed during mid-playback recovery", {
               videoId,
+              kind: err instanceof YtDlpError ? err.kind : "unknown",
               error: err instanceof Error ? err.message : String(err),
             });
           }
         }
 
+        const matchSelectorFromRawListing = (
+          record: ResolvedVideoRecord,
+          rawFormats: YtDlpFormat[],
+        ): string | null => {
+          const rawSel = findMatchingYtDlpFormatId(rawFormats, {
+            formatId: failedTarget.ytDlpFormatId ?? failedTarget.formatId,
+            itag: failedTarget.itag,
+            clen: failedTarget.clen,
+            isDrc: failedTarget.isDrc,
+            lmt: failedTarget.lmt,
+            xtags: failedTarget.xtags,
+          });
+          if (!rawSel) return null;
+          const builtForRaw = record.targetsByFid.get(rawSel);
+          if (builtForRaw?.kind === "remote" && !matchesRemoteIdentity(builtForRaw)) {
+            return null;
+          }
+          return rawSel;
+        };
+
         // Step 1b: yt-dlp Tier 1 refresh if cached >20s or originated from fast InnerTube
-        if (failedTarget.tier === 1 && (ageMs > 20_000 || failedTarget.resolvedBy === "innertube")) {
+        if (
+          !timedOut &&
+          failedTarget.tier === 1 &&
+          (ageMs > 20_000 || failedTarget.resolvedBy === "innertube")
+        ) {
           attemptedRemoteStep = true;
           try {
-            const fresh = await this.singleFlightRefresh(
+            const { record: fresh, rawFormats } = await this.singleFlightYtDlpRefresh(
               videoId,
+              origin,
               1,
-              () =>
-                this.resolveVideo(videoId, origin, {
-                  forceRefresh: true,
-                  minTier: 1,
-                  maxTier: 1,
-                  skipFastInnertube: true,
-                  publishToCache: false,
-                }),
               `ytdlp:g${refreshGen}`,
             );
             const nextTarget = findByteCompatibleTarget(fresh);
             if (nextTarget) {
               if (nextTarget.kind !== "remote") {
-                return { target: nextTarget, verifiedYtDlpFormatId, ytDlpCheckedAndUnmatched, sawIncompatibleRefresh };
+                return { target: nextTarget, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
               }
               if (nextTarget.ytDlpFormatId) {
-                verifiedYtDlpFormatId = nextTarget.ytDlpFormatId;
+                anonSelector = { status: "matched", selector: nextTarget.ytDlpFormatId };
               }
               if (nextTarget.url !== failedTarget.url) {
                 const digestCheck = await verifyRemoteCandidateDigests(nextTarget);
@@ -1657,21 +1766,31 @@ export class VideoResolver {
                     });
                     return {
                       target: merged,
-                      verifiedYtDlpFormatId,
-                      ytDlpCheckedAndUnmatched,
+                      anonSelector,
+                      authSelector,
                       sawIncompatibleRefresh,
+                      timedOut,
                     };
                   }
                 }
                 sawIncompatibleRefresh = true;
               }
             } else {
-              ytDlpCheckedAndUnmatched = true;
-              sawIncompatibleRefresh = true;
+              const rawMatchedSelector = matchSelectorFromRawListing(fresh, rawFormats);
+              if (rawMatchedSelector) {
+                anonSelector = { status: "matched", selector: rawMatchedSelector };
+              } else {
+                anonSelector = { status: "unmatched" };
+                sawIncompatibleRefresh = true;
+              }
             }
           } catch (err) {
+            if (err instanceof YtDlpError && err.kind === "timeout") {
+              timedOut = true;
+            }
             this.logger.warn("Tier 1 yt-dlp refresh failed during mid-playback recovery", {
               videoId,
+              kind: err instanceof YtDlpError ? err.kind : "unknown",
               error: err instanceof Error ? err.message : String(err),
             });
           }
@@ -1679,32 +1798,26 @@ export class VideoResolver {
 
         // Step 2: Escalate silently to Tier 2 (Firefox cookies), OR refresh an older Tier 2 URL once
         if (
+          !timedOut &&
           this.config.playback.authFallback.enabled &&
           (failedTarget.tier < 2 || (failedTarget.tier === 2 && ageMs > 20_000))
         ) {
           attemptedRemoteStep = true;
           const isTier2Refresh = failedTarget.tier === 2;
           try {
-            const tier2Rec = await this.singleFlightRefresh(
+            const { record: tier2Rec, rawFormats } = await this.singleFlightYtDlpRefresh(
               videoId,
+              origin,
               2,
-              () =>
-                this.resolveVideo(videoId, origin, {
-                  forceRefresh: true,
-                  minTier: 2,
-                  maxTier: 2,
-                  publishToCache: false,
-                }),
               `${isTier2Refresh ? "refresh" : "escalate"}:g${refreshGen}`,
             );
             const nextTarget = findByteCompatibleTarget(tier2Rec);
             if (nextTarget) {
               if (nextTarget.kind !== "remote") {
-                return { target: nextTarget, verifiedYtDlpFormatId, ytDlpCheckedAndUnmatched, sawIncompatibleRefresh };
+                return { target: nextTarget, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
               }
               if (nextTarget.ytDlpFormatId) {
-                verifiedYtDlpFormatId = nextTarget.ytDlpFormatId;
-                ytDlpCheckedAndUnmatched = false;
+                authSelector = { status: "matched", selector: nextTarget.ytDlpFormatId };
               }
               if (!isTier2Refresh || nextTarget.url !== failedTarget.url) {
                 const digestCheck = await verifyRemoteCandidateDigests(nextTarget);
@@ -1720,25 +1833,35 @@ export class VideoResolver {
                     );
                     return {
                       target: merged,
-                      verifiedYtDlpFormatId,
-                      ytDlpCheckedAndUnmatched,
+                      anonSelector,
+                      authSelector,
                       sawIncompatibleRefresh,
+                      timedOut,
                     };
                   }
                 }
                 sawIncompatibleRefresh = true;
               }
             } else {
-              ytDlpCheckedAndUnmatched = true;
-              sawIncompatibleRefresh = true;
+              const rawMatchedSelector = matchSelectorFromRawListing(tier2Rec, rawFormats);
+              if (rawMatchedSelector) {
+                authSelector = { status: "matched", selector: rawMatchedSelector };
+              } else {
+                authSelector = { status: "unmatched" };
+                sawIncompatibleRefresh = true;
+              }
             }
           } catch (err) {
+            if (err instanceof YtDlpError && err.kind === "timeout") {
+              timedOut = true;
+            }
             this.logger.warn(
               isTier2Refresh
                 ? "Tier 2 refresh failed during mid-playback recovery"
                 : "Tier 2 escalation failed during mid-playback recovery",
               {
                 videoId,
+                kind: err instanceof YtDlpError ? err.kind : "unknown",
                 error: err instanceof Error ? err.message : String(err),
               },
             );
@@ -1747,9 +1870,10 @@ export class VideoResolver {
 
         const negativeOutcome: RemoteRecoveryOutcome = {
           target: null,
-          verifiedYtDlpFormatId,
-          ytDlpCheckedAndUnmatched,
+          anonSelector,
+          authSelector,
           sawIncompatibleRefresh,
+          timedOut,
         };
         if (attemptedRemoteStep) {
           if (this.failedRemoteCooldownByKey.size >= 500) {
@@ -1840,6 +1964,17 @@ export class VideoResolver {
         return shared;
       }
 
+      if (remoteOutcome.timedOut) {
+        this.logger.warn(
+          "Skipping Tier 3 mid-playback buffer after yt-dlp extraction timeout",
+          { videoId, formatId: cacheFormatId, itag },
+        );
+        if (remoteOutcome.sawIncompatibleRefresh) {
+          this.markNeedsMetadataRefresh(videoId, cacheFormatId, failedTarget);
+        }
+        return null;
+      }
+
       const tier3Promise = this.trackDiskJob((async (): Promise<StreamTarget | null> => {
         if (this.stopped) return null;
 
@@ -1869,23 +2004,115 @@ export class VideoResolver {
           return null;
         }
 
-        // Verify the real yt-dlp format_id selector (never blindly pass synthetic InnerTube IDs)
-        let verifiedYtDlpFormatId = remoteOutcome.verifiedYtDlpFormatId;
-        if (!verifiedYtDlpFormatId) {
-          if (!remoteOutcome.ytDlpCheckedAndUnmatched) {
-            verifiedYtDlpFormatId =
-              (await this.resolveYtDlpFormatIdForTarget(videoId, failedTarget)) ?? undefined;
+        // Verify the real yt-dlp format_id selector per auth mode (never blindly pass synthetic
+        // InnerTube IDs, and never let a signed-in mismatch discard a verified anonymous selector)
+        const authEnabled = this.config.playback.authFallback.enabled;
+        const anonState = remoteOutcome.anonSelector;
+        const authState = remoteOutcome.authSelector;
+
+        let primaryAttempt: { useAuth: boolean; selector: string } | null = null;
+        let fallbackAttempt: { useAuth: boolean; selector?: string } | null = null;
+        let selectorLookupTimedOut = false;
+
+        if (failedTarget.tier === 2 && authEnabled) {
+          if (authState.status === "matched") {
+            primaryAttempt = { useAuth: true, selector: authState.selector };
+          } else if (authState.status === "unchecked") {
+            if (authState.selector) {
+              primaryAttempt = { useAuth: true, selector: authState.selector };
+            } else {
+              const sel = await this.resolveYtDlpFormatIdForMode(videoId, failedTarget, true);
+              if (sel === "timeout") {
+                selectorLookupTimedOut = true;
+              } else if (sel) {
+                primaryAttempt = { useAuth: true, selector: sel };
+              }
+            }
           }
-          if (!verifiedYtDlpFormatId) {
-            this.logger.warn(
-              "Skipping Tier 3 mid-playback buffer: no byte-compatible yt-dlp format matched track",
-              { videoId, formatId: cacheFormatId, itag, clen: failedTarget.clen },
+        } else if (anonState.status === "matched") {
+          primaryAttempt = { useAuth: false, selector: anonState.selector };
+          if (authEnabled && authState.status !== "unmatched") {
+            fallbackAttempt = {
+              useAuth: true,
+              selector: authState.status === "matched" ? authState.selector : undefined,
+            };
+          }
+        } else if (authEnabled && authState.status === "matched") {
+          // Prefer a freshly matched signed-in selector over an unchecked cached anonymous one,
+          // and allow falling back to anonymous if unchecked and verified after a retryable failure
+          primaryAttempt = { useAuth: true, selector: authState.selector };
+          if (anonState.status === "unchecked") {
+            fallbackAttempt = { useAuth: false };
+          }
+        } else if (anonState.status === "unmatched") {
+          // Anon was checked and unmatched, and auth did not match -> skip Tier 3
+        } else if (anonState.selector) {
+          if (authState.status === "unmatched") {
+            const verifiedAnon = await this.resolveYtDlpFormatIdForMode(
+              videoId,
+              failedTarget,
+              false,
             );
-            failedTarget.tier3CooldownUntil = Date.now() + 60_000;
-            return null;
+            if (verifiedAnon === "timeout") {
+              selectorLookupTimedOut = true;
+            } else if (verifiedAnon) {
+              primaryAttempt = { useAuth: false, selector: verifiedAnon };
+            }
+          } else {
+            primaryAttempt = { useAuth: false, selector: anonState.selector };
+            if (authEnabled) {
+              fallbackAttempt = { useAuth: true };
+            }
+          }
+        } else if (authState.status !== "unmatched") {
+          const resolved = await this.resolveYtDlpFormatIdForTarget(videoId, failedTarget);
+          if (resolved === "timeout") {
+            selectorLookupTimedOut = true;
+          } else if (resolved) {
+            primaryAttempt = resolved;
+            if (!resolved.useAuth && authEnabled) {
+              fallbackAttempt = { useAuth: true };
+            }
           }
         }
-        const ytDlpSelector = verifiedYtDlpFormatId;
+
+        if (selectorLookupTimedOut) {
+          this.logger.warn(
+            "Skipping Tier 3 mid-playback buffer after yt-dlp extraction timeout",
+            { videoId, formatId: cacheFormatId, itag },
+          );
+          return null;
+        }
+
+        if (!primaryAttempt) {
+          this.logger.warn(
+            "Skipping Tier 3 mid-playback buffer: no byte-compatible yt-dlp format matched track",
+            { videoId, formatId: cacheFormatId, itag, clen: failedTarget.clen },
+          );
+          failedTarget.tier3CooldownUntil = Date.now() + 60_000;
+          return null;
+        }
+        const ytDlpSelector = primaryAttempt.selector;
+
+        // Verify the selector in the destination auth mode before switching download modes
+        const resolveVerifiedFallbackAttempt = async (): Promise<{
+          useAuth: boolean;
+          selector: string;
+        } | null> => {
+          if (!fallbackAttempt) return null;
+          if (fallbackAttempt.selector) {
+            return { useAuth: fallbackAttempt.useAuth, selector: fallbackAttempt.selector };
+          }
+          const matchedSel = await this.resolveYtDlpFormatIdForMode(
+            videoId,
+            failedTarget,
+            fallbackAttempt.useAuth,
+          );
+          if (!matchedSel || matchedSel === "timeout") {
+            return null;
+          }
+          return { useAuth: fallbackAttempt.useAuth, selector: matchedSel };
+        };
 
         const ext = failedTarget.mimeType.includes("webm")
           ? "webm"
@@ -1979,11 +2206,14 @@ export class VideoResolver {
               }
               reservationActive = true;
 
-              const startAttempt = async (useAuth: boolean): Promise<ProgressiveDownloadHandle> => {
+              const startAttempt = async (
+                useAuth: boolean,
+                selector: string,
+              ): Promise<ProgressiveDownloadHandle> => {
                 if (this.stopped) throw new Error("Server shutting down");
                 const handle = await this.ytDlp.startProgressiveDownload!(
                   videoId,
-                  ytDlpSelector,
+                  selector,
                   outPath,
                   {
                     useAuth,
@@ -2030,24 +2260,27 @@ export class VideoResolver {
                 }
               };
 
-              const initialUseAuth =
-                failedTarget.tier === 2 && this.config.playback.authFallback.enabled;
               let handle: ProgressiveDownloadHandle;
               try {
-                handle = await startAttempt(initialUseAuth);
+                handle = await startAttempt(primaryAttempt.useAuth, primaryAttempt.selector);
               } catch (firstErr) {
                 const isLayoutErr =
                   firstErr instanceof Error && firstErr.name === "LayoutMismatchError";
                 const isBudgetErr =
                   firstErr instanceof Error && firstErr.name === "BudgetExceededError";
+                const isTimeoutErr = firstErr instanceof YtDlpError && firstErr.kind === "timeout";
                 if (
                   !this.stopped &&
                   !isLayoutErr &&
                   !isBudgetErr &&
-                  !initialUseAuth &&
-                  this.config.playback.authFallback.enabled
+                  !isTimeoutErr &&
+                  fallbackAttempt
                 ) {
-                  handle = await startAttempt(true);
+                  const retryAttempt = await resolveVerifiedFallbackAttempt();
+                  if (!retryAttempt) {
+                    throw firstErr;
+                  }
+                  handle = await startAttempt(retryAttempt.useAuth, retryAttempt.selector);
                 } else {
                   throw firstErr;
                 }
@@ -2268,28 +2501,28 @@ export class VideoResolver {
             }
 
             try {
-              const useAuth = failedTarget.tier === 2 && this.config.playback.authFallback.enabled;
               try {
-                await this.ytDlp.downloadFormat(videoId, ytDlpSelector, outPath, {
-                  useAuth,
+                await this.ytDlp.downloadFormat(videoId, primaryAttempt.selector, outPath, {
+                  useAuth: primaryAttempt.useAuth,
                   maxBytes: downloadMaxBytes,
                   onStagingBytes,
                 });
               } catch (firstErr) {
                 const isBudgetErr =
                   firstErr instanceof Error && firstErr.name === "BudgetExceededError";
-                if (!this.stopped && !isBudgetErr && !useAuth && this.config.playback.authFallback.enabled) {
-                  let authSelector = ytDlpSelector;
-                  if (!failedTarget.dashRanges && (failedTarget.rev || failedTarget.xtags)) {
-                    const authInfo = await this.ytDlp.extractVideoInfo(videoId, { useAuth: true });
-                    const matchedAuthSel = findMatchingYtDlpFormatId(authInfo.formats || [], failedTarget);
-                    if (!matchedAuthSel) {
-                      throw firstErr;
-                    }
-                    authSelector = matchedAuthSel;
+                const isTimeoutErr = firstErr instanceof YtDlpError && firstErr.kind === "timeout";
+                if (
+                  !this.stopped &&
+                  !isBudgetErr &&
+                  !isTimeoutErr &&
+                  fallbackAttempt
+                ) {
+                  const retryAttempt = await resolveVerifiedFallbackAttempt();
+                  if (!retryAttempt) {
+                    throw firstErr;
                   }
-                  await this.ytDlp.downloadFormat(videoId, authSelector, outPath, {
-                    useAuth: true,
+                  await this.ytDlp.downloadFormat(videoId, retryAttempt.selector, outPath, {
+                    useAuth: retryAttempt.useAuth,
                     maxBytes: downloadMaxBytes,
                     onStagingBytes,
                   });
@@ -2415,27 +2648,41 @@ export class VideoResolver {
     }
   }
 
+  private async resolveYtDlpFormatIdForMode(
+    videoId: string,
+    target: StreamTargetRemote,
+    useAuth: boolean,
+  ): Promise<string | "timeout" | null> {
+    try {
+      const ytInfo = await this.ytDlp.extractVideoInfo(videoId, { useAuth });
+      return findMatchingYtDlpFormatId(ytInfo.formats || [], {
+        formatId: target.ytDlpFormatId ?? target.formatId,
+        itag: target.itag,
+        clen: target.clen,
+        isDrc: target.isDrc,
+        lmt: target.lmt,
+        xtags: target.xtags,
+      });
+    } catch (err) {
+      if (err instanceof YtDlpError && err.kind === "timeout") {
+        return "timeout";
+      }
+      return null;
+    }
+  }
+
   private async resolveYtDlpFormatIdForTarget(
     videoId: string,
     target: StreamTargetRemote,
-  ): Promise<string | null> {
-    const tryExtract = async (useAuth: boolean): Promise<string | null> => {
-      const ytInfo = await this.ytDlp.extractVideoInfo(videoId, { useAuth });
-      return findMatchingYtDlpFormatId(ytInfo.formats || [], target);
-    };
+  ): Promise<{ selector: string; useAuth: boolean } | "timeout" | null> {
     const initialUseAuth = target.tier === 2 && this.config.playback.authFallback.enabled;
-    try {
-      const matched = await tryExtract(initialUseAuth);
-      if (matched) return matched;
-    } catch {
-      // Fall through to auth attempt if permitted
-    }
+    const matched = await this.resolveYtDlpFormatIdForMode(videoId, target, initialUseAuth);
+    if (matched === "timeout") return "timeout";
+    if (matched) return { selector: matched, useAuth: initialUseAuth };
     if (!initialUseAuth && this.config.playback.authFallback.enabled) {
-      try {
-        return await tryExtract(true);
-      } catch {
-        return null;
-      }
+      const authMatched = await this.resolveYtDlpFormatIdForMode(videoId, target, true);
+      if (authMatched === "timeout") return "timeout";
+      if (authMatched) return { selector: authMatched, useAuth: true };
     }
     return null;
   }
@@ -2459,6 +2706,36 @@ export class VideoResolver {
       this.videoRefreshInflight.delete(key);
     });
     this.videoRefreshInflight.set(key, p);
+    return p;
+  }
+
+  private singleFlightYtDlpRefresh(
+    videoId: string,
+    origin: string,
+    tier: 1 | 2,
+    variant: string,
+  ): Promise<{ record: ResolvedVideoRecord; rawFormats: YtDlpFormat[] }> {
+    const key = `${videoId}:t${tier}:${variant}`;
+    const existing = this.ytDlpRefreshInflight.get(key);
+    if (existing) return existing;
+    this.metrics.totalRequests++;
+    const p = (async () => {
+      const hintsPromise = this.fetchInnertubeHints(videoId, origin);
+      const ytInfo = await this.ytDlp.extractVideoInfo(videoId, { useAuth: tier === 2 });
+      const hints = await hintsPromise;
+      const record = await this.buildResolvedFromYtDlp(videoId, origin, ytInfo, hints, tier);
+      if (
+        record.adaptiveFormats.some((f) => f.type.startsWith("video/")) ||
+        (record.payload.formatStreams as unknown[]).length > 0
+      ) {
+        if (tier === 1) this.metrics.tier1Hits++;
+        else this.metrics.tier2Hits++;
+      }
+      return { record, rawFormats: ytInfo.formats || [] };
+    })().finally(() => {
+      this.ytDlpRefreshInflight.delete(key);
+    });
+    this.ytDlpRefreshInflight.set(key, p);
     return p;
   }
 
@@ -2694,21 +2971,33 @@ export class VideoResolver {
     // - Video is permanently unavailable (from either Tier 1 or Tier 2)
     // - Video is members-only / paywalled and Tier 2 was disabled or its extraction threw
     // - Tier 2 ran with signed-in cookies and still failed with auth_required
+    // - Extraction timed out (from either Tier 1 or Tier 2)
     const isPermanentUnavailableAfterTier2 =
       lastError instanceof YtDlpError &&
       (lastError.kind === "unavailable" ||
         lastError.kind === "members_only" ||
         (tier2Attempted && lastError.kind === "auth_required"));
+    const isTransientTimeoutAfterTier2 =
+      lastError instanceof YtDlpError && lastError.kind === "timeout";
     const shouldSkipTier3ForKnownPaywall = sawMembersOnly && (!tier2Attempted || tier2Threw);
 
-    if (isPermanentUnavailableAfterTier2 || shouldSkipTier3ForKnownPaywall) {
-      this.logger.info("Skipping Tier 3 ephemeral buffer for unavailable/restricted video", {
-        videoId,
-        kind: lastError instanceof YtDlpError ? lastError.kind : "unknown",
-        sawMembersOnly,
-        tier2Attempted,
-        tier2Threw,
-      });
+    if (
+      isPermanentUnavailableAfterTier2 ||
+      isTransientTimeoutAfterTier2 ||
+      shouldSkipTier3ForKnownPaywall
+    ) {
+      this.logger.info(
+        isTransientTimeoutAfterTier2
+          ? "Skipping Tier 3 ephemeral buffer after extraction timeout"
+          : "Skipping Tier 3 ephemeral buffer for unavailable/restricted video",
+        {
+          videoId,
+          kind: lastError instanceof YtDlpError ? lastError.kind : "unknown",
+          sawMembersOnly,
+          tier2Attempted,
+          tier2Threw,
+        },
+      );
     } else if (maxTier >= 3 && this.config.playback.ephemeralBuffer.enabled && !this.stopped) {
       try {
         const hints = await hintsPromise;
@@ -3031,6 +3320,7 @@ export class VideoResolver {
 
     return {
       videoId,
+      origin,
       tier: 1,
       resolvedBy: "innertube",
       resolvedAt: Date.now(),
@@ -3483,6 +3773,7 @@ export class VideoResolver {
 
     return {
       videoId,
+      origin,
       tier,
       resolvedBy: "ytdlp",
       resolvedAt: Date.now(),
@@ -3503,7 +3794,7 @@ export class VideoResolver {
     origin: string,
     hints: InnertubeMetaHints,
   ): Promise<ResolvedVideoRecord> {
-    const inflightKey = `${videoId}|${origin}`;
+    const inflightKey = videoId;
     const existingInflight = this.coldTier3Inflight.get(inflightKey);
     if (existingInflight) {
       return existingInflight;
@@ -4023,6 +4314,7 @@ export class VideoResolver {
 
           return {
             videoId,
+            origin,
             tier: 3,
             resolvedBy: "ephemeral",
             resolvedAt: Date.now(),
