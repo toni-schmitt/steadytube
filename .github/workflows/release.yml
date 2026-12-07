@@ -219,6 +219,13 @@ jobs:
             echo "the published files do not match SHA256SUMS" >&2
             exit 1
           fi
+          # A pre-release tag can be moved to another commit. A run for the
+          # moved tag would find the earlier build's files, which it does not
+          # replace, and the tap would rehearse with those.
+          if [[ "$TAG" == *-* ]] && ! cmp -s <(sort SHA256SUMS) <(sort ../dist/SHA256SUMS); then
+            echo "the pre-release holds the files of another build; rehearse with a new tag" >&2
+            exit 1
+          fi
 
 
   # The tap fills in the template from the published files, installs the
