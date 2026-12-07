@@ -2949,6 +2949,56 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     }
   });
 
+  test("createApp adopts unmarked default cacheDir while refusing explicit non-empty unmarked cacheDir", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-default-vs-explicit-"));
+    try {
+      // 1) Explicitly configured non-empty unmarked cacheDir is refused without deleting files
+      const explicitDir = path.join(tmpDir, "explicit-cache");
+      const oldTime = new Date(Date.now() - 2 * 3600_000);
+      fs.mkdirSync(path.join(explicitDir, "docs"), { recursive: true });
+      const userFile = path.join(explicitDir, "docs", "notes.txt");
+      fs.writeFileSync(userFile, "keep me");
+      fs.utimesSync(userFile, oldTime, oldTime);
+
+      expect(() =>
+        createApp({ ...makeTestConfig(explicitDir, false), cacheDirIsDefault: false }, {
+          logger: noopLogger,
+          innertube: makeMockInnertube(),
+        }),
+      ).toThrow(/STEADYTUBE_CACHE_DIR.*empty directory/);
+      expect(fs.readFileSync(userFile, "utf8")).toBe("keep me");
+      expect(fs.existsSync(path.join(explicitDir, ".steadytube.cache-v1"))).toBe(false);
+
+      // 2) Default cacheDir (cacheDirIsDefault: true) adopts existing unmarked cache from an earlier version and marks it
+      const legacyDefaultDir = path.join(tmpDir, "default-cache");
+      const vidDir = path.join(legacyDefaultDir, "dQw4w9WgXcQ");
+      fs.mkdirSync(vidDir, { recursive: true });
+      const warmMedia = path.join(vidDir, "137.mp4");
+      fs.writeFileSync(warmMedia, new Uint8Array(128).fill(7));
+      const rssPath = path.join(legacyDefaultDir, "rss-families.json");
+      fs.writeFileSync(
+        rssPath,
+        JSON.stringify({ version: 1, families: { UULF: [{ id: "UULFlegacy0001", requestedAt: Date.now() }] } }),
+      );
+
+      const app = createApp(
+        { ...makeTestConfig(legacyDefaultDir, false), cacheDirIsDefault: true },
+        {
+          logger: noopLogger,
+          fetchFn: async () => new Response("<feed/>", { status: 200 }),
+          innertube: makeMockInnertube(),
+        },
+      );
+      expect(app.config.cacheDir).toBe(legacyDefaultDir);
+      expect(fs.existsSync(path.join(legacyDefaultDir, ".steadytube.cache-v1"))).toBe(true);
+      expect(app.ephemeralStore.get("dQw4w9WgXcQ", "137")?.filePath).toBe(warmMedia);
+      expect(fs.existsSync(rssPath)).toBe(true);
+      app.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   test("yt-dlp extraction timeout skips Tier 2 cookies and Tier 3 ephemeral buffer", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-timeout-skip-"));
     try {

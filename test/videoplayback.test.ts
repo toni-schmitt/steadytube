@@ -3908,6 +3908,7 @@ describe("Mid-playback recovery state machine", () => {
 
       // 2) #4, #5, #9: Non-clobbering disk paths, strict clen/sourceRev matching, and preserving reused video sidecar when audio fails
       const dirCold = path.join(tmpDir, "r6-cold-meta");
+      new EphemeralStore(dirCold, 50_000, 60_000).close();
       const survivorDir = path.join(dirCold, "vidColdR611");
       fs.mkdirSync(survivorDir, { recursive: true });
       const existingBase = path.join(survivorDir, "tier3-v-137.mp4");

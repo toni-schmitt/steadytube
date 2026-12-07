@@ -48,7 +48,10 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): Runn
     config.playback.ephemeralBuffer.maxCacheBytes,
     config.playback.ephemeralBuffer.ttlSeconds * 1000,
     logger,
-    { deferScan: overrides.deferCacheScan },
+    {
+      deferScan: overrides.deferCacheScan,
+      adoptUnmarked: config.cacheDirIsDefault,
+    },
   );
 
   const innertube = overrides.innertube ?? new AnonymousInnertubeProvider(logger);

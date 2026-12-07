@@ -59,6 +59,8 @@ export interface ProgressiveStreamSource {
 const MAX_PROGRESSIVE_SEEK_AHEAD_BYTES = 64 * 1024 * 1024; // 64 MiB
 const LOCK_FILENAME = ".steadytube.lock";
 const FLOCK_FILENAME = ".steadytube.flock";
+const CACHE_MARKER_FILENAME = ".steadytube.cache-v1";
+const KNOWN_MEDIA_FILE_RE = /\.(?:mp4|webm|m4a)$/i;
 const LOCK_EX_NB = 2 | 4; // POSIX LOCK_EX | LOCK_NB on macOS and Linux
 const KNOWN_WEBM_AUDIO_ITAG_RE = /^(?:171|172|249|250|251|338|380|600)(?:\D|$)/;
 
@@ -200,6 +202,8 @@ function sanitizeSegment(input: string, label: string): string {
 export interface EphemeralStoreOptions {
   /** Skip initial startup scan in constructor (call `initialize()` after binding server port) */
   deferScan?: boolean;
+  /** Adopt an existing non-empty unmarked directory (used only for the unconfigured default cacheDir) */
+  adoptUnmarked?: boolean;
 }
 
 const META_SIDECAR_SUFFIX = ".meta.json";
@@ -259,8 +263,27 @@ function unlinkWithMetaSidecar(filePath: string): boolean {
   return mediaRemoved && !fs.existsSync(filePath);
 }
 
+function isRegularFile(filePath: string): boolean {
+  try {
+    return fs.lstatSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function hasValidCacheMarker(dir: string): boolean {
+  const markerPath = path.join(dir, CACHE_MARKER_FILENAME);
+  try {
+    const st = fs.lstatSync(markerPath);
+    return st.isFile() && st.size === 0;
+  } catch {
+    return false;
+  }
+}
+
 export class EphemeralStore {
   private readonly resolvedBaseDir: string;
+  private readonly adoptUnmarked: boolean;
   private readonly entries = new Map<string, EphemeralFileEntry>();
   private readonly retiredEntriesByKey = new Map<string, EphemeralFileEntry[]>();
   private readonly failedUnlinkEntries = new Map<string, EphemeralFileEntry>();
@@ -283,11 +306,89 @@ export class EphemeralStore {
     private readonly logger: Logger = noopLogger,
     options: EphemeralStoreOptions = {},
   ) {
-    fs.mkdirSync(this.baseDir, { recursive: true });
+    this.adoptUnmarked = Boolean(options.adoptUnmarked);
     this.resolvedBaseDir = path.resolve(this.baseDir);
+    this.ensureOwnedCacheDir();
     if (!options.deferScan) {
       this.initialize();
     }
+  }
+
+  private ensureCacheMarker(): void {
+    const markerPath = path.join(this.resolvedBaseDir, CACHE_MARKER_FILENAME);
+    try {
+      const fd = fs.openSync(markerPath, "wx");
+      fs.closeSync(fd);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "EEXIST" && hasValidCacheMarker(this.resolvedBaseDir)) {
+        return;
+      }
+      throw err;
+    }
+  }
+
+  private ensureOwnedCacheDir(): void {
+    const recoveryHint =
+      "Point cacheDir (config.json) or STEADYTUBE_CACHE_DIR at an empty directory, or remove both settings to use the default cache directory.";
+    const notDirError = () =>
+      new Error(`Refusing cache directory path "${this.resolvedBaseDir}" because it is not a directory. ${recoveryHint}`);
+
+    let dirExists = false;
+    try {
+      const st = fs.statSync(this.resolvedBaseDir);
+      if (!st.isDirectory()) {
+        throw notDirError();
+      }
+      dirExists = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "ENOTDIR") {
+        throw notDirError();
+      }
+      if (code !== "ENOENT") {
+        throw err;
+      }
+    }
+
+    if (!dirExists) {
+      try {
+        fs.mkdirSync(this.resolvedBaseDir, { recursive: true });
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === "ENOTDIR" || code === "EEXIST") {
+          throw notDirError();
+        }
+        throw err;
+      }
+    }
+
+    if (hasValidCacheMarker(this.resolvedBaseDir)) {
+      return;
+    }
+
+    if (this.adoptUnmarked) {
+      // Default cacheDir belongs to SteadyTube; defer marker creation until lock acquisition.
+      return;
+    }
+
+    const entries = fs.readdirSync(this.resolvedBaseDir, { withFileTypes: true });
+    if (hasValidCacheMarker(this.resolvedBaseDir)) {
+      return;
+    }
+
+    const isEmpty = entries.every((entry) => entry.isFile() && entry.name === ".DS_Store");
+    if (isEmpty) {
+      this.ensureCacheMarker();
+      return;
+    }
+
+    if (hasValidCacheMarker(this.resolvedBaseDir)) {
+      return;
+    }
+
+    throw new Error(
+      `Refusing to use non-empty cache directory "${this.resolvedBaseDir}" without a SteadyTube cache marker (${CACHE_MARKER_FILENAME}). ${recoveryHint}`,
+    );
   }
 
   hasExclusiveLock(): boolean {
@@ -353,6 +454,16 @@ export class EphemeralStore {
       this.lockFd = heldFd;
       activeStoreLocks.set(this.resolvedBaseDir, this.lockToken);
       this.ownsCleanupLock = true;
+      if (this.adoptUnmarked) {
+        try {
+          this.ensureCacheMarker();
+        } catch (err) {
+          this.logger.warn("Failed to write SteadyTube cache marker in default cacheDir", {
+            markerPath: path.join(this.resolvedBaseDir, CACHE_MARKER_FILENAME),
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
       // Standby takeover after startup: rebuild disk inventory under the newly acquired lock
       // and ensure periodic cleanup is running BEFORE admitting any new writes.
       if (!isInitialScan && this.initialized) {
@@ -1396,6 +1507,7 @@ export class EphemeralStore {
             continue;
           }
           if (!f.isFile()) continue;
+          if (f.name.startsWith(".")) continue;
           // Metadata sidecars are loaded alongside their media file (or cleaned if orphaned)
           if (f.name.endsWith(META_SIDECAR_SUFFIX)) {
             if (canCleanStaging) {
@@ -1438,6 +1550,9 @@ export class EphemeralStore {
                   lastAccessedAt: stat.atimeMs || stat.mtimeMs,
                 });
               }
+              continue;
+            }
+            if (!KNOWN_MEDIA_FILE_RE.test(f.name) && !isRegularFile(getMetaSidecarPath(filePath))) {
               continue;
             }
             if (now - stat.mtimeMs >= this.ttlMs) {
@@ -1515,6 +1630,7 @@ export class EphemeralStore {
       const dirents = fs.readdirSync(this.resolvedBaseDir, { withFileTypes: true });
       for (const d of dirents) {
         if (!d.isDirectory()) continue;
+        if (d.name.startsWith(".")) continue;
         if (this.isVideoDirActive(d.name)) continue;
         const full = path.join(this.resolvedBaseDir, d.name);
         try {

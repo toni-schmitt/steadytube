@@ -543,4 +543,27 @@ describe("config validation and loading", () => {
       expect(stderr).not.toContain("at loadConfig");
     });
   });
+
+  test("loadConfig tracks cacheDirIsDefault for default, config.json, and STEADYTUBE_CACHE_DIR", () => {
+    const dir = makeTempDir();
+    const defaultCfgPath = path.join(dir, "default.json");
+    const explicitDir = path.join(dir, "explicit-cache");
+    const explicitCfgPath = path.join(dir, "explicit.json");
+    fs.writeFileSync(defaultCfgPath, JSON.stringify({}), "utf8");
+    fs.writeFileSync(explicitCfgPath, JSON.stringify({ cacheDir: explicitDir }), "utf8");
+
+    withEnv({}, () => {
+      expect(loadConfig(defaultCfgPath).cacheDirIsDefault).toBe(true);
+
+      const loadedExplicitFile = loadConfig(explicitCfgPath);
+      expect(loadedExplicitFile.cacheDir).toBe(explicitDir);
+      expect(loadedExplicitFile.cacheDirIsDefault).toBe(false);
+    });
+
+    withEnv({ STEADYTUBE_CACHE_DIR: explicitDir }, () => {
+      const loadedExplicitEnv = loadConfig(defaultCfgPath);
+      expect(loadedExplicitEnv.cacheDir).toBe(explicitDir);
+      expect(loadedExplicitEnv.cacheDirIsDefault).toBe(false);
+    });
+  });
 });
