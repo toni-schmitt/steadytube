@@ -5503,6 +5503,103 @@ describe("Mid-playback recovery state machine", () => {
       expect(lenOnlyDlCalls).toBe(lenCallsAfterFirst); // Reused cached bytes on length-only match
       expect(lenSecond.adaptiveFormats.find((f) => f.type.startsWith("audio/"))?.language).toBeUndefined();
       appLenOnly.stop();
+
+      // 11) Source-designated default dub outranks untagged inferred original, and auto-dub + DRC keeps distinct label
+      const edgeLabelsInnertube = {
+        async getClient() {
+          return {
+            async getBasicInfo() {
+              return {
+                playability_status: { status: "OK" },
+                basic_info: { title: "Default Dub and Auto-Dub DRC", duration: 120, author: "Creator", channel_id: "UC1234567890123456789012" },
+                streaming_data: {
+                  adaptive_formats: [
+                    {
+                      itag: 137,
+                      mime_type: 'video/mp4; codecs="avc1.640028"',
+                      width: 1920,
+                      height: 1080,
+                      fps: 30,
+                      bitrate: 2000000,
+                      content_length: mp4Bytes.byteLength,
+                      init_range: { start: 0, end: 231 },
+                      index_range: { start: 232, end: 303 },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=137&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+                    },
+                    {
+                      itag: 251,
+                      mime_type: 'audio/webm; codecs="opus"',
+                      bitrate: 128000,
+                      is_original: true, // Untagged inferred original
+                      content_length: webmFixture.bytes.byteLength,
+                      init_range: { start: webmFixture.initStart, end: webmFixture.initEnd },
+                      index_range: { start: webmFixture.indexStart, end: webmFixture.indexEnd },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=251&dur=120&expire=1999999999&clen=${webmFixture.bytes.byteLength}`,
+                    },
+                    {
+                      itag: 251,
+                      mime_type: 'audio/webm; codecs="opus"',
+                      bitrate: 128000,
+                      language: "fr",
+                      is_dubbed: true,
+                      audio_track: { id: "fr.3", display_name: "French", audio_is_default: true },
+                      content_length: webmFixture.bytes.byteLength,
+                      init_range: { start: webmFixture.initStart, end: webmFixture.initEnd },
+                      index_range: { start: webmFixture.indexStart, end: webmFixture.indexEnd },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=251&dur=120&expire=1999999999&clen=${webmFixture.bytes.byteLength}`,
+                    },
+                    {
+                      itag: 251,
+                      mime_type: 'audio/webm; codecs="opus"',
+                      bitrate: 128000,
+                      language: "fr",
+                      is_dubbed: true,
+                      is_drc: true,
+                      audio_track: { id: "fr.3", display_name: "French", audio_is_default: true },
+                      content_length: webmFixture.bytes.byteLength,
+                      init_range: { start: webmFixture.initStart, end: webmFixture.initEnd },
+                      index_range: { start: webmFixture.indexStart, end: webmFixture.indexEnd },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=251&dur=120&expire=1999999999&clen=${webmFixture.bytes.byteLength}`,
+                    },
+                    {
+                      itag: 251,
+                      mime_type: 'audio/webm; codecs="opus"',
+                      bitrate: 128000,
+                      language: "fr",
+                      is_auto_dubbed: true,
+                      is_drc: true,
+                      audio_track: { id: "fr.10", display_name: "French", audio_is_default: false },
+                      content_length: webmFixture.bytes.byteLength,
+                      init_range: { start: webmFixture.initStart, end: webmFixture.initEnd },
+                      index_range: { start: webmFixture.indexStart, end: webmFixture.indexEnd },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=251&dur=120&expire=1999999999&clen=${webmFixture.bytes.byteLength}`,
+                    },
+                  ],
+                },
+              };
+            },
+            async getInfo() {
+              return { streaming_data: { adaptive_formats: [] }, basic_info: {}, watch_next_feed: [] };
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
+
+      const appEdgeLabels = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+        logger: noopLogger,
+        ytDlp: unusedYtDlp,
+        innertube: edgeLabelsInnertube,
+      });
+      const elMpd = await (await appEdgeLabels.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang14"))).text();
+      const elSets = [...elMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
+      expect(elSets.length).toBe(4);
+      expect(elSets[0]![1]).toContain('lang="fr"');
+      expect(elSets[0]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="main"/>');
+      expect(elSets[1]![1]).not.toContain("lang=");
+      expect(elSets[2]![2]).toContain("<Label>French (Stable Volume)</Label>");
+      expect(elSets[3]![2]).toContain("<Label>French (Auto-dubbed, Stable Volume)</Label>");
+      appEdgeLabels.stop();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

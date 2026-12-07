@@ -435,18 +435,18 @@ function resolveAudioTrackMeta(input: {
 
   const displayName =
     typeof input.audioTrackDisplayName === "string" ? input.audioTrackDisplayName.trim() : "";
-  let audioLabel: string | undefined;
-  if (isDrc && isVb) {
-    audioLabel = displayName
-      ? `${displayName} (Stable Volume, Voice Boost)`
-      : "Stable Volume, Voice Boost";
-  } else if (isDrc) {
-    audioLabel = displayName ? `${displayName} (Stable Volume)` : "Stable Volume";
-  } else if (isVb) {
-    audioLabel = displayName ? `${displayName} (Voice Boost)` : "Voice Boost";
-  } else if (isAutoDubbed) {
-    audioLabel = displayName || "Auto-dubbed";
+  const qualifiers: string[] = [];
+  if (isAutoDubbed && !/\bauto[-\s]?dub/i.test(displayName)) {
+    qualifiers.push("Auto-dubbed");
   }
+  if (isDrc) qualifiers.push("Stable Volume");
+  if (isVb) qualifiers.push("Voice Boost");
+  const audioLabel =
+    qualifiers.length > 0
+      ? displayName
+        ? `${displayName} (${qualifiers.join(", ")})`
+        : qualifiers.join(", ")
+      : undefined;
 
   const rangeVariantParts: string[] = [];
   if (isDescriptive) rangeVariantParts.push("desc");
@@ -498,17 +498,25 @@ function applyDefaultAudioSelection(
     return;
   }
 
-  const inferredOriginals = audioEntries.filter((e) => e.meta.isOriginal);
-  if (inferredOriginals.length > 0) {
+  const taggedInferredOriginals = audioEntries.filter(
+    (e) => e.meta.isOriginal && Boolean(e.meta.language || e.meta.audioTrackId),
+  );
+  if (taggedInferredOriginals.length > 0) {
     if (hasDistinctTracks) {
-      for (const e of inferredOriginals) e.out.isDefaultAudio = true;
+      for (const e of taggedInferredOriginals) e.out.isDefaultAudio = true;
     }
     return;
   }
 
   const defaults = audioEntries.filter((e) => e.meta.isSourceDefault);
-  for (const e of defaults) {
-    e.out.isDefaultAudio = true;
+  if (defaults.length > 0) {
+    for (const e of defaults) e.out.isDefaultAudio = true;
+    return;
+  }
+
+  const untaggedInferredOriginals = audioEntries.filter((e) => e.meta.isOriginal);
+  if (untaggedInferredOriginals.length > 0 && hasDistinctTracks) {
+    for (const e of untaggedInferredOriginals) e.out.isDefaultAudio = true;
   }
 }
 
