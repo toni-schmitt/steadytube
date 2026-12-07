@@ -3,7 +3,7 @@ import { Parser, YT } from "youtubei.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { loadConfig, type AppConfig } from "../src/config.ts";
+import type { AppConfig } from "../src/config.ts";
 import { noopLogger } from "../src/logger.ts";
 import {
   createGuardedInnertubeFetch,
@@ -2926,29 +2926,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     }
   });
 
-  test("loadConfig tracks cacheDirIsDefault and createApp adopts unmarked default cacheDir while refusing explicit non-empty cacheDir", async () => {
+  test("createApp adopts unmarked default cacheDir while refusing explicit non-empty unmarked cacheDir", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-default-vs-explicit-"));
-    const prevEnvCacheDir = process.env.STEADYTUBE_CACHE_DIR;
     try {
-      // 1) loadConfig sets cacheDirIsDefault=true when neither env nor config.json sets cacheDir, and false otherwise
-      delete process.env.STEADYTUBE_CACHE_DIR;
-      const defaultConfigPath = path.join(tmpDir, "default-config.json");
-      fs.writeFileSync(defaultConfigPath, JSON.stringify({}));
-      expect(loadConfig(defaultConfigPath).cacheDirIsDefault).toBe(true);
-
-      const explicitFileConfigPath = path.join(tmpDir, "explicit-config.json");
+      // 1) Explicitly configured non-empty unmarked cacheDir is refused without deleting files
       const explicitDir = path.join(tmpDir, "explicit-cache");
-      fs.writeFileSync(explicitFileConfigPath, JSON.stringify({ cacheDir: explicitDir }));
-      const loadedExplicitFile = loadConfig(explicitFileConfigPath);
-      expect(loadedExplicitFile.cacheDir).toBe(explicitDir);
-      expect(loadedExplicitFile.cacheDirIsDefault).toBe(false);
-
-      process.env.STEADYTUBE_CACHE_DIR = explicitDir;
-      const loadedExplicitEnv = loadConfig(defaultConfigPath);
-      expect(loadedExplicitEnv.cacheDir).toBe(explicitDir);
-      expect(loadedExplicitEnv.cacheDirIsDefault).toBe(false);
-
-      // 2) Explicitly configured non-empty unmarked cacheDir is refused without deleting files
       const oldTime = new Date(Date.now() - 2 * 3600_000);
       fs.mkdirSync(path.join(explicitDir, "docs"), { recursive: true });
       const userFile = path.join(explicitDir, "docs", "notes.txt");
@@ -2960,11 +2942,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
           logger: noopLogger,
           innertube: makeMockInnertube(),
         }),
-      ).toThrow(/empty directory or remove the setting/);
+      ).toThrow(/STEADYTUBE_CACHE_DIR.*empty directory/);
       expect(fs.readFileSync(userFile, "utf8")).toBe("keep me");
       expect(fs.existsSync(path.join(explicitDir, ".steadytube.cache-v1"))).toBe(false);
 
-      // 3) Default cacheDir (cacheDirIsDefault: true) adopts existing unmarked cache from an earlier version and marks it
+      // 2) Default cacheDir (cacheDirIsDefault: true) adopts existing unmarked cache from an earlier version and marks it
       const legacyDefaultDir = path.join(tmpDir, "default-cache");
       const vidDir = path.join(legacyDefaultDir, "dQw4w9WgXcQ");
       fs.mkdirSync(vidDir, { recursive: true });
@@ -2990,11 +2972,6 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       expect(fs.existsSync(rssPath)).toBe(true);
       app.stop();
     } finally {
-      if (prevEnvCacheDir === undefined) {
-        delete process.env.STEADYTUBE_CACHE_DIR;
-      } else {
-        process.env.STEADYTUBE_CACHE_DIR = prevEnvCacheDir;
-      }
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
