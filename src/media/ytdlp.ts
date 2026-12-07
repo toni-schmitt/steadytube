@@ -1103,11 +1103,11 @@ export function createYtDlpRunner(
             throw killReason;
           }
 
+          const stderr = await awaitWithGrace(proc.stderrPromise, 500, "");
+
           if (!canAccessCacheDir()) {
             throw new YtDlpError("Cache ownership marker missing", "unknown", "", null);
           }
-
-          const stderr = await awaitWithGrace(proc.stderrPromise, 500, "");
 
           if (exitCode !== 0 || !fs.existsSync(stagingFile)) {
             const kind = classifyYtDlpError(stderr);
