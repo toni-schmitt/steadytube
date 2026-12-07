@@ -3008,14 +3008,23 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
   test("saturated yt-dlp extraction queue is treated as a timeout and does not escalate to Tier 2 or Tier 3", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-queue-sat-"));
     try {
+      const startedDir = path.join(tmpDir, "started");
+      fs.mkdirSync(startedDir, { recursive: true });
       const stubPath = path.join(tmpDir, "stub-sleep-ytdlp.sh");
-      fs.writeFileSync(stubPath, "#!/bin/sh\nexec sleep 10\n", { mode: 0o755 });
+      fs.writeFileSync(
+        stubPath,
+        `#!/bin/sh
+touch "${startedDir}/active-$$"
+exec sleep 10
+`,
+        { mode: 0o755 },
+      );
 
       // Subcase A: Queue wait timeout on real createYtDlpRunner stays at Tier 1 (no Tier 2 / Tier 3 escalation)
       {
         const cfg = makeTestConfig(path.join(tmpDir, "wait-timeout"), true);
         cfg.binaries.ytDlp = stubPath;
-        cfg.playback.ytDlpTimeoutMs = 120;
+        cfg.playback.ytDlpTimeoutMs = 10_000;
         const realRunner = createYtDlpRunner(cfg, noopLogger);
         const extractCalls: boolean[] = [];
         let downloadCalls = 0;
@@ -3040,19 +3049,30 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
           ytDlp: spyRunner,
         });
 
-        // Occupy all 4 extraction permits on the underlying runner
+        // Occupy all 4 extraction permits with a long (10s) subprocess deadline first
         const blockers = Array.from({ length: 4 }, (_, i) =>
           realRunner.extractVideoInfo(`blkWait000${i}`, { useAuth: false }).catch(() => {}),
         );
+        try {
+          const waitDeadline = Date.now() + 3_000;
+          while (fs.readdirSync(startedDir).length < 4 && Date.now() < waitDeadline) {
+            await new Promise((r) => setTimeout(r, 15));
+          }
+          expect(fs.readdirSync(startedDir).length).toBe(4);
 
-        const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/waitSat0001"));
-        expect(res.status).toBe(500);
-        expect(extractCalls).toEqual([false]);
-        expect(downloadCalls).toBe(0);
-
-        app.stop();
-        await app.awaitShutdown(1000);
-        await Promise.allSettled(blockers);
+          // Lower the timeout only for the queued request so blockers never release early
+          cfg.playback.ytDlpTimeoutMs = 120;
+          const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/waitSat0001"));
+          expect(res.status).toBe(500);
+          const body = (await res.json()) as { error: string };
+          expect(body.error).toContain("Semaphore acquire timed out");
+          expect(extractCalls).toEqual([false]);
+          expect(downloadCalls).toBe(0);
+        } finally {
+          app.stop();
+          await app.awaitShutdown(1000);
+          await Promise.allSettled(blockers);
+        }
       }
 
       // Subcase B: Full extraction queue (4 active + 256 queued) fails fast as timeout without Tier 2 / Tier 3
@@ -3090,15 +3110,18 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
             .extractVideoInfo(`blkQ${String(i).padStart(7, "0")}`, { useAuth: false })
             .catch(() => {}),
         );
-
-        const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/fullQueue01"));
-        expect(res.status).toBe(500);
-        expect(extractCalls).toEqual([false]);
-        expect(downloadCalls).toBe(0);
-
-        app.stop();
-        await app.awaitShutdown(1000);
-        await Promise.allSettled(fillers);
+        try {
+          const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/fullQueue01"));
+          expect(res.status).toBe(500);
+          const body = (await res.json()) as { error: string };
+          expect(body.error).toContain("Semaphore queue full");
+          expect(extractCalls).toEqual([false]);
+          expect(downloadCalls).toBe(0);
+        } finally {
+          app.stop();
+          await app.awaitShutdown(1000);
+          await Promise.allSettled(fillers);
+        }
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
