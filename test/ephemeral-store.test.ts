@@ -35,7 +35,7 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(() => store.getPathFor("../../../etc", "137", "mp4")).toThrow();
       expect(() => store.getPathFor("..", "137", "mp4")).toThrow();
       const safe = store.getPathFor("abc123XYZ99", "140-drc", "m4a");
-      expect(safe.startsWith(fs.realpathSync(tmpDir) + path.sep)).toBe(true);
+      expect(safe.startsWith(path.resolve(tmpDir) + path.sep)).toBe(true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
