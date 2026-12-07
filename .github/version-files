@@ -1,0 +1,7 @@
+# Every file that states this project's version, one path per line, relative
+# to the repository's root. A release updates the version in exactly these
+# files, and its version PR, which is not reviewed, may change nothing else.
+# Lines that start with # are comments; with no paths, the code states no
+# version.
+package.json
+src/routes/stats.ts
