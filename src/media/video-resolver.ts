@@ -489,10 +489,18 @@ function applyDefaultAudioSelection(
     ) ||
     new Set(audioEntries.map((e) => (e.meta.language || "").toLowerCase())).size > 1;
 
-  const originals = audioEntries.filter((e) => e.meta.isOriginal);
-  if (originals.length > 0) {
-    if (hasDistinctTracks || originals.some((e) => e.meta.hasExplicitOriginal)) {
-      for (const e of originals) e.out.isDefaultAudio = true;
+  const explicitOriginals = audioEntries.filter(
+    (e) => e.meta.isOriginal && e.meta.hasExplicitOriginal,
+  );
+  if (explicitOriginals.length > 0) {
+    for (const e of explicitOriginals) e.out.isDefaultAudio = true;
+    return;
+  }
+
+  const inferredOriginals = audioEntries.filter((e) => e.meta.isOriginal);
+  if (inferredOriginals.length > 0) {
+    if (hasDistinctTracks) {
+      for (const e of inferredOriginals) e.out.isDefaultAudio = true;
     }
     return;
   }

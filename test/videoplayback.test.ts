@@ -5278,6 +5278,76 @@ describe("Mid-playback recovery state machine", () => {
       expect(defaultDubSets[1]![1]).toContain('lang="es"');
       appDefaultDub.stop();
 
+      // 8b) Explicit original outranks an earlier untagged track with inferred is_original=true
+      const explicitOverInferredInnertube = {
+        async getClient() {
+          return {
+            async getBasicInfo() {
+              return {
+                playability_status: { status: "OK" },
+                basic_info: { title: "Explicit Original First", duration: 120, author: "Creator", channel_id: "UC1234567890123456789012" },
+                streaming_data: {
+                  adaptive_formats: [
+                    {
+                      itag: 137,
+                      mime_type: 'video/mp4; codecs="avc1.640028"',
+                      width: 1920,
+                      height: 1080,
+                      fps: 30,
+                      bitrate: 2000000,
+                      content_length: mp4Bytes.byteLength,
+                      init_range: { start: 0, end: 231 },
+                      index_range: { start: 232, end: 303 },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=137&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+                    },
+                    {
+                      itag: 251,
+                      mime_type: 'audio/webm; codecs="opus"',
+                      bitrate: 128000,
+                      is_original: true, // Inferred by youtubei.js for untagged stream
+                      content_length: webmFixture.bytes.byteLength,
+                      init_range: { start: webmFixture.initStart, end: webmFixture.initEnd },
+                      index_range: { start: webmFixture.indexStart, end: webmFixture.indexEnd },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=251&dur=120&expire=1999999999&clen=${webmFixture.bytes.byteLength}`,
+                    },
+                    {
+                      itag: 251,
+                      mime_type: 'audio/webm; codecs="opus"',
+                      bitrate: 128000,
+                      language: "en",
+                      is_original: true,
+                      audio_track: { id: "en.4", display_name: "English original", audio_is_default: true },
+                      content_length: webmFixture.bytes.byteLength,
+                      init_range: { start: webmFixture.initStart, end: webmFixture.initEnd },
+                      index_range: { start: webmFixture.indexStart, end: webmFixture.indexEnd },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=251&dur=120&expire=1999999999&clen=${webmFixture.bytes.byteLength}`,
+                    },
+                  ],
+                },
+              };
+            },
+            async getInfo() {
+              return { streaming_data: { adaptive_formats: [] }, basic_info: {}, watch_next_feed: [] };
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
+
+      const appExpOrig = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+        logger: noopLogger,
+        ytDlp: unusedYtDlp,
+        innertube: explicitOverInferredInnertube,
+      });
+      const expOrigMpd = await (await appExpOrig.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang12"))).text();
+      const expOrigSets = [...expOrigMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
+      expect(expOrigSets.length).toBe(2);
+      expect(expOrigSets[0]![1]).toContain('lang="en"');
+      expect(expOrigSets[0]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="main"/>');
+      expect(expOrigSets[1]![1]).not.toContain("lang=");
+      expect(expOrigSets[1]![2]).not.toContain('value="main"');
+      appExpOrig.stop();
+
       // 9) Tier 3 auth-fallback cache hit must NOT relabel unverified cached audio on a subsequent request
       let authFallbackDlCalls = 0;
       const authFallbackYtDlp: YtDlpRunner = {
