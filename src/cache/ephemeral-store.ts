@@ -294,6 +294,7 @@ export class EphemeralStore {
   private readonly lockId = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`;
   private lockFd: number | null = null;
   private ownsCleanupLock = false;
+  private needsRescan = false;
   private initialized = false;
   private closed = false;
   private periodicCleanupIntervalMs: number | null = null;
@@ -313,8 +314,31 @@ export class EphemeralStore {
     }
   }
 
-  private hasValidOwnership(): boolean {
-    return this.adoptUnmarked || hasValidCacheMarker(this.resolvedBaseDir);
+  hasValidOwnership(): boolean {
+    const valid = this.adoptUnmarked || hasValidCacheMarker(this.resolvedBaseDir);
+    if (!valid) {
+      this.needsRescan = true;
+    }
+    return valid;
+  }
+
+  private rescanIfOwnershipRestored(): void {
+    if (this.ownsCleanupLock && this.needsRescan && this.hasValidOwnership()) {
+      this.needsRescan = false;
+      this.rescanExistingFilesUnderLock();
+    }
+  }
+
+  unlinkOwnedFile(filePath: string): void {
+    if (!this.hasValidOwnership()) return;
+    try {
+      const safePath = this.assertContainedPath(filePath);
+      if (fs.existsSync(safePath)) {
+        fs.unlinkSync(safePath);
+      }
+    } catch {
+      // Ignore
+    }
   }
 
   private ensureCacheMarker(targetDir = this.resolvedBaseDir): void {
@@ -485,6 +509,7 @@ export class EphemeralStore {
       this.lockFd = heldFd;
       activeStoreLocks.set(this.resolvedBaseDir, this.lockToken);
       this.ownsCleanupLock = true;
+      this.needsRescan = false;
       if (this.adoptUnmarked) {
         try {
           this.ensureCacheMarker();
@@ -779,6 +804,7 @@ export class EphemeralStore {
     if (!this.ownsCleanupLock && !this.tryAcquireCleanupLock()) {
       return false;
     }
+    this.rescanIfOwnershipRestored();
     const needed = Math.max(0, Math.ceil(bytes));
     const existingForKey = this.reservedBytesByKey.get(key) ?? 0;
     const otherReserved = this.getReservedBytes() - existingForKey;
@@ -836,6 +862,7 @@ export class EphemeralStore {
     if (!this.ownsCleanupLock && !this.tryAcquireCleanupLock()) {
       return 0;
     }
+    this.rescanIfOwnershipRestored();
     const existingForKey = this.reservedBytesByKey.get(key) ?? 0;
     const otherReserved = this.getReservedBytes() - existingForKey;
     let pinnedBytes = this.getRetiredBytes();
@@ -860,6 +887,7 @@ export class EphemeralStore {
     if (!this.hasValidOwnership()) {
       throw new Error(`Refusing to register cache entry without valid SteadyTube cache marker: ${this.resolvedBaseDir}`);
     }
+    this.rescanIfOwnershipRestored();
     const safePath = this.assertContainedPath(filePath);
     if (this.retiredPaths.has(safePath)) {
       throw new Error(`Refusing to re-register retired cache path: ${safePath}`);
@@ -931,6 +959,7 @@ export class EphemeralStore {
   }
 
   getByKey(key: string): EphemeralFileEntry | null {
+    if (!this.hasValidOwnership()) return null;
     const entry = this.entries.get(key);
     if (!entry) return null;
     if (this.retiredPaths.has(entry.filePath) || !fs.existsSync(entry.filePath)) {
@@ -946,6 +975,7 @@ export class EphemeralStore {
    * across immutable per-representation storage keys).
    */
   findEntriesForVideo(videoId: string): EphemeralFileEntry[] {
+    if (!this.hasValidOwnership()) return [];
     const safeVideo = videoId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
     const prefix = `${safeVideo}:`;
     const out: EphemeralFileEntry[] = [];
@@ -1014,6 +1044,9 @@ export class EphemeralStore {
     // evicted/unlinked files return a clean 503 instead of a truncated 206 stream.
     let openFd: number;
     try {
+      if (!this.hasValidOwnership()) {
+        return new Response("Cached stream expired; reload required", { status: 503 });
+      }
       this.assertContainedPath(entry.filePath);
       openFd = fs.openSync(entry.filePath, "r");
     } catch {
@@ -1217,12 +1250,20 @@ export class EphemeralStore {
     // Open FD safely, retrying once if an atomic rename to the final path raced with openSync
     let openFd: number;
     try {
+      if (!this.hasValidOwnership()) {
+        endReaderTracking();
+        return new Response("Tier 3 progressive file unavailable", { status: 503 });
+      }
       const firstPath = source.getReadablePath();
       this.assertContainedPath(firstPath);
       openFd = fs.openSync(firstPath, "r");
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
         try {
+          if (!this.hasValidOwnership()) {
+            endReaderTracking();
+            return new Response("Tier 3 progressive file unavailable", { status: 503 });
+          }
           const retryPath = source.getReadablePath();
           this.assertContainedPath(retryPath);
           openFd = fs.openSync(retryPath, "r");
@@ -1410,6 +1451,7 @@ export class EphemeralStore {
     if (!this.ownsCleanupLock || this.closed || !this.hasValidOwnership()) {
       return { removedCount: 0, freedBytes: 0 };
     }
+    this.rescanIfOwnershipRestored();
     const now = Date.now();
     let removedCount = 0;
     let freedBytes = 0;

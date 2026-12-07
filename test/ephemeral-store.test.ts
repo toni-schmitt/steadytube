@@ -864,7 +864,7 @@ describe("EphemeralStore & HTTP Range parsing", () => {
     }
   });
 
-  test("explicit cacheDir refuses non-empty unmarked directory without deleting or creating any files", () => {
+  test("explicit cacheDir refuses non-empty unmarked directory without deleting or creating any files", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-unowned-"));
     try {
       const oldTime = new Date(Date.now() - 2 * 3600_000);
@@ -974,22 +974,59 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       const activePath = primary.getPathFor("vidActive", "137", "mp4");
       expect(activePath.startsWith(fs.realpathSync(realExplicit) + path.sep)).toBe(true);
       fs.writeFileSync(activePath, new Uint8Array(64));
-      primary.register("vidActive", "137", activePath, "video/mp4");
+      const activeEntry = primary.register("vidActive", "137", activePath, "video/mp4");
       expect(fs.readFileSync(victimMovie, "utf8")).toBe("keep me");
       expect(fs.existsSync(path.join(otherUnmarked, ".steadytube.cache-v1"))).toBe(false);
       expect(fs.existsSync(path.join(otherUnmarked, ".steadytube.flock"))).toBe(false);
       expect(fs.existsSync(path.join(otherUnmarked, ".steadytube.lock"))).toBe(false);
 
-      // Removing the marker from the explicit cache blocks active owner and standby admission/deletion
-      fs.unlinkSync(path.join(realExplicit, ".steadytube.cache-v1"));
+      // Removing the marker from the explicit cache blocks lookups, stream opens, admission, and deletion
+      const markerPath = path.join(realExplicit, ".steadytube.cache-v1");
+      fs.unlinkSync(markerPath);
       expect(primary.hasExclusiveLock()).toBe(false);
+      expect(primary.get("vidActive", "137")).toBeNull();
+      expect(primary.findEntriesForVideo("vidActive")).toEqual([]);
+      expect(primary.serveFile(activeEntry, new Request("http://127.0.0.1/videoplayback")).status).toBe(503);
+      const progRes = await primary.serveProgressive(
+        {
+          videoId: "vidActive",
+          formatId: "137",
+          mimeType: "video/mp4",
+          expectedSize: 64,
+          getReadablePath: () => activePath,
+          getAvailableBytes: () => 64,
+          getStatus: () => "completed",
+          getError: () => null,
+          touch: () => {},
+          waitForBytes: () => Promise.resolve(),
+        },
+        new Request("http://127.0.0.1/videoplayback"),
+        1000,
+      );
+      expect(progRes.status).toBe(503);
       expect(primary.reserveBytes("vid2:137", 100)).toBe(false);
       expect(primary.getAvailableBudgetFor("vid2:137")).toBe(0);
       expect(() => primary.getPathFor("vid2", "137", "mp4")).toThrow(/cache marker/);
       expect(() => primary.register("vidActive", "137", activePath, "video/mp4")).toThrow(/cache marker/);
       primary.delete("vidActive", "137");
       expect(fs.existsSync(activePath)).toBe(true);
+      primary.unlinkOwnedFile(activePath);
+      expect(fs.existsSync(activePath)).toBe(true);
 
+      // Restoring the marker rescans disk so surviving files are back under quota/TTL accounting
+      fs.writeFileSync(markerPath, "");
+      expect(primary.getAvailableBudgetFor("vid2:137")).toBe(10_000);
+      expect(primary.getStats().totalBytes).toBe(64);
+      expect(primary.get("vidActive", "137")?.filePath).toBe(activePath);
+
+      // unlinkOwnedFile still permits authorized cleanup during shutdown while marker is present
+      primary.beginShutdown();
+      expect(primary.isClosed()).toBe(true);
+      expect(primary.hasValidOwnership()).toBe(true);
+      primary.unlinkOwnedFile(activePath);
+      expect(fs.existsSync(activePath)).toBe(false);
+
+      fs.unlinkSync(markerPath);
       primary.close();
       expect(() => standby.getPathFor("vidStandby", "137", "mp4")).toThrow(/cache marker/);
       expect(standby.reserveBytes("vidStandby:137", 100)).toBe(false);
