@@ -600,4 +600,64 @@ echo '{"id":"dQw4w9WgXcQ","formats":[]}'
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  test("refuses to create staging directories or overwrite outputPath when cache ownership is lost", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-ytdlp-own-"));
+    try {
+      let owned = false;
+      const cfg = makeTestConfig();
+      cfg.playback.enableBgutilPot = false;
+      const runner = createYtDlpRunner(cfg, undefined, {
+        canAccessCacheDir: () => owned,
+      });
+
+      const targetDir = path.join(tmpRoot, "vidOwn00001");
+      const outPath = path.join(targetDir, "137.mp4");
+      await expect(
+        runner.downloadFormat("vidOwn00001", "137", outPath, { useAuth: false }),
+      ).rejects.toThrow(/Cache ownership marker missing/);
+      expect(fs.existsSync(targetDir)).toBe(false);
+
+      await expect(
+        runner.startProgressiveDownload!("vidOwn00001", "137", outPath, {
+          useAuth: false,
+          mimeType: "video/mp4",
+          expectedSize: 100,
+          maxBytes: 1000,
+        }),
+      ).rejects.toThrow(/Cache ownership marker missing/);
+      expect(fs.existsSync(targetDir)).toBe(false);
+
+      // Even if ownership flips to false while a download is running, rename and staging cleanup are skipped
+      owned = true;
+      const scriptPath = path.join(tmpRoot, "fake-ytdlp.sh");
+      fs.writeFileSync(
+        scriptPath,
+        [
+          "#!/bin/sh",
+          "OUT=''",
+          'while [ $# -gt 0 ]; do if [ "$1" = "-o" ]; then OUT="$2"; shift 2; else shift; fi; done',
+          'printf "downloaded" > "$OUT"',
+          "exit 0",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      cfg.binaries.ytDlp = scriptPath;
+      const midRunner = createYtDlpRunner(cfg, undefined, {
+        canAccessCacheDir: () => owned,
+      });
+      await expect(
+        midRunner.downloadFormat("vidOwn00001", "137", outPath, {
+          useAuth: false,
+          onStagingBytes: () => {
+            owned = false;
+            return true;
+          },
+        }),
+      ).rejects.toThrow(/Cache ownership marker missing/);
+      expect(fs.existsSync(outPath)).toBe(false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

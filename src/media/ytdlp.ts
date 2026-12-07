@@ -487,10 +487,16 @@ function getDirectoryBytes(dirPath: string): number {
   return total;
 }
 
+export interface YtDlpRunnerOptions {
+  canAccessCacheDir?: () => boolean;
+}
+
 export function createYtDlpRunner(
   config: AppConfig,
   logger: Logger = noopLogger,
+  options: YtDlpRunnerOptions = {},
 ): YtDlpRunner {
+  const canAccessCacheDir = options.canAccessCacheDir ?? (() => true);
   let bgutilCheckCache: { available: boolean; expiresAt: number } | null = null;
   let stagingSeq = 0;
   let stopped = false;
@@ -504,6 +510,9 @@ export function createYtDlpRunner(
   const activeJobs = new Set<TrackedJob>();
 
   function createStagingLocation(outputPath: string): { stagingDir: string; stagingFile: string } {
+    if (!canAccessCacheDir()) {
+      throw new YtDlpError("Cache ownership marker missing", "unknown", "", null);
+    }
     const parentDir = path.dirname(outputPath);
     fs.mkdirSync(parentDir, { recursive: true });
     const ext = path.extname(outputPath).replace(/[^.A-Za-z0-9]/g, "") || ".bin";
@@ -519,6 +528,7 @@ export function createYtDlpRunner(
 
   function removeStagingDir(stagingDir: string): void {
     unregisterActiveStagingDir(stagingDir);
+    if (!canAccessCacheDir()) return;
     try {
       fs.rmSync(stagingDir, { recursive: true, force: true });
     } catch {
@@ -857,6 +867,9 @@ export function createYtDlpRunner(
           throw budgetErr;
         }
 
+        if (!canAccessCacheDir()) {
+          throw new YtDlpError("Cache ownership marker missing", "unknown", "", null);
+        }
         fs.renameSync(stagingFile, outputPath);
         logger.info("Tier 3 ephemeral buffer download completed", {
           videoId,
@@ -1114,6 +1127,9 @@ export function createYtDlpRunner(
             throw mismatchErr;
           }
 
+          if (!canAccessCacheDir()) {
+            throw new YtDlpError("Cache ownership marker missing", "unknown", "", null);
+          }
           fs.renameSync(stagingFile, outputPath);
           promoted = true;
           readablePath = outputPath;

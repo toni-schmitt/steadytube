@@ -58,7 +58,11 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): Runn
     validatedCacheDir === config.cacheDir ? config : { ...config, cacheDir: validatedCacheDir };
 
   const innertube = overrides.innertube ?? new AnonymousInnertubeProvider(logger);
-  const ytDlp = overrides.ytDlp ?? createYtDlpRunner(effectiveConfig, logger);
+  const ytDlp =
+    overrides.ytDlp ??
+    createYtDlpRunner(effectiveConfig, logger, {
+      canAccessCacheDir: () => ephemeralStore.hasValidOwnership(),
+    });
   const resolver = new VideoResolver(effectiveConfig, ytDlp, innertube, ephemeralStore, fetchRawFn, logger);
 
   const mediaProxy = new MediaProxyRoutes(
