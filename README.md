@@ -72,6 +72,8 @@ SteadyTube now starts automatically when you log in and listens locally at `http
 
 ### 3. Point FreeTube at SteadyTube
 
+Requires FreeTube 0.21 or newer (older builds loaded the renderer from `file://` and sent `Origin: null`, which SteadyTube refuses).
+
 Open **FreeTube → Settings**:
 
 | Setting | Location | Value |

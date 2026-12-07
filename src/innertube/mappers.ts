@@ -151,6 +151,26 @@ export function normalizeHttpsUrl(url: string | undefined | null): string {
 }
 
 /**
+ * Internal RFC 2606 origin used when storing origin-neutral mapped payloads in caches,
+ * then rebound to the caller's request origin on every read.
+ */
+export const CACHE_ORIGIN = "http://steadytube.invalid";
+
+export function rebindUrlOrigin(url: string, fromOrigin: string, toOrigin: string): string {
+  const normalizedTo = toOrigin.replace(/\/+$/, "");
+  if (fromOrigin === normalizedTo) return url;
+  return url.startsWith(`${fromOrigin}/`) ? `${normalizedTo}${url.slice(fromOrigin.length)}` : url;
+}
+
+export function rebindThumbnailsOrigin<T extends { url: string }>(
+  thumbs: T[],
+  fromOrigin: string,
+  toOrigin: string,
+): T[] {
+  return thumbs.map((t) => ({ ...t, url: rebindUrlOrigin(t.url, fromOrigin, toOrigin) }));
+}
+
+/**
  * Rewrite YouTube image host URLs so FreeTube fetches them through our IPv4 proxy.
  */
 export function rewriteImageToOrigin(url: string, origin: string): string {
