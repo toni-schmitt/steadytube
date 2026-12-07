@@ -308,8 +308,9 @@ interface ResolvedAudioTrackMeta {
   isDescriptive: boolean;
   isDubbed: boolean;
   isSecondary: boolean;
+  hasExplicitOriginal: boolean;
   isOriginal: boolean;
-  isDefault: boolean;
+  isSourceDefault: boolean;
   rangeVariant?: string;
 }
 
@@ -393,15 +394,17 @@ function resolveAudioTrackMeta(input: {
     /\boriginal\b/.test(noteLower) ||
     (typeof input.languagePreference === "number" && input.languagePreference >= 10);
   const isOriginal =
-    !isDescriptive && !isDubbed && !isSecondary && (Boolean(input.isOriginal) || hasExplicitOriginal);
-  const isDefault =
     !isDescriptive &&
     !isDubbed &&
     !isSecondary &&
     !isDrc &&
     !isVb &&
-    (hasExplicitOriginal ||
-      Boolean(input.audioIsDefault) ||
+    (Boolean(input.isOriginal) || hasExplicitOriginal);
+  const isSourceDefault =
+    !isDescriptive &&
+    !isDrc &&
+    !isVb &&
+    (Boolean(input.audioIsDefault) ||
       /\(default\)/.test(noteLower) ||
       (typeof input.languagePreference === "number" && input.languagePreference >= 5));
 
@@ -459,10 +462,41 @@ function resolveAudioTrackMeta(input: {
     isDescriptive,
     isDubbed,
     isSecondary,
+    hasExplicitOriginal,
     isOriginal,
-    isDefault,
+    isSourceDefault,
     rangeVariant,
   };
+}
+
+function applyDefaultAudioSelection(
+  audioEntries: Array<{ out: AdaptiveFormatOutput; meta: ResolvedAudioTrackMeta }>,
+): void {
+  if (audioEntries.length === 0) return;
+  const hasDistinctTracks =
+    audioEntries.some(
+      (e) =>
+        e.meta.isDubbed ||
+        e.meta.isDescriptive ||
+        e.meta.isSecondary ||
+        e.meta.isDrc ||
+        e.meta.isVb ||
+        Boolean(e.meta.audioTrackId),
+    ) ||
+    new Set(audioEntries.map((e) => (e.meta.language || "").toLowerCase())).size > 1;
+
+  const originals = audioEntries.filter((e) => e.meta.isOriginal);
+  if (originals.length > 0) {
+    if (hasDistinctTracks || originals.some((e) => e.meta.hasExplicitOriginal)) {
+      for (const e of originals) e.out.isDefaultAudio = true;
+    }
+    return;
+  }
+
+  const defaults = audioEntries.filter((e) => e.meta.isSourceDefault);
+  for (const e of defaults) {
+    e.out.isDefaultAudio = true;
+  }
 }
 
 function isVisionOsClientUrl(url?: string): boolean {
@@ -2999,6 +3033,7 @@ export class VideoResolver {
 
     const rawAdaptive: any[] = info.streaming_data?.adaptive_formats || [];
     const seenFids = new Set<string>();
+    const fastAudioEntries: Array<{ out: AdaptiveFormatOutput; meta: ResolvedAudioTrackMeta }> = [];
 
     for (const fmt of rawAdaptive) {
       if (!fmt?.url || !fmt?.init_range || !fmt?.index_range || fmt?.is_type_otf) continue;
@@ -3102,7 +3137,7 @@ export class VideoResolver {
         if (audioMeta.audioTrackId) out.audioTrackId = audioMeta.audioTrackId;
         if (audioMeta.audioRoles) out.audioRoles = audioMeta.audioRoles;
         if (audioMeta.audioLabel) out.audioLabel = audioMeta.audioLabel;
-        if (audioMeta.isDefault) out.isDefaultAudio = true;
+        fastAudioEntries.push({ out, meta: audioMeta });
       }
 
       adaptiveFormats.push(out);
@@ -3132,6 +3167,8 @@ export class VideoResolver {
         targetsByItag.set(itag, target);
       }
     }
+
+    applyDefaultAudioSelection(fastAudioEntries);
 
     // Legacy muxed streams (e.g. itag 18) if present
     const formatStreams: Array<Record<string, unknown>> = [];
@@ -3599,6 +3636,7 @@ export class VideoResolver {
     });
 
     const probedFormats = await Promise.all(rangeTasks);
+    const ytdlpAudioEntries: Array<{ out: AdaptiveFormatOutput; meta: ResolvedAudioTrackMeta }> = [];
 
     for (const { fmt, itag, mimeType, ranges, audioMeta } of probedFormats) {
       if (!fmt.url || !ranges) continue;
@@ -3673,7 +3711,7 @@ export class VideoResolver {
         if (audioMeta?.audioTrackId) out.audioTrackId = audioMeta.audioTrackId;
         if (audioMeta?.audioRoles) out.audioRoles = audioMeta.audioRoles;
         if (audioMeta?.audioLabel) out.audioLabel = audioMeta.audioLabel;
-        if (audioMeta?.isDefault) out.isDefaultAudio = true;
+        if (audioMeta) ytdlpAudioEntries.push({ out, meta: audioMeta });
       }
 
       adaptiveFormats.push(out);
@@ -3705,6 +3743,8 @@ export class VideoResolver {
         targetsByItag.set(itag, target);
       }
     }
+
+    applyDefaultAudioSelection(ytdlpAudioEntries);
 
     // Legacy muxed streams (e.g. itag 18)
     const formatStreams: Array<Record<string, unknown>> = [];
@@ -4322,7 +4362,9 @@ export class VideoResolver {
             ...(audioMeta?.audioTrackId ? { audioTrackId: audioMeta.audioTrackId } : {}),
             ...(audioMeta?.audioRoles ? { audioRoles: audioMeta.audioRoles } : {}),
             ...(audioMeta?.audioLabel ? { audioLabel: audioMeta.audioLabel } : {}),
-            ...(audioMeta?.isDefault ? { isDefaultAudio: true } : {}),
+            ...(audioMeta && (audioMeta.hasExplicitOriginal || audioMeta.isSourceDefault)
+              ? { isDefaultAudio: true }
+              : {}),
           });
 
           const captions = ytInfo ? this.collectCaptions(ytInfo, hints) : hints.captions;

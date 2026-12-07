@@ -5086,6 +5086,145 @@ describe("Mid-playback recovery state machine", () => {
       expect(dkAudioSets[1]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="dub"/>');
       expect(dkAudioSets[1]![2]).toContain("fid=140-fr-auto");
       appDubKinds.stop();
+
+      // 8) Default ordering honors is_original-only tracks and falls back to default-marked dubs when no original exists
+      const origOnlyInnertube = {
+        async getClient() {
+          return {
+            async getBasicInfo() {
+              return {
+                playability_status: { status: "OK" },
+                basic_info: { title: "Parsed Original First", duration: 120, author: "Creator", channel_id: "UC1234567890123456789012" },
+                streaming_data: {
+                  adaptive_formats: [
+                    {
+                      itag: 137,
+                      mime_type: 'video/mp4; codecs="avc1.640028"',
+                      width: 1920,
+                      height: 1080,
+                      fps: 30,
+                      bitrate: 2000000,
+                      content_length: mp4Bytes.byteLength,
+                      init_range: { start: 0, end: 231 },
+                      index_range: { start: 232, end: 303 },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=137&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+                    },
+                    {
+                      itag: 251,
+                      mime_type: 'audio/webm; codecs="opus"',
+                      bitrate: 128000,
+                      language: "fr",
+                      is_dubbed: true,
+                      content_length: webmFixture.bytes.byteLength,
+                      init_range: { start: webmFixture.initStart, end: webmFixture.initEnd },
+                      index_range: { start: webmFixture.indexStart, end: webmFixture.indexEnd },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=251&dur=120&expire=1999999999&clen=${webmFixture.bytes.byteLength}`,
+                    },
+                    {
+                      itag: 251,
+                      mime_type: 'audio/webm; codecs="opus"',
+                      bitrate: 128000,
+                      language: "en",
+                      is_original: true,
+                      content_length: webmFixture.bytes.byteLength,
+                      init_range: { start: webmFixture.initStart, end: webmFixture.initEnd },
+                      index_range: { start: webmFixture.indexStart, end: webmFixture.indexEnd },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=251&dur=120&expire=1999999999&clen=${webmFixture.bytes.byteLength}`,
+                    },
+                  ],
+                },
+              };
+            },
+            async getInfo() {
+              return { streaming_data: { adaptive_formats: [] }, basic_info: {}, watch_next_feed: [] };
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
+
+      const appOrigOnly = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+        logger: noopLogger,
+        ytDlp: unusedYtDlp,
+        innertube: origOnlyInnertube,
+      });
+      const origOnlyMpd = await (await appOrigOnly.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang09"))).text();
+      const origOnlySets = [...origOnlyMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
+      expect(origOnlySets.length).toBe(2);
+      expect(origOnlySets[0]![1]).toContain('lang="en"');
+      expect(origOnlySets[0]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="main"/>');
+      expect(origOnlySets[1]![1]).toContain('lang="fr"');
+      appOrigOnly.stop();
+
+      const defaultDubInnertube = {
+        async getClient() {
+          return {
+            async getBasicInfo() {
+              return {
+                playability_status: { status: "OK" },
+                basic_info: { title: "Default Dub Fallback", duration: 120, author: "Creator", channel_id: "UC1234567890123456789012" },
+                streaming_data: {
+                  adaptive_formats: [
+                    {
+                      itag: 137,
+                      mime_type: 'video/mp4; codecs="avc1.640028"',
+                      width: 1920,
+                      height: 1080,
+                      fps: 30,
+                      bitrate: 2000000,
+                      content_length: mp4Bytes.byteLength,
+                      init_range: { start: 0, end: 231 },
+                      index_range: { start: 232, end: 303 },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=137&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+                    },
+                    {
+                      itag: 251,
+                      mime_type: 'audio/webm; codecs="opus"',
+                      bitrate: 128000,
+                      language: "es",
+                      is_dubbed: true,
+                      audio_track: { id: "es.3", audio_is_default: false },
+                      content_length: webmFixture.bytes.byteLength,
+                      init_range: { start: webmFixture.initStart, end: webmFixture.initEnd },
+                      index_range: { start: webmFixture.indexStart, end: webmFixture.indexEnd },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=251&dur=120&expire=1999999999&clen=${webmFixture.bytes.byteLength}`,
+                    },
+                    {
+                      itag: 251,
+                      mime_type: 'audio/webm; codecs="opus"',
+                      bitrate: 128000,
+                      language: "fr",
+                      is_dubbed: true,
+                      audio_track: { id: "fr.3", audio_is_default: true },
+                      content_length: webmFixture.bytes.byteLength,
+                      init_range: { start: webmFixture.initStart, end: webmFixture.initEnd },
+                      index_range: { start: webmFixture.indexStart, end: webmFixture.indexEnd },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=251&dur=120&expire=1999999999&clen=${webmFixture.bytes.byteLength}`,
+                    },
+                  ],
+                },
+              };
+            },
+            async getInfo() {
+              return { streaming_data: { adaptive_formats: [] }, basic_info: {}, watch_next_feed: [] };
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
+
+      const appDefaultDub = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+        logger: noopLogger,
+        ytDlp: unusedYtDlp,
+        innertube: defaultDubInnertube,
+      });
+      const defaultDubMpd = await (await appDefaultDub.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang10"))).text();
+      const defaultDubSets = [...defaultDubMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
+      expect(defaultDubSets.length).toBe(2);
+      expect(defaultDubSets[0]![1]).toContain('lang="fr"');
+      expect(defaultDubSets[0]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="main"/>');
+      expect(defaultDubSets[1]![1]).toContain('lang="es"');
+      appDefaultDub.stop();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
