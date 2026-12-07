@@ -20,12 +20,15 @@ import {
   buildProxyPlaybackUrl,
   buildStoryboardWebVtt,
   buildVideoThumbnails,
+  CACHE_ORIGIN,
   descriptionToHtml,
   formatCompactCount,
   inferAudioQuality,
   mapYoutubeiVideoNode,
   normalizeAuthorThumbnails,
   parseUploadDateToUnixSec,
+  rebindThumbnailsOrigin,
+  rebindUrlOrigin,
   textOf,
 } from "../innertube/mappers.ts";
 import { ipv4FetchRaw, type FetchLike } from "../net/ipv4-fetch.ts";
@@ -151,6 +154,7 @@ export interface CaptionTrackRef {
 
 export interface ResolvedVideoRecord {
   videoId: string;
+  origin: string;
   tier: PlaybackTier;
   resolvedBy: "innertube" | "ytdlp" | "ephemeral";
   resolvedAt: number;
@@ -799,6 +803,70 @@ interface ActiveProgressiveEntry {
   bindings: ProgressiveBinding[];
 }
 
+function rebindRecordOrigin(record: ResolvedVideoRecord, origin: string): ResolvedVideoRecord {
+  const fromOrigin = record.origin;
+  const targetOrigin = origin.replace(/\/+$/, "");
+  if (fromOrigin === targetOrigin) return record;
+  const adaptiveFormats = record.adaptiveFormats.map((f) => ({
+    ...f,
+    url: rebindUrlOrigin(f.url, fromOrigin, targetOrigin),
+  }));
+  const p = record.payload;
+  const formatStreams = Array.isArray(p.formatStreams)
+    ? (p.formatStreams as Array<Record<string, unknown>>).map((s) =>
+        typeof s.url === "string" ? { ...s, url: rebindUrlOrigin(s.url, fromOrigin, targetOrigin) } : s,
+      )
+    : p.formatStreams;
+  const recommendedVideos = Array.isArray(p.recommendedVideos)
+    ? (p.recommendedVideos as Array<Record<string, unknown>>).map((v) =>
+        Array.isArray(v.videoThumbnails)
+          ? {
+              ...v,
+              videoThumbnails: rebindThumbnailsOrigin(
+                v.videoThumbnails as Array<{ url: string }>,
+                fromOrigin,
+                targetOrigin,
+              ),
+            }
+          : v,
+      )
+    : p.recommendedVideos;
+  const payload: Record<string, unknown> = {
+    ...p,
+    ...(Array.isArray(p.videoThumbnails)
+      ? {
+          videoThumbnails: rebindThumbnailsOrigin(
+            p.videoThumbnails as Array<{ url: string }>,
+            fromOrigin,
+            targetOrigin,
+          ),
+        }
+      : {}),
+    ...(Array.isArray(p.authorThumbnails)
+      ? {
+          authorThumbnails: rebindThumbnailsOrigin(
+            p.authorThumbnails as Array<{ url: string }>,
+            fromOrigin,
+            targetOrigin,
+          ),
+        }
+      : {}),
+    dashUrl:
+      typeof p.dashUrl === "string"
+        ? rebindUrlOrigin(p.dashUrl, fromOrigin, targetOrigin)
+        : p.dashUrl,
+    adaptiveFormats,
+    formatStreams,
+    recommendedVideos,
+  };
+  return {
+    ...record,
+    origin: targetOrigin,
+    adaptiveFormats,
+    payload,
+  };
+}
+
 export class VideoResolver {
   private readonly cache: TtlLruCache<string, ResolvedVideoRecord>;
   private readonly remoteRecoveryInflight = new Map<string, Promise<RemoteRecoveryOutcome>>();
@@ -1049,21 +1117,22 @@ export class VideoResolver {
       !cached!.needsMetadataRefresh &&
       (!requireDashPair || hasCompleteDashPair(cached!.adaptiveFormats));
     if (cachedUsable) {
-      return cached!;
+      return rebindRecordOrigin(cached!, origin);
     }
 
     // Mid-playback refreshes (`publishToCache: false`) are already single-flighted per
     // manifest generation by `singleFlightRefresh`; bypass the cache inflight key so two
     // different manifest generations never collide inside `cache.getOrCompute`.
     if (!publishToCache) {
-      return await this.executeEscalationLadder(
+      const resolved = await this.executeEscalationLadder(
         videoId,
-        origin,
+        CACHE_ORIGIN,
         minTier,
         maxTier,
         Boolean(options.skipFastInnertube),
         requireDashPair,
       );
+      return rebindRecordOrigin(resolved, origin);
     }
 
     const forceBecauseStaleOrIncomplete = Boolean(cached && !cachedUsable);
@@ -1087,7 +1156,7 @@ export class VideoResolver {
       const producerStartSeq = ++this.resolveSeq;
       const resolved = await this.executeEscalationLadder(
         videoId,
-        origin,
+        CACHE_ORIGIN,
         minTier,
         maxTier,
         Boolean(options.skipFastInnertube),
@@ -1099,12 +1168,13 @@ export class VideoResolver {
       return { value: resolved, ttlMs: 60_000, cache: false };
     });
 
-    return this.publishPrimaryRecord(videoId, candidate, {
+    const published = this.publishPrimaryRecord(videoId, candidate, {
       startedAt: candidate.startedAt ?? candidate.resolvedAt,
       startSeq: candidate.startedSeq ?? 0,
       forceRefresh: Boolean(candidate.producerForceRefresh),
       requireDashPair,
     });
+    return rebindRecordOrigin(published, origin);
   }
 
   private storePrimaryRecord(videoId: string, record: ResolvedVideoRecord, startSeq: number): void {
@@ -3274,6 +3344,7 @@ export class VideoResolver {
 
     return {
       videoId,
+      origin,
       tier: 1,
       resolvedBy: "innertube",
       resolvedAt: Date.now(),
@@ -3726,6 +3797,7 @@ export class VideoResolver {
 
     return {
       videoId,
+      origin,
       tier,
       resolvedBy: "ytdlp",
       resolvedAt: Date.now(),
@@ -3746,7 +3818,7 @@ export class VideoResolver {
     origin: string,
     hints: InnertubeMetaHints,
   ): Promise<ResolvedVideoRecord> {
-    const inflightKey = `${videoId}|${origin}`;
+    const inflightKey = videoId;
     const existingInflight = this.coldTier3Inflight.get(inflightKey);
     if (existingInflight) {
       return existingInflight;
@@ -4266,6 +4338,7 @@ export class VideoResolver {
 
           return {
             videoId,
+            origin,
             tier: 3,
             resolvedBy: "ephemeral",
             resolvedAt: Date.now(),
