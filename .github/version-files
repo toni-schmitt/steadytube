@@ -1,7 +1,9 @@
 # Every file that states this project's version, one path per line, relative
 # to the repository's root. A release updates the version in exactly these
 # files, and its version PR, which is not reviewed, may change nothing else.
+# A tab and a template after a path, the line that states the version with
+# @@VERSION@@ in its place, limit the change in that file to such lines.
 # Lines that start with # are comments; with no paths, the code states no
 # version.
 package.json
-src/routes/stats.ts
+src/routes/stats.ts	export const APP_VERSION = "@@VERSION@@";
