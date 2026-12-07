@@ -208,7 +208,7 @@ function readOptionalHttpUrl(
   if (trimmed === "") {
     throw invalidFileValue(setting, configPath, "expected a valid http(s) URL or empty string");
   }
-  if (!/^https?:\/\//i.test(trimmed)) {
+  if (!/^https?:\/\/[^/\\]/i.test(trimmed)) {
     throw invalidFileValue(setting, configPath, "expected a valid http(s) URL");
   }
   let parsed: URL;
@@ -388,7 +388,7 @@ export function loadConfig(overridePath?: string): AppConfig {
   if (!isLoopbackHost && !allowRemoteBind) {
     if (envAllowRemoteBind === false) {
       throw new Error(
-        `Refusing non-loopback bind host "${host}" because STEADYTUBE_ALLOW_REMOTE_BIND disables remote binding. Unset STEADYTUBE_ALLOW_REMOTE_BIND or set STEADYTUBE_ALLOW_REMOTE_BIND=1 to override.`,
+        `Refusing non-loopback bind host "${host}" because STEADYTUBE_ALLOW_REMOTE_BIND disables remote binding. Set STEADYTUBE_ALLOW_REMOTE_BIND=1, or unset it and set allowRemoteBind: true in config.json.`,
       );
     }
     throw new Error(

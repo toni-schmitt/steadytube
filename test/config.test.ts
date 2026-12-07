@@ -214,8 +214,8 @@ describe("config validation and loading", () => {
       }
       expect(caught).toBeInstanceOf(Error);
       expect(caught!.message).toContain("0.0.0.0");
-      expect(caught!.message).toContain("Unset STEADYTUBE_ALLOW_REMOTE_BIND");
-      expect(caught!.message).not.toContain("config.json");
+      expect(caught!.message).toContain("STEADYTUBE_ALLOW_REMOTE_BIND=1");
+      expect(caught!.message).toContain("unset it");
     });
 
     // Env can also enable remote bind when file has false
@@ -378,8 +378,13 @@ describe("config validation and loading", () => {
       expect(() => loadConfig(okCfg)).toThrow("STEADYTUBE_LOG_LEVEL");
     });
 
-    // Invalid bgutilPotUrl (including scheme-without-slashes that Python urlsplit parses without host)
-    for (const badUrl of ["not-a-url", "http:127.0.0.1:4416", "ftp://127.0.0.1:4416"]) {
+    // Invalid bgutilPotUrl (including forms that Python urlsplit parses without host)
+    for (const badUrl of [
+      "not-a-url",
+      "http:127.0.0.1:4416",
+      "http:///127.0.0.1:4416",
+      "ftp://127.0.0.1:4416",
+    ]) {
       const badUrlCfg = writeConfigFile(dir, JSON.stringify({ playback: { bgutilPotUrl: badUrl } }));
       withEnv({}, () => {
         expect(() => loadConfig(badUrlCfg)).toThrow("playback.bgutilPotUrl");
