@@ -4984,11 +4984,13 @@ describe("Mid-playback recovery state machine", () => {
       {
         const mp4Bytes = makeMp4StreamBytes(800);
         const downloadCalls: Array<{ useAuth: boolean; selector: string }> = [];
+        let authExtractCalls = 0;
 
         const ytDlpVerifyBeforeSwitch: YtDlpRunner = {
           async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
             if (useAuth) {
+              authExtractCalls++;
               throw new Error("signed-in lookup failed");
             }
             return {
@@ -5031,6 +5033,8 @@ describe("Mid-playback recovery state machine", () => {
 
         const segRes = await app.fetch(new Request(videoUrl, { headers: { Range: "bytes=0-99" } }));
         expect(segRes.status).toBe(503);
+        // Step 2 signed-in attempt + Tier 3 pre-switch signed-in verification
+        expect(authExtractCalls).toBe(2);
         expect(downloadCalls).toEqual([{ useAuth: false, selector: "137" }]);
         app.stop();
       }
@@ -5445,29 +5449,43 @@ describe("Mid-playback recovery state machine", () => {
 
         // Request 1 starts a non-progressive Tier 3 download (target is <20s old so Step 1b is skipped)
         const req1Promise = app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
-        await downloadStartedPromise;
+        let req2Promise: Promise<Response> | null = null;
+        try {
+          let startTimer: ReturnType<typeof setTimeout> | null = null;
+          const started = await Promise.race([
+            downloadStartedPromise.then(() => true),
+            new Promise<boolean>((resolve) => {
+              startTimer = setTimeout(() => resolve(false), 2_000);
+            }),
+          ]);
+          if (startTimer) clearTimeout(startTimer);
+          expect(started).toBe(true);
 
-        // Age the target while Request 1's download is still in flight; Request 2 hits a Step 1b timeout
-        const cached = app.resolver.getCached("joinInf0001")!;
-        cached.resolvedAt = Date.now() - 30_000;
-        const target = cached.targetsByFid.get("18");
-        if (target?.kind === "remote") target.resolvedAt = Date.now() - 30_000;
-        phase = 2;
+          // Age the target while Request 1's download is still in flight; Request 2 hits a Step 1b timeout
+          const cached = app.resolver.getCached("joinInf0001")!;
+          cached.resolvedAt = Date.now() - 30_000;
+          const target = cached.targetsByFid.get("18");
+          if (target?.kind === "remote") target.resolvedAt = Date.now() - 30_000;
+          phase = 2;
 
-        const req2Promise = app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=100-199" } }));
-        // Wait for Request 2's Step 1b timeout to run and join the in-flight Tier 3 promise
-        const waitDeadline = Date.now() + 2_000;
-        while (timedOutExtractCalls < 1 && Date.now() < waitDeadline) {
-          await new Promise((r) => setTimeout(r, 10));
+          req2Promise = app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=100-199" } }));
+          // Wait for Request 2's Step 1b timeout to run and join the in-flight Tier 3 promise
+          const waitDeadline = Date.now() + 2_000;
+          while (timedOutExtractCalls < 1 && Date.now() < waitDeadline) {
+            await new Promise((r) => setTimeout(r, 10));
+          }
+          expect(timedOutExtractCalls).toBe(1);
+
+          releaseDownload();
+          const [res1, res2] = await Promise.all([req1Promise, req2Promise]);
+          expect(res1.status).toBe(206);
+          expect(res2.status).toBe(206);
+          expect(downloadCalls).toBe(1);
+        } finally {
+          releaseDownload();
+          await Promise.allSettled(req2Promise ? [req1Promise, req2Promise] : [req1Promise]);
+          app.stop();
         }
-        expect(timedOutExtractCalls).toBe(1);
-
-        releaseDownload();
-        const [res1, res2] = await Promise.all([req1Promise, req2Promise]);
-        expect(res1.status).toBe(206);
-        expect(res2.status).toBe(206);
-        expect(downloadCalls).toBe(1);
-        app.stop();
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
