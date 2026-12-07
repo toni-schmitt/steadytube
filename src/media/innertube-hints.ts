@@ -1,6 +1,11 @@
-import { textOf } from "../innertube/mappers.ts";
+import type { Semaphore } from "../cache/memory-cache.ts";
+import type { AnonymousInnertubeProvider } from "../innertube/client.ts";
+import { mapYoutubeiVideoNode, normalizeAuthorThumbnails, textOf } from "../innertube/mappers.ts";
+import type { Logger } from "../logger.ts";
 import type { DashByteRanges } from "./container-probe.ts";
 import type { CaptionTrackRef, ResolvedVideoRecord } from "./stream-target.ts";
+import { withTimeoutNull } from "./with-timeout.ts";
+import { extractUrlMeta, makeRangeKey, resolveAudioTrackMeta } from "./ytdlp-formats.ts";
 import { isMembersOnlyOrPaywalledMessage } from "./ytdlp.ts";
 
 export interface HintedRange extends DashByteRanges {
@@ -113,4 +118,296 @@ export function extractInnertubeMembersOnlyReason(playability: unknown): string 
   }
 
   return null;
+}
+
+export interface FetchInnertubeHintsDeps {
+  hintsSemaphore: Semaphore;
+  innertubeProvider: AnonymousInnertubeProvider;
+  logger: Logger;
+}
+
+export async function fetchInnertubeHints(
+  videoId: string,
+  origin: string,
+  deps: FetchInnertubeHintsDeps,
+): Promise<InnertubeMetaHints> {
+  const empty: InnertubeMetaHints = {
+    rangesByKey: new Map(),
+    rangesByItag: new Map(),
+    colorByItag: new Map(),
+    projectionByItag: new Map(),
+    authorThumbnails: [],
+    subCountText: "",
+    genre: "",
+    isFamilyFriendly: true,
+    recommendedVideos: [],
+    storyboards: [],
+    captions: [],
+  };
+
+  let releaseHintsPermit: (() => void) | null = null;
+  try {
+    releaseHintsPermit = await deps.hintsSemaphore.acquirePermit(2_000);
+  } catch {
+    return empty;
+  }
+
+  try {
+    const client = await deps.innertubeProvider.getClient();
+    const info = await withTimeoutNull(client.getInfo(videoId), 6000);
+    if (!info) return empty;
+
+    let streaming = (info as any).streaming_data;
+    const isPaywalledHint = Boolean(
+      extractInnertubeMembersOnlyReason((info as any).playability_status),
+    );
+    if (
+      !isPaywalledHint &&
+      (!streaming || !Array.isArray(streaming.adaptive_formats) || streaming.adaptive_formats.length === 0) &&
+      typeof (client as any).getBasicInfo === "function"
+    ) {
+      try {
+        const basicAndroid: any = await withTimeoutNull(
+          (client as any).getBasicInfo(videoId, { client: "ANDROID" }),
+          3000,
+        );
+        if (basicAndroid?.streaming_data?.adaptive_formats?.length) {
+          streaming = basicAndroid.streaming_data;
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+    if (streaming && Array.isArray(streaming.adaptive_formats)) {
+      const conflictingRangeKeys = new Set<string>();
+      const seenStdHintByItag = new Map<
+        number,
+        { sig: string; init: string; index: string; clen?: number; lmt?: string }
+      >();
+      const conflictingItags = new Set<number>();
+      for (const fmt of streaming.adaptive_formats) {
+        const itag = Number(fmt.itag);
+        if (!itag) continue;
+
+        if (fmt.init_range && fmt.index_range) {
+          const initStart = Number(fmt.init_range.start);
+          const initEnd = Number(fmt.init_range.end);
+          const indexStart = Number(fmt.index_range.start);
+          const indexEnd = Number(fmt.index_range.end);
+          if (
+            Number.isFinite(initStart) &&
+            Number.isFinite(initEnd) &&
+            Number.isFinite(indexStart) &&
+            Number.isFinite(indexEnd)
+          ) {
+            const hintUrlMeta = extractUrlMeta(fmt.url, 0);
+            const hintXtags =
+              hintUrlMeta.xtags || (typeof fmt.xtags === "string" ? fmt.xtags : null);
+            const hintMeta = resolveAudioTrackMeta({
+              language: fmt.language,
+              audioTrackId: fmt.audio_track?.id,
+              audioTrackDisplayName: fmt.audio_track?.display_name,
+              audioIsDefault: fmt.audio_track?.audio_is_default,
+              xtags: hintXtags,
+              isDrc: fmt.is_drc,
+              isVb: fmt.is_vb,
+              isDescriptive: fmt.is_descriptive,
+              isDubbed: fmt.is_dubbed,
+              isAutoDubbed: fmt.is_auto_dubbed,
+              isSecondary: fmt.is_secondary,
+              isOriginal: fmt.is_original,
+            });
+            const parsedHintLmt =
+              fmt.last_modified_ms != null ? String(fmt.last_modified_ms).trim() : "";
+            const urlHintLmt = hintUrlMeta.lmt && hintUrlMeta.lmt !== "0" ? hintUrlMeta.lmt : "";
+            const hintLmt =
+              parsedHintLmt && parsedHintLmt !== "0" ? parsedHintLmt : urlHintLmt || undefined;
+            const rangeObj: HintedRange = {
+              init: `${initStart}-${initEnd}`,
+              index: `${indexStart}-${indexEnd}`,
+              initStart,
+              initEnd,
+              indexStart,
+              indexEnd,
+              clen: Number(fmt.content_length) || hintUrlMeta.clen || undefined,
+              isDrc: hintMeta.isDrc,
+              ...(hintLmt ? { lmt: hintLmt } : {}),
+            };
+            const key = makeRangeKey(
+              itag,
+              hintMeta.isDrc,
+              hintMeta.language,
+              hintMeta.rangeVariant,
+            );
+            if (!conflictingRangeKeys.has(key)) {
+              const prev = empty.rangesByKey.get(key);
+              if (prev) {
+                if (
+                  prev.init !== rangeObj.init ||
+                  prev.index !== rangeObj.index ||
+                  (prev.clen !== undefined &&
+                    rangeObj.clen !== undefined &&
+                    prev.clen !== rangeObj.clen) ||
+                  (prev.lmt && rangeObj.lmt && prev.lmt !== rangeObj.lmt)
+                ) {
+                  empty.rangesByKey.delete(key);
+                  conflictingRangeKeys.add(key);
+                } else {
+                  if (prev.clen === undefined && rangeObj.clen !== undefined) {
+                    prev.clen = rangeObj.clen;
+                  }
+                  if (!prev.lmt && rangeObj.lmt) {
+                    prev.lmt = rangeObj.lmt;
+                  }
+                }
+              } else {
+                empty.rangesByKey.set(key, { ...rangeObj });
+              }
+            }
+            if (!hintMeta.isDrc) {
+              const sig = `${(hintMeta.language || "").toLowerCase()}:${hintMeta.rangeVariant || ""}:${hintMeta.audioTrackId || ""}`;
+              if (!conflictingItags.has(itag)) {
+                const prevItag = seenStdHintByItag.get(itag);
+                if (prevItag) {
+                  if (
+                    prevItag.sig !== sig ||
+                    prevItag.init !== rangeObj.init ||
+                    prevItag.index !== rangeObj.index ||
+                    (prevItag.clen !== undefined &&
+                      rangeObj.clen !== undefined &&
+                      prevItag.clen !== rangeObj.clen) ||
+                    (prevItag.lmt && rangeObj.lmt && prevItag.lmt !== rangeObj.lmt)
+                  ) {
+                    empty.rangesByItag.delete(itag);
+                    conflictingItags.add(itag);
+                  } else {
+                    const existingItagRange = empty.rangesByItag.get(itag);
+                    if (prevItag.clen === undefined && rangeObj.clen !== undefined) {
+                      prevItag.clen = rangeObj.clen;
+                      if (existingItagRange) existingItagRange.clen = rangeObj.clen;
+                    }
+                    if (!prevItag.lmt && rangeObj.lmt) {
+                      prevItag.lmt = rangeObj.lmt;
+                      if (existingItagRange) existingItagRange.lmt = rangeObj.lmt;
+                    }
+                  }
+                } else {
+                  seenStdHintByItag.set(itag, {
+                    sig,
+                    init: rangeObj.init,
+                    index: rangeObj.index,
+                    clen: rangeObj.clen,
+                    lmt: rangeObj.lmt,
+                  });
+                  empty.rangesByItag.set(itag, { ...rangeObj });
+                }
+              }
+            } else if (
+              !empty.rangesByItag.has(itag) &&
+              !seenStdHintByItag.has(itag) &&
+              !conflictingItags.has(itag)
+            ) {
+              empty.rangesByItag.set(itag, { ...rangeObj });
+            }
+          }
+        }
+
+        if (fmt.color_info) {
+          empty.colorByItag.set(itag, {
+            primaries: fmt.color_info.primaries,
+            transferCharacteristics: fmt.color_info.transfer_characteristics,
+            matrixCoefficients: fmt.color_info.matrix_coefficients,
+          });
+        }
+
+        if (fmt.projection_type) {
+          empty.projectionByItag.set(itag, String(fmt.projection_type));
+        }
+      }
+    }
+
+    const secondary = (info as any).secondary_info;
+    const owner = secondary?.owner;
+    if (owner?.author?.thumbnails) {
+      empty.authorThumbnails = normalizeAuthorThumbnails(owner.author.thumbnails, origin);
+    }
+    if (owner?.subscriber_count) {
+      empty.subCountText = textOf(owner.subscriber_count).replace(/\s*subscribers?$/i, "").trim();
+    }
+
+    const basic = (info as any).basic_info;
+    const primary = (info as any).primary_info;
+    if (basic?.category) empty.genre = String(basic.category);
+    if (typeof basic?.is_family_safe === "boolean") {
+      empty.isFamilyFriendly = basic.is_family_safe;
+    }
+    if (basic?.title) empty.title = String(basic.title);
+    if (basic?.short_description) empty.description = String(basic.short_description);
+    else if (secondary?.description) empty.description = textOf(secondary.description);
+    if (basic?.author) empty.author = String(basic.author);
+    if (basic?.channel_id) empty.authorId = String(basic.channel_id);
+    if (typeof basic?.view_count === "number") empty.viewCount = basic.view_count;
+    if (typeof basic?.like_count === "number") empty.likeCount = basic.like_count;
+    if (typeof basic?.duration === "number") empty.durationSec = basic.duration;
+    if (typeof basic?.is_unlisted === "boolean") empty.isListed = !basic.is_unlisted;
+    if (primary?.published) {
+      const pubText = textOf(primary.published);
+      const parsedMs = Date.parse(pubText.replace(/^(Premiered|Streamed live on)\s+/i, ""));
+      if (!Number.isNaN(parsedMs)) {
+        empty.published = Math.floor(parsedMs / 1000);
+      }
+    }
+
+    const watchNext: unknown[] = (info as any).watch_next_feed || [];
+    for (const item of watchNext.slice(0, 20)) {
+      const mapped = mapYoutubeiVideoNode(item, origin);
+      if (mapped && mapped.videoId !== videoId) {
+        empty.recommendedVideos.push({
+          videoId: mapped.videoId,
+          title: mapped.title,
+          videoThumbnails: mapped.videoThumbnails,
+          author: mapped.author,
+          authorId: mapped.authorId,
+          authorUrl: mapped.authorUrl,
+          lengthSeconds: mapped.lengthSeconds,
+          viewCountText: mapped.viewCountText,
+          viewCount: mapped.viewCount,
+        });
+      }
+    }
+
+    const sb = (info as any).storyboards;
+    if (sb?.boards && Array.isArray(sb.boards)) {
+      empty.storyboards = sb.boards.map((b: any) => ({
+        template_url: String(b.template_url || ""),
+        thumbnail_width: Number(b.thumbnail_width) || 160,
+        thumbnail_height: Number(b.thumbnail_height) || 90,
+        thumbnail_count: Number(b.thumbnail_count) || 0,
+        interval: Number(b.interval) || 0,
+        columns: Number(b.columns) || 5,
+        rows: Number(b.rows) || 5,
+      }));
+    }
+
+    const captionTracks = (info as any).captions?.caption_tracks;
+    if (Array.isArray(captionTracks)) {
+      for (const c of captionTracks) {
+        if (!c?.base_url) continue;
+        empty.captions.push({
+          label: textOf(c.name) || String(c.language_code || "Unknown"),
+          languageCode: String(c.language_code || "en"),
+          url: String(c.base_url),
+        });
+      }
+    }
+  } catch (err) {
+    deps.logger.debug("Anonymous InnerTube hints fetch skipped/failed (non-fatal)", {
+      videoId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    releaseHintsPermit?.();
+  }
+
+  return empty;
 }
