@@ -4744,6 +4744,183 @@ describe("Mid-playback recovery state machine", () => {
 
         app.stop();
       }
+
+      // Part F: Signed-in refresh mismatch must NOT disable a freshly verified anonymous fallback,
+      // and must NOT fall back to the mismatched signed-in mode if anonymous download fails
+      {
+        const origBytes = Buffer.alloc(1000, 0xaa);
+        const downloadCalls: Array<{ useAuth: boolean; selector: string }> = [];
+        let failAnonDownload = false;
+
+        const ytDlpAnonVerifiedAuthMismatch: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            const lmt = useAuth ? "1700000200" : "1700000100";
+            return {
+              id: videoId,
+              title: "Anon Verified Auth Mismatch",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origBytes.byteLength,
+                  // Anonymous refresh returns the same failed URL; signed-in returns a different rev
+                  url: `https://rr1---${useAuth ? "auth" : "anon"}.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origBytes.byteLength}&lmt=${lmt}`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, selector, outPath, { useAuth }) {
+            downloadCalls.push({ useAuth, selector });
+            if (failAnonDownload) {
+              throw new Error("anon download failed");
+            }
+            fs.writeFileSync(outPath, origBytes);
+            return outPath;
+          },
+        };
+
+        // F1: Anonymous refresh confirms selector+rev (same failed URL), signed-in mismatches ->
+        // Tier 3 proceeds anonymously with the verified selector and serves 206!
+        const app1 = createApp(makeTestConfig(path.join(tmpDir, "anon-ok-auth-miss-1"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpAnonVerifiedAuthMismatch,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes1 = await app1.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/anonOkAuth1"));
+        expect(vidRes1.status).toBe(200);
+        const muxedUrl1 = ((await vidRes1.json()) as any).formatStreams[0].url as string;
+        const cached1 = app1.resolver.getCached("anonOkAuth1")!;
+        cached1.resolvedAt = Date.now() - 30_000;
+        const target1 = cached1.targetsByFid.get("18");
+        if (target1?.kind === "remote") target1.resolvedAt = Date.now() - 30_000;
+
+        const segRes1 = await app1.fetch(new Request(muxedUrl1, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes1.status).toBe(206);
+        expect(downloadCalls).toEqual([{ useAuth: false, selector: "18" }]);
+        app1.stop();
+
+        // F2: If that anonymous download fails, Tier 3 MUST NOT fall back to the mismatched signed-in mode
+        downloadCalls.length = 0;
+        failAnonDownload = true;
+        const app2 = createApp(makeTestConfig(path.join(tmpDir, "anon-ok-auth-miss-2"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpAnonVerifiedAuthMismatch,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes2 = await app2.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/anonOkAuth2"));
+        const muxedUrl2 = ((await vidRes2.json()) as any).formatStreams[0].url as string;
+        const cached2 = app2.resolver.getCached("anonOkAuth2")!;
+        cached2.resolvedAt = Date.now() - 30_000;
+        const target2 = cached2.targetsByFid.get("18");
+        if (target2?.kind === "remote") target2.resolvedAt = Date.now() - 30_000;
+
+        const segRes2 = await app2.fetch(new Request(muxedUrl2, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes2.status).toBe(503);
+        expect(downloadCalls).toEqual([{ useAuth: false, selector: "18" }]);
+        app2.stop();
+      }
+
+      // Part G: Mirror case — anonymous refresh misses while signed-in refresh confirms selector ->
+      // Tier 3 downloads directly with useAuth: true (the mode that verified the selector)
+      {
+        const mp4Bytes = makeMp4StreamBytes(800);
+        let phase = 1;
+        const downloadCalls: Array<{ useAuth: boolean; selector: string }> = [];
+
+        const noHintInnertube = {
+          async getClient() {
+            return {
+              async getInfo() {
+                return { streaming_data: { adaptive_formats: [] }, basic_info: {}, watch_next_feed: [] };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider;
+
+        const ytDlpAnonMissAuthOk: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            const lmt = phase === 2 && !useAuth ? "1700000200" : "1700000100";
+            return {
+              id: videoId,
+              title: "Anon Miss Auth Ok",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "137",
+                  ext: "mp4",
+                  protocol: "https",
+                  container: "mp4_dash",
+                  vcodec: "avc1.640028",
+                  acodec: "none",
+                  width: 1920,
+                  height: 1080,
+                  fps: 30,
+                  tbr: 2000,
+                  filesize: mp4Bytes.byteLength,
+                  url: `https://rr1---${useAuth ? "auth" : "anon"}.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}&lmt=${lmt}`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, selector, outPath, { useAuth }) {
+            downloadCalls.push({ useAuth, selector });
+            fs.writeFileSync(outPath, mp4Bytes);
+            return outPath;
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "anon-miss-auth-ok"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpAnonMissAuthOk,
+          innertube: noHintInnertube,
+          fetchRawFn: async (_u, init) => {
+            if (phase === 1) {
+              const rangeHdr = new Headers(init?.headers).get("range") || "bytes=0-16383";
+              const m = /^bytes=(\d+)-(\d+)$/.exec(rangeHdr)!;
+              const start = Number(m[1]);
+              const end = Math.min(Number(m[2]), mp4Bytes.byteLength - 1);
+              return new Response(mp4Bytes.subarray(start, end + 1), {
+                status: 206,
+                headers: {
+                  "Content-Type": "video/mp4",
+                  "Content-Range": `bytes ${start}-${end}/${mp4Bytes.byteLength}`,
+                  "Content-Length": String(end - start + 1),
+                },
+              });
+            }
+            return new Response("Forbidden", { status: 403 });
+          },
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/authOnlyOk1"));
+        const videoUrl = ((await vidRes.json()) as any).adaptiveFormats.find((f: any) => f.itag === "137").url as string;
+        const cached = app.resolver.getCached("authOnlyOk1")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("137");
+        if (target?.kind === "remote") target.resolvedAt = Date.now() - 30_000;
+
+        phase = 2;
+        const segRes = await app.fetch(new Request(videoUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(206);
+        expect(downloadCalls).toEqual([{ useAuth: true, selector: "137" }]);
+
+        app.stop();
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
