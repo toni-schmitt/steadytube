@@ -4925,4 +4925,204 @@ describe("Mid-playback recovery state machine", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("mid-playback recovery stops escalating after yt-dlp extraction timeout while reusing existing local data", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-mid-timeout-"));
+    try {
+      const origBytes = Buffer.alloc(1000, 0xaa);
+
+      // Part A: Anonymous Step 1b extraction timeout skips signed-in Step 2 and skips starting a new Tier 3 download
+      {
+        const recoveryExtractCalls: boolean[] = [];
+        let phase = 1;
+        let downloadCalls = 0;
+
+        const ytDlpTimeout1b: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            if (phase === 2) {
+              recoveryExtractCalls.push(useAuth);
+              throw new YtDlpError("yt-dlp extraction queue busy: Semaphore queue full (256)", "timeout", "", null);
+            }
+            return {
+              id: videoId,
+              title: "Mid-Playback Timeout 1b",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origBytes.byteLength,
+                  url: `https://rr1---t1.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origBytes.byteLength}&lmt=1700000100`,
+                },
+              ],
+            };
+          },
+          async downloadFormat() {
+            downloadCalls++;
+            throw new Error("Should not start Tier 3 download after extraction timeout");
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "timeout-1b"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpTimeout1b,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/midTime1b01"));
+        const muxedUrl = ((await vidRes.json()) as any).formatStreams[0].url as string;
+        const cached = app.resolver.getCached("midTime1b01")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("18");
+        if (target?.kind === "remote") target.resolvedAt = Date.now() - 30_000;
+
+        phase = 2;
+        const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(503);
+        expect(recoveryExtractCalls).toEqual([false]);
+        expect(downloadCalls).toBe(0);
+        app.stop();
+      }
+
+      // Part B: Signed-in Step 2 extraction timeout (after fresh Tier 1 skip) also stops before starting Tier 3
+      {
+        const recoveryExtractCalls: boolean[] = [];
+        let phase = 1;
+        let downloadCalls = 0;
+
+        const ytDlpTimeout2: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            if (phase === 2) {
+              recoveryExtractCalls.push(useAuth);
+              throw new YtDlpError("yt-dlp timed out after 10000ms", "timeout", "", null);
+            }
+            return {
+              id: videoId,
+              title: "Mid-Playback Timeout Step 2",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origBytes.byteLength,
+                  url: `https://rr1---t1.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origBytes.byteLength}&lmt=1700000100`,
+                },
+              ],
+            };
+          },
+          async downloadFormat() {
+            downloadCalls++;
+            throw new Error("Should not start Tier 3 download after Step 2 timeout");
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "timeout-step2"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpTimeout2,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/midTime2001"));
+        const muxedUrl = ((await vidRes.json()) as any).formatStreams[0].url as string;
+
+        phase = 2;
+        const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(503);
+        expect(recoveryExtractCalls).toEqual([true]);
+        expect(downloadCalls).toBe(0);
+        app.stop();
+      }
+
+      // Part C: Existing compatible local buffer is still reused even when extraction times out
+      {
+        const recoveryExtractCalls: boolean[] = [];
+        let phase = 1;
+        let downloadCalls = 0;
+
+        const ytDlpTimeoutLocal: YtDlpRunner = {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            if (phase === 2) {
+              recoveryExtractCalls.push(useAuth);
+              throw new YtDlpError("yt-dlp timed out after 10000ms", "timeout", "", null);
+            }
+            return {
+              id: videoId,
+              title: "Mid-Playback Timeout Reuse Local",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  tbr: 500,
+                  filesize: origBytes.byteLength,
+                  url: `https://rr1---t1.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999&clen=${origBytes.byteLength}&lmt=1700000100`,
+                },
+              ],
+            };
+          },
+          async downloadFormat() {
+            downloadCalls++;
+            throw new Error("Should reuse existing local file instead of downloading");
+          },
+        };
+
+        const app = createApp(makeTestConfig(path.join(tmpDir, "timeout-reuse-local"), { authEnabled: true }), {
+          logger: noopLogger,
+          ytDlp: ytDlpTimeoutLocal,
+          innertube: makeMockInnertube(),
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        });
+
+        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/midReuse001"));
+        const muxedUrl = ((await vidRes.json()) as any).formatStreams[0].url as string;
+        const cached = app.resolver.getCached("midReuse001")!;
+        cached.resolvedAt = Date.now() - 30_000;
+        const target = cached.targetsByFid.get("18");
+        if (target?.kind === "remote") target.resolvedAt = Date.now() - 30_000;
+
+        // Pre-populate a compatible local file in ephemeralStore for the same representation
+        const localPath = app.ephemeralStore.getPathFor("midReuse001", "18-cached", "mp4");
+        fs.writeFileSync(localPath, origBytes);
+        app.ephemeralStore.register("midReuse001", "18-cached", localPath, "video/mp4", {
+          formatId: "18",
+          rev: "1700000100",
+          xtags: null,
+        });
+
+        phase = 2;
+        const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
+        expect(segRes.status).toBe(206);
+        expect(recoveryExtractCalls).toEqual([false]);
+        expect(downloadCalls).toBe(0);
+        app.stop();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
