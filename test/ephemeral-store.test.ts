@@ -842,9 +842,9 @@ describe("EphemeralStore & HTTP Range parsing", () => {
 
       // #16: Legacy .webm files without sidecar mimeType infer audio/webm for audio itags / tier3-a-*
       const mimeDir = path.join(tmpDir, "legacy-webm-mime");
+      new EphemeralStore(mimeDir, 50_000, 60_000).close();
       const vDir = path.join(mimeDir, "vidLegacy");
       fs.mkdirSync(vDir, { recursive: true });
-      fs.writeFileSync(path.join(mimeDir, ".steadytube.flock"), "");
       const audio251 = path.join(vDir, "251.webm");
       fs.writeFileSync(audio251, new Uint8Array(100));
       fs.writeFileSync(`${audio251}.meta.json`, JSON.stringify({ formatId: "251" }));
@@ -1140,6 +1140,61 @@ describe("EphemeralStore & HTTP Range parsing", () => {
 
       standby.close();
       deferred.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses shared directory with leftover .steadytube.flock alongside personal media or unrelated files", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-shared-flock-"));
+    try {
+      const oldTime = new Date(Date.now() - 2 * 3600_000);
+
+      // Case 1: Shared folder with .steadytube.flock + expired personal MP4 (no .meta.json) + unrelated .tmp
+      const sharedMediaDir = path.join(tmpDir, "shared-media");
+      fs.mkdirSync(path.join(sharedMediaDir, "movies"), { recursive: true });
+      fs.mkdirSync(path.join(sharedMediaDir, "work"), { recursive: true });
+      fs.writeFileSync(path.join(sharedMediaDir, ".steadytube.flock"), "");
+      const personalMp4 = path.join(sharedMediaDir, "movies", "vacation.mp4");
+      const unrelatedTmp = path.join(sharedMediaDir, "work", "draft.tmp");
+      fs.writeFileSync(personalMp4, "personal movie");
+      fs.writeFileSync(unrelatedTmp, "user temp");
+      fs.utimesSync(personalMp4, oldTime, oldTime);
+
+      expect(() => new EphemeralStore(sharedMediaDir, 10_000, 60_000)).toThrow(
+        /Refusing to use non-empty cache directory/,
+      );
+      expect(fs.readFileSync(personalMp4, "utf8")).toBe("personal movie");
+      expect(fs.readFileSync(unrelatedTmp, "utf8")).toBe("user temp");
+      expect(fs.existsSync(path.join(sharedMediaDir, ".steadytube.cache-v1"))).toBe(false);
+
+      // Case 2: Shared folder with .steadytube.flock + valid SteadyTube entry + unrelated root file
+      const mixedRootDir = path.join(tmpDir, "mixed-root");
+      const vidDir = path.join(mixedRootDir, "dQw4w9WgXcQ");
+      fs.mkdirSync(vidDir, { recursive: true });
+      fs.writeFileSync(path.join(mixedRootDir, ".steadytube.flock"), "");
+      fs.writeFileSync(path.join(mixedRootDir, "README.md"), "user repo");
+      const mediaPath = path.join(vidDir, "137.mp4");
+      fs.writeFileSync(mediaPath, new Uint8Array(64));
+      fs.writeFileSync(`${mediaPath}.meta.json`, JSON.stringify({ formatId: "137", mimeType: "video/mp4" }));
+      fs.utimesSync(mediaPath, oldTime, oldTime);
+
+      expect(() => new EphemeralStore(mixedRootDir, 10_000, 60_000)).toThrow(
+        /Refusing to use non-empty cache directory/,
+      );
+      expect(fs.existsSync(mediaPath)).toBe(true);
+      expect(fs.existsSync(path.join(mixedRootDir, ".steadytube.cache-v1"))).toBe(false);
+
+      // Case 3: Shared folder with .steadytube.flock + empty user folder must not adopt or prune it
+      const emptyFolderDir = path.join(tmpDir, "shared-empty-sub");
+      const userEmptySub = path.join(emptyFolderDir, "projects");
+      fs.mkdirSync(userEmptySub, { recursive: true });
+      fs.writeFileSync(path.join(emptyFolderDir, ".steadytube.flock"), "");
+
+      expect(() => new EphemeralStore(emptyFolderDir, 10_000, 60_000)).toThrow(
+        /Refusing to use non-empty cache directory/,
+      );
+      expect(fs.existsSync(userEmptySub)).toBe(true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

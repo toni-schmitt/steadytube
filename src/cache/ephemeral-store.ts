@@ -63,6 +63,12 @@ const CACHE_MARKER_PREFIX = ".steadytube.cache";
 const CACHE_MARKER_FILENAME = `${CACHE_MARKER_PREFIX}-v1`;
 const LEGACY_FEED_FAMILIES_FILENAME = "rss-families.json";
 const KNOWN_MEDIA_FILE_RE = /\.(?:mp4|webm|m4a)$/i;
+const SANITIZED_VIDEO_DIR_RE = /^[A-Za-z0-9_-]{1,80}$/;
+const LEGACY_LOCK_TMP_RE = /^\.steadytube\.lock\.tmp-\d+-\d+-[0-9a-f]+$/;
+const LEGACY_FEED_TMP_RE = /^rss-families\.json\.\d+\.[0-9a-f]+\.tmp$/;
+const LEGACY_META_TMP_RE = /\.meta\.json\.\d+\.[0-9a-f]+\.tmp$/;
+const LEGACY_STAGE_DIR_RE = /^\.stage-\d+-/;
+const LEGACY_DASH_PID_RE = /\.pid-\d+\.dash\.mp4$/;
 const LOCK_EX_NB = 2 | 4; // POSIX LOCK_EX | LOCK_NB on macOS and Linux
 const KNOWN_WEBM_AUDIO_ITAG_RE = /^(?:171|172|249|250|251|338|380|600)(?:\D|$)/;
 
@@ -307,12 +313,110 @@ function hasValidLegacyFeedFamiliesFile(dir: string): boolean {
   }
 }
 
-function isLegacySteadyTubeCacheDir(dir: string): boolean {
-  return (
-    isRegularFile(path.join(dir, FLOCK_FILENAME)) ||
-    isRegularFile(path.join(dir, LOCK_FILENAME)) ||
-    hasValidLegacyFeedFamiliesFile(dir)
-  );
+function hasValidMetaSidecar(metaPath: string): boolean {
+  try {
+    const st = fs.lstatSync(metaPath);
+    if (!st.isFile() || st.size > 64 * 1024) return false;
+    const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8")) as {
+      formatId?: unknown;
+      mimeType?: unknown;
+    };
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    return (
+      (typeof parsed.formatId === "string" && parsed.formatId.length > 0) ||
+      (typeof parsed.mimeType === "string" && /^(?:video|audio)\//i.test(parsed.mimeType))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isLegacyVideoSubdir(dirPath: string): boolean {
+  let children: fs.Dirent[];
+  try {
+    children = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  let hasSteadyTubeChild = false;
+  for (const child of children) {
+    const childPath = path.join(dirPath, child.name);
+    if (child.isDirectory()) {
+      if (!LEGACY_STAGE_DIR_RE.test(child.name)) return false;
+      hasSteadyTubeChild = true;
+      continue;
+    }
+    if (!child.isFile()) return false;
+    if (child.name === ".DS_Store") continue;
+    if (child.name.endsWith(META_SIDECAR_SUFFIX)) {
+      if (!hasValidMetaSidecar(childPath)) return false;
+      hasSteadyTubeChild = true;
+      continue;
+    }
+    if (LEGACY_META_TMP_RE.test(child.name) || LEGACY_DASH_PID_RE.test(child.name)) {
+      hasSteadyTubeChild = true;
+      continue;
+    }
+    // Every completed entry written since v0.2.0 carries a SteadyTube .meta.json sidecar.
+    // Requiring a valid sidecar prevents adopting a shared folder where a prior run left
+    // .steadytube.flock alongside personal media files or unrelated .tmp files.
+    if (hasValidMetaSidecar(getMetaSidecarPath(childPath))) {
+      hasSteadyTubeChild = true;
+      continue;
+    }
+    return false;
+  }
+  return hasSteadyTubeChild;
+}
+
+function isLegacySteadyTubeCacheDir(dir: string, entries: fs.Dirent[]): boolean {
+  let hasLegacyProof = false;
+  for (const entry of entries) {
+    const entryPath = path.join(dir, entry.name);
+    if (entry.isFile()) {
+      if (entry.name === FLOCK_FILENAME || entry.name === LOCK_FILENAME) {
+        hasLegacyProof = true;
+        continue;
+      }
+      if (entry.name === LEGACY_FEED_FAMILIES_FILENAME) {
+        if (!hasValidLegacyFeedFamiliesFile(dir)) return false;
+        hasLegacyProof = true;
+        continue;
+      }
+      if (
+        entry.name === ".DS_Store" ||
+        LEGACY_LOCK_TMP_RE.test(entry.name) ||
+        LEGACY_FEED_TMP_RE.test(entry.name)
+      ) {
+        continue;
+      }
+      return false;
+    }
+    if (entry.isDirectory()) {
+      if (entry.name === `${LOCK_FILENAME}.guard`) {
+        try {
+          const guardEntries = fs.readdirSync(entryPath, { withFileTypes: true });
+          if (!guardEntries.every((ge) => ge.isFile() && ge.name === "owner")) {
+            return false;
+          }
+        } catch {
+          return false;
+        }
+        continue;
+      }
+      if (
+        !entry.name.startsWith(".") &&
+        SANITIZED_VIDEO_DIR_RE.test(entry.name) &&
+        !/^_+$/.test(entry.name) &&
+        isLegacyVideoSubdir(entryPath)
+      ) {
+        continue;
+      }
+      return false;
+    }
+    return false;
+  }
+  return hasLegacyProof;
 }
 
 export class EphemeralStore {
@@ -410,7 +514,7 @@ export class EphemeralStore {
       return;
     }
 
-    if (!hasAnyCacheMarkerEntry(entries) && isLegacySteadyTubeCacheDir(this.resolvedBaseDir)) {
+    if (!hasAnyCacheMarkerEntry(entries) && isLegacySteadyTubeCacheDir(this.resolvedBaseDir, entries)) {
       return;
     }
 
