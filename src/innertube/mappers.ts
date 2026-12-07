@@ -1640,6 +1640,7 @@ export interface AdaptiveFormatOutput {
   language?: string;
   audioTrackId?: string;
   audioRoles?: string[];
+  isDefaultAudio?: boolean;
   colorInfo?: {
     primaries?: string;
     transferCharacteristics?: string;
@@ -1723,24 +1724,30 @@ export function buildStaticDashMpdXml(
   const groupAudio = (list: AdaptiveFormatOutput[]) => {
     const groups = new Map<
       string,
-      { mime: string; lang?: string; roles: string[]; items: AdaptiveFormatOutput[] }
+      { mime: string; lang?: string; roles: string[]; isDefault: boolean; items: AdaptiveFormatOutput[] }
     >();
     for (const item of list) {
       const mime = item.type.split(";")[0]!.trim();
       const lang = item.language?.trim() || undefined;
       const trackId = item.audioTrackId?.trim() || "";
-      const roles = item.audioRoles?.length
-        ? [...new Set(item.audioRoles.map((r) => r.trim()).filter(Boolean))]
+      const isDefault = Boolean(item.isDefaultAudio);
+      const rawRoles = [
+        ...(isDefault ? ["main"] : []),
+        ...(item.audioRoles ?? []),
+      ];
+      const roles = rawRoles.length
+        ? [...new Set(rawRoles.map((r) => r.trim()).filter(Boolean))]
         : [];
       const key = `${mime}\0${lang ? lang.toLowerCase() : ""}\0${trackId}\0${roles.join(",")}`;
       const existing = groups.get(key);
       if (existing) {
+        existing.isDefault ||= isDefault;
         existing.items.push(item);
       } else {
-        groups.set(key, { mime, lang, roles, items: [item] });
+        groups.set(key, { mime, lang, roles, isDefault, items: [item] });
       }
     }
-    return groups.values();
+    return [...groups.values()].sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
   };
 
   let setId = 0;

@@ -3081,6 +3081,7 @@ export class VideoResolver {
         if (audioMeta.language) out.language = audioMeta.language;
         if (audioMeta.audioTrackId) out.audioTrackId = audioMeta.audioTrackId;
         if (audioMeta.audioRoles) out.audioRoles = audioMeta.audioRoles;
+        if (audioMeta.isDefault) out.isDefaultAudio = true;
       }
 
       adaptiveFormats.push(out);
@@ -3613,6 +3614,7 @@ export class VideoResolver {
         if (audioMeta?.language) out.language = audioMeta.language;
         if (audioMeta?.audioTrackId) out.audioTrackId = audioMeta.audioTrackId;
         if (audioMeta?.audioRoles) out.audioRoles = audioMeta.audioRoles;
+        if (audioMeta?.isDefault) out.isDefaultAudio = true;
       }
 
       adaptiveFormats.push(out);

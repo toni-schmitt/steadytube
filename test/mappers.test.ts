@@ -271,6 +271,38 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
     expect(sets[3]![2]).toContain("fid=vb");
   });
 
+  test("buildStaticDashMpdXml emits default/original audio AdaptationSet first with Role=main", () => {
+    const baseAudio = {
+      index: "601-1000",
+      init: "0-600",
+      bitrate: "128000",
+      itag: "140",
+      type: 'audio/mp4; codecs="mp4a.40.2"',
+      clen: "1000000",
+      lmt: "0",
+      projectionType: "RECTANGULAR",
+      container: "mp4",
+      encoding: "mp4a.40.2",
+      audioQuality: "AUDIO_QUALITY_MEDIUM",
+      audioSampleRate: "44100",
+      audioChannels: 2,
+    };
+
+    const xml = buildStaticDashMpdXml(120, [
+      { ...baseAudio, url: "http://127.0.0.1:8787/videoplayback?v=abc&fid=140-fr", language: "fr", audioRoles: ["dub"] },
+      { ...baseAudio, url: "http://127.0.0.1:8787/videoplayback?v=abc&fid=140-en", language: "en", isDefaultAudio: true },
+    ]);
+
+    const sets = [...xml.matchAll(/<AdaptationSet\b([^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
+    expect(sets.length).toBe(2);
+    expect(sets[0]![1]).toContain('lang="en"');
+    expect(sets[0]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="main"/>');
+    expect(sets[0]![2]).toContain("fid=140-en");
+    expect(sets[1]![1]).toContain('lang="fr"');
+    expect(sets[1]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="dub"/>');
+    expect(sets[1]![2]).toContain("fid=140-fr");
+  });
+
   test("buildStoryboardWebVtt generates WebVTT cues with rewritten IPv4 proxy URLs", () => {
     const vtt = buildStoryboardWebVtt(
       [

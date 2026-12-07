@@ -4733,6 +4733,79 @@ describe("Mid-playback recovery state machine", () => {
       expect(descAudioSets[1]![2]).toContain("fid=140-1");
       expect(descAudioSets[1]![2]).toContain('indexRange="181-250"');
       appDescYt.stop();
+
+      // 4) yt-dlp returns dub before original -> manifest still emits original first with Role=main
+      const dubFirstYtDlp: YtDlpRunner = {
+        async isBgutilAvailable() { return false; },
+        async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+          return {
+            id: videoId,
+            title: "Dub First Video",
+            duration: 120,
+            formats: [
+              {
+                format_id: "137",
+                ext: "mp4",
+                protocol: "https",
+                container: "mp4_dash",
+                vcodec: "avc1.640028",
+                acodec: "none",
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                tbr: 2000,
+                filesize: mp4Bytes.byteLength,
+                url: `https://rr1---sn-test.googlevideo.com/videoplayback?itag=137&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+              },
+              {
+                format_id: "140-fr",
+                ext: "m4a",
+                protocol: "https",
+                container: "m4a_dash",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                tbr: 128,
+                language: "fr",
+                language_preference: -1,
+                format_note: "medium, French",
+                filesize: mp4Bytes.byteLength,
+                url: `https://rr1---sn-test.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}&xtags=acont%3Ddubbed%3Alang%3Dfr`,
+              },
+              {
+                format_id: "140-en",
+                ext: "m4a",
+                protocol: "https",
+                container: "m4a_dash",
+                vcodec: "none",
+                acodec: "mp4a.40.2",
+                tbr: 128,
+                language: "en",
+                language_preference: 10,
+                format_note: "medium, English original (default)",
+                filesize: mp4Bytes.byteLength,
+                url: `https://rr1---sn-test.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}&xtags=acont%3Doriginal%3Alang%3Den`,
+              },
+            ],
+          };
+        },
+        async downloadFormat() { throw new Error("unused"); },
+      };
+
+      const appDubFirst = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+        logger: noopLogger,
+        ytDlp: dubFirstYtDlp,
+        innertube: emptyInnertube,
+      });
+      const dubFirstMpd = await (await appDubFirst.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang05"))).text();
+      const dubFirstAudioSets = [...dubFirstMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
+      expect(dubFirstAudioSets.length).toBe(2);
+      expect(dubFirstAudioSets[0]![1]).toContain('lang="en"');
+      expect(dubFirstAudioSets[0]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="main"/>');
+      expect(dubFirstAudioSets[0]![2]).toContain("fid=140-en");
+      expect(dubFirstAudioSets[1]![1]).toContain('lang="fr"');
+      expect(dubFirstAudioSets[1]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="dub"/>');
+      expect(dubFirstAudioSets[1]![2]).toContain("fid=140-fr");
+      appDubFirst.stop();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
