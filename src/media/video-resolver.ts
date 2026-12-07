@@ -446,7 +446,9 @@ function resolveAudioTrackMeta(input: {
       ? displayName
         ? `${displayName} (${qualifiers.join(", ")})`
         : qualifiers.join(", ")
-      : undefined;
+      : isAutoDubbed && displayName
+        ? displayName
+        : undefined;
 
   const rangeVariantParts: string[] = [];
   if (isDescriptive) rangeVariantParts.push("desc");

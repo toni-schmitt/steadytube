@@ -5583,6 +5583,18 @@ describe("Mid-playback recovery state machine", () => {
                       index_range: { start: webmFixture.indexStart, end: webmFixture.indexEnd },
                       url: `https://rr1---it.googlevideo.com/videoplayback?itag=251&dur=120&expire=1999999999&clen=${webmFixture.bytes.byteLength}`,
                     },
+                    {
+                      itag: 251,
+                      mime_type: 'audio/webm; codecs="opus"',
+                      bitrate: 128000,
+                      language: "fr",
+                      is_auto_dubbed: true,
+                      audio_track: { id: "fr.10", display_name: "French (Auto-dubbed)", audio_is_default: false },
+                      content_length: webmFixture.bytes.byteLength,
+                      init_range: { start: webmFixture.initStart, end: webmFixture.initEnd },
+                      index_range: { start: webmFixture.indexStart, end: webmFixture.indexEnd },
+                      url: `https://rr1---it.googlevideo.com/videoplayback?itag=251&dur=120&expire=1999999999&clen=${webmFixture.bytes.byteLength}`,
+                    },
                   ],
                 },
               };
@@ -5602,12 +5614,13 @@ describe("Mid-playback recovery state machine", () => {
       });
       const elMpd = await (await appEdgeLabels.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang14"))).text();
       const elSets = [...elMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
-      expect(elSets.length).toBe(4);
+      expect(elSets.length).toBe(5);
       expect(elSets[0]![1]).toContain('lang="fr"');
       expect(elSets[0]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="main"/>');
       expect(elSets[1]![1]).not.toContain("lang=");
       expect(elSets[2]![2]).toContain("<Label>French (Stable Volume)</Label>");
       expect(elSets[3]![2]).toContain("<Label>French (Auto-dubbed, Stable Volume)</Label>");
+      expect(elSets[4]![2]).toContain("<Label>French (Auto-dubbed)</Label>");
       appEdgeLabels.stop();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
