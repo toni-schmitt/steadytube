@@ -229,125 +229,84 @@ interface ActiveProgressiveEntry {
   bindings: ProgressiveBinding[];
 }
 
-function rebindRecordOrigin(record: ResolvedVideoRecord, origin: string): ResolvedVideoRecord {
-  const fromOrigin = record.origin;
-  const targetOrigin = origin.replace(/\/+$/, "");
-  if (fromOrigin === targetOrigin) return record;
-  const adaptiveFormats = record.adaptiveFormats.map((f) => ({
-    ...f,
-    url: rebindUrlOrigin(f.url, fromOrigin, targetOrigin),
-  }));
-  const p = record.payload;
-  const formatStreams = Array.isArray(p.formatStreams)
-    ? (p.formatStreams as Array<Record<string, unknown>>).map((s) =>
-        typeof s.url === "string" ? { ...s, url: rebindUrlOrigin(s.url, fromOrigin, targetOrigin) } : s,
-      )
-    : p.formatStreams;
-  const recommendedVideos = Array.isArray(p.recommendedVideos)
-    ? (p.recommendedVideos as Array<Record<string, unknown>>).map((v) =>
-        Array.isArray(v.videoThumbnails)
-          ? {
-              ...v,
-              videoThumbnails: rebindThumbnailsOrigin(
-                v.videoThumbnails as Array<{ url: string }>,
-                fromOrigin,
-                targetOrigin,
-              ),
-            }
-          : v,
-      )
-    : p.recommendedVideos;
-  const payload: Record<string, unknown> = {
-    ...p,
-    ...(Array.isArray(p.videoThumbnails)
-      ? {
-          videoThumbnails: rebindThumbnailsOrigin(
-            p.videoThumbnails as Array<{ url: string }>,
-            fromOrigin,
-            targetOrigin,
-          ),
-        }
-      : {}),
-    ...(Array.isArray(p.authorThumbnails)
-      ? {
-          authorThumbnails: rebindThumbnailsOrigin(
-            p.authorThumbnails as Array<{ url: string }>,
-            fromOrigin,
-            targetOrigin,
-          ),
-        }
-      : {}),
-    dashUrl:
-      typeof p.dashUrl === "string"
-        ? rebindUrlOrigin(p.dashUrl, fromOrigin, targetOrigin)
-        : p.dashUrl,
-    adaptiveFormats,
-    formatStreams,
-    recommendedVideos,
-  };
-  return {
-    ...record,
-    origin: targetOrigin,
-    adaptiveFormats,
-    payload,
-  };
+interface ActiveRemuxProc {
+  killSync: () => void;
+  exited: Promise<unknown>;
 }
 
-export class VideoResolver {
-  private readonly cache: TtlLruCache<string, ResolvedVideoRecord>;
-  private readonly remoteRecoveryInflight = new Map<string, Promise<RemoteRecoveryOutcome>>();
-  private readonly failedRemoteCooldownByKey = new Map<
-    string,
-    { expiresAt: number; outcome: RemoteRecoveryOutcome }
-  >();
-  private readonly tier3RecoveryInflight = new Map<string, Promise<StreamTarget | null>>();
-  private readonly coldTier3Inflight = new Map<string, Promise<ResolvedVideoRecord>>();
-  private readonly videoRefreshInflight = new Map<string, Promise<ResolvedVideoRecord>>();
-  private readonly ytDlpRefreshInflight = new Map<
-    string,
-    Promise<{ record: ResolvedVideoRecord; rawFormats: YtDlpFormat[] }>
-  >();
+class DiskWorkTracker {
   private readonly activeProgressive = new Map<string, ActiveProgressiveEntry>();
   private readonly startingHandles = new Set<ProgressiveDownloadHandle>();
   private readonly claimedDestinations = new Set<string>();
   private readonly activeDiskJobs = new Set<Promise<unknown>>();
-  private readonly activeRemuxProcs = new Set<{
-    killSync: () => void;
-    exited: Promise<unknown>;
-  }>();
-  private readonly probeSemaphore = new Semaphore(6, 256);
-  private readonly hintsSemaphore = new Semaphore(8, 256);
-  private readonly tier3Semaphore = new Semaphore(2, 256);
-  private readonly coldTier3Semaphore = new Semaphore(2, 256);
+  private readonly activeRemuxProcs = new Set<ActiveRemuxProc>();
   private remuxSeq = 0;
   private writerSeq = 0;
-  private recordSeq = 0;
-  private resolveSeq = 0;
   private stopped = false;
-  private readonly metrics: PlaybackMetrics = {
-    totalRequests: 0,
-    tier1Hits: 0,
-    tier2Hits: 0,
-    tier3Hits: 0,
-    midPlaybackRecoveries: 0,
-  };
 
   constructor(
-    private readonly config: AppConfig,
-    private readonly ytDlp: YtDlpRunner,
-    private readonly innertubeProvider: AnonymousInnertubeProvider,
     private readonly ephemeralStore: EphemeralStore,
-    private readonly fetchRaw: FetchLike = ipv4FetchRaw,
-    private readonly logger: Logger = noopLogger,
-  ) {
-    this.cache = new TtlLruCache<string, ResolvedVideoRecord>(
-      200,
-      config.playback.videoCacheTtlSec * 1000,
-    );
+    private readonly ytDlp: YtDlpRunner,
+  ) {}
+
+  isStopped(): boolean {
+    return this.stopped;
   }
 
-  getMetrics(): PlaybackMetrics {
-    return { ...this.metrics };
+  nextWriterSeq(): number {
+    return ++this.writerSeq;
+  }
+
+  nextRemuxSeq(): number {
+    return ++this.remuxSeq;
+  }
+
+  isDestinationClaimed(filePath: string): boolean {
+    return this.claimedDestinations.has(filePath);
+  }
+
+  claimExistingDestination(filePath: string): () => void {
+    this.claimedDestinations.add(filePath);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.claimedDestinations.delete(filePath);
+    };
+  }
+
+  addStartingHandle(handle: ProgressiveDownloadHandle): void {
+    this.startingHandles.add(handle);
+  }
+
+  deleteStartingHandle(handle: ProgressiveDownloadHandle): void {
+    this.startingHandles.delete(handle);
+  }
+
+  getActiveProgressive(storeKey: string): ActiveProgressiveEntry | undefined {
+    return this.activeProgressive.get(storeKey);
+  }
+
+  activeProgressiveEntries(): IterableIterator<ActiveProgressiveEntry> {
+    return this.activeProgressive.values();
+  }
+
+  setActiveProgressive(storeKey: string, entry: ActiveProgressiveEntry): void {
+    this.activeProgressive.set(storeKey, entry);
+  }
+
+  deleteActiveProgressiveIfMatch(storeKey: string, entry: ActiveProgressiveEntry): void {
+    if (this.activeProgressive.get(storeKey) === entry) {
+      this.activeProgressive.delete(storeKey);
+    }
+  }
+
+  addRemuxProc(proc: ActiveRemuxProc): void {
+    this.activeRemuxProcs.add(proc);
+  }
+
+  deleteRemuxProc(proc: ActiveRemuxProc): void {
+    this.activeRemuxProcs.delete(proc);
   }
 
   stop(): void {
@@ -366,7 +325,7 @@ export class VideoResolver {
     this.ytDlp.stop?.();
   }
 
-  private trackDiskJob<T>(promise: Promise<T>): Promise<T> {
+  trackDiskJob<T>(promise: Promise<T>): Promise<T> {
     const settled = promise.then(
       () => {},
       () => {},
@@ -378,7 +337,7 @@ export class VideoResolver {
     return promise;
   }
 
-  private claimUniqueDestination(
+  claimUniqueDestination(
     videoId: string,
     baseStorageFormatId: string,
     ext: string,
@@ -446,6 +405,135 @@ export class VideoResolver {
 
   async awaitShutdown(timeoutMs = 1000): Promise<void> {
     await withTimeoutNull(this.waitForAllDiskWorkSettled(), timeoutMs);
+  }
+}
+
+function rebindRecordOrigin(record: ResolvedVideoRecord, origin: string): ResolvedVideoRecord {
+  const fromOrigin = record.origin;
+  const targetOrigin = origin.replace(/\/+$/, "");
+  if (fromOrigin === targetOrigin) return record;
+  const adaptiveFormats = record.adaptiveFormats.map((f) => ({
+    ...f,
+    url: rebindUrlOrigin(f.url, fromOrigin, targetOrigin),
+  }));
+  const p = record.payload;
+  const formatStreams = Array.isArray(p.formatStreams)
+    ? (p.formatStreams as Array<Record<string, unknown>>).map((s) =>
+        typeof s.url === "string" ? { ...s, url: rebindUrlOrigin(s.url, fromOrigin, targetOrigin) } : s,
+      )
+    : p.formatStreams;
+  const recommendedVideos = Array.isArray(p.recommendedVideos)
+    ? (p.recommendedVideos as Array<Record<string, unknown>>).map((v) =>
+        Array.isArray(v.videoThumbnails)
+          ? {
+              ...v,
+              videoThumbnails: rebindThumbnailsOrigin(
+                v.videoThumbnails as Array<{ url: string }>,
+                fromOrigin,
+                targetOrigin,
+              ),
+            }
+          : v,
+      )
+    : p.recommendedVideos;
+  const payload: Record<string, unknown> = {
+    ...p,
+    ...(Array.isArray(p.videoThumbnails)
+      ? {
+          videoThumbnails: rebindThumbnailsOrigin(
+            p.videoThumbnails as Array<{ url: string }>,
+            fromOrigin,
+            targetOrigin,
+          ),
+        }
+      : {}),
+    ...(Array.isArray(p.authorThumbnails)
+      ? {
+          authorThumbnails: rebindThumbnailsOrigin(
+            p.authorThumbnails as Array<{ url: string }>,
+            fromOrigin,
+            targetOrigin,
+          ),
+        }
+      : {}),
+    dashUrl:
+      typeof p.dashUrl === "string"
+        ? rebindUrlOrigin(p.dashUrl, fromOrigin, targetOrigin)
+        : p.dashUrl,
+    adaptiveFormats,
+    formatStreams,
+    recommendedVideos,
+  };
+  return {
+    ...record,
+    origin: targetOrigin,
+    adaptiveFormats,
+    payload,
+  };
+}
+
+export class VideoResolver {
+  private readonly cache: TtlLruCache<string, ResolvedVideoRecord>;
+  private readonly diskWork: DiskWorkTracker;
+  private readonly remoteRecoveryInflight = new Map<string, Promise<RemoteRecoveryOutcome>>();
+  private readonly failedRemoteCooldownByKey = new Map<
+    string,
+    { expiresAt: number; outcome: RemoteRecoveryOutcome }
+  >();
+  private readonly tier3RecoveryInflight = new Map<string, Promise<StreamTarget | null>>();
+  private readonly coldTier3Inflight = new Map<string, Promise<ResolvedVideoRecord>>();
+  private readonly videoRefreshInflight = new Map<string, Promise<ResolvedVideoRecord>>();
+  private readonly ytDlpRefreshInflight = new Map<
+    string,
+    Promise<{ record: ResolvedVideoRecord; rawFormats: YtDlpFormat[] }>
+  >();
+  private readonly probeSemaphore = new Semaphore(6, 256);
+  private readonly hintsSemaphore = new Semaphore(8, 256);
+  private readonly tier3Semaphore = new Semaphore(2, 256);
+  private readonly coldTier3Semaphore = new Semaphore(2, 256);
+  private recordSeq = 0;
+  private resolveSeq = 0;
+  private readonly metrics: PlaybackMetrics = {
+    totalRequests: 0,
+    tier1Hits: 0,
+    tier2Hits: 0,
+    tier3Hits: 0,
+    midPlaybackRecoveries: 0,
+  };
+
+  constructor(
+    private readonly config: AppConfig,
+    private readonly ytDlp: YtDlpRunner,
+    private readonly innertubeProvider: AnonymousInnertubeProvider,
+    private readonly ephemeralStore: EphemeralStore,
+    private readonly fetchRaw: FetchLike = ipv4FetchRaw,
+    private readonly logger: Logger = noopLogger,
+  ) {
+    this.cache = new TtlLruCache<string, ResolvedVideoRecord>(
+      200,
+      config.playback.videoCacheTtlSec * 1000,
+    );
+    this.diskWork = new DiskWorkTracker(ephemeralStore, ytDlp);
+  }
+
+  getMetrics(): PlaybackMetrics {
+    return { ...this.metrics };
+  }
+
+  stop(): void {
+    this.diskWork.stop();
+  }
+
+  hasActiveDiskWork(): boolean {
+    return this.diskWork.hasActiveDiskWork();
+  }
+
+  waitForAllDiskWorkSettled(): Promise<void> {
+    return this.diskWork.waitForAllDiskWorkSettled();
+  }
+
+  awaitShutdown(timeoutMs = 1000): Promise<void> {
+    return this.diskWork.awaitShutdown(timeoutMs);
   }
 
   getCached(videoId: string): ResolvedVideoRecord | undefined {
@@ -770,9 +858,9 @@ export class VideoResolver {
     };
 
     const findCompatibleActiveProgressive = (): ActiveProgressiveEntry | null => {
-      const direct = this.activeProgressive.get(baseStoreKey);
+      const direct = this.diskWork.getActiveProgressive(baseStoreKey);
       if (direct && doesActiveProgressiveMatch(direct)) return direct;
-      for (const entry of this.activeProgressive.values()) {
+      for (const entry of this.diskWork.activeProgressiveEntries()) {
         if (doesActiveProgressiveMatch(entry)) return entry;
       }
       return null;
@@ -1332,7 +1420,7 @@ export class VideoResolver {
       }
 
       // Phase 2: Step 3 Tier 3 ephemeral buffer — evaluate THIS caller's byte offset FIRST!
-      if (!this.config.playback.ephemeralBuffer.enabled || this.stopped) {
+      if (!this.config.playback.ephemeralBuffer.enabled || this.diskWork.isStopped()) {
         if (remoteOutcome.sawIncompatibleRefresh) {
           this.markNeedsMetadataRefresh(videoId, cacheFormatId, failedTarget);
         }
@@ -1401,8 +1489,8 @@ export class VideoResolver {
         return null;
       }
 
-      const tier3Promise = this.trackDiskJob((async (): Promise<StreamTarget | null> => {
-        if (this.stopped) return null;
+      const tier3Promise = this.diskWork.trackDiskJob((async (): Promise<StreamTarget | null> => {
+        if (this.diskWork.isStopped()) return null;
 
         const recheckLocalPre = findAndReuseValidLocal();
         if (recheckLocalPre) return recheckLocalPre;
@@ -1548,12 +1636,12 @@ export class VideoResolver {
 
         // Synchronously claim an exclusive destination path before any await so concurrent
         // writers across different generations NEVER target the same path on disk.
-        const { storageFormatId, outPath, storeKey, releaseClaim } = this.claimUniqueDestination(
+        const { storageFormatId, outPath, storeKey, releaseClaim } = this.diskWork.claimUniqueDestination(
           videoId,
           baseStorageFormatId,
           ext,
         );
-        const reserveKey = `${storeKey}:w${++this.writerSeq}`;
+        const reserveKey = `${storeKey}:w${this.diskWork.nextWriterSeq()}`;
         let claimOwnedByBackground = false;
 
         try {
@@ -1611,7 +1699,7 @@ export class VideoResolver {
             };
 
             try {
-              if (this.stopped) return null;
+              if (this.diskWork.isStopped()) return null;
 
               const recheckLocal = findAndReuseValidLocal();
               if (recheckLocal) {
@@ -1640,7 +1728,7 @@ export class VideoResolver {
                 useAuth: boolean,
                 selector: string,
               ): Promise<ProgressiveDownloadHandle> => {
-                if (this.stopped) throw new Error("Server shutting down");
+                if (this.diskWork.isStopped()) throw new Error("Server shutting down");
                 const handle = await this.ytDlp.startProgressiveDownload!(
                   videoId,
                   selector,
@@ -1655,15 +1743,15 @@ export class VideoResolver {
                       this.ephemeralStore.reserveBytes(reserveKey, Math.max(failedTarget.clen, bytes)),
                   },
                 );
-                if (this.stopped) {
+                if (this.diskWork.isStopped()) {
                   await cleanupCancelledProgressiveHandle(handle, "Server shutting down");
                   throw new Error("Server shutting down");
                 }
-                this.startingHandles.add(handle);
+                this.diskWork.addStartingHandle(handle);
                 const startupWaitMs = Math.min(this.config.playback.ytDlpTimeoutMs, 20_000);
                 try {
                   await handle.waitForBytes(startupVerifyBytes, undefined, startupWaitMs);
-                  if (this.stopped) {
+                  if (this.diskWork.isStopped()) {
                     await cleanupCancelledProgressiveHandle(handle, "Server shutting down");
                     throw new Error("Server shutting down");
                   }
@@ -1686,7 +1774,7 @@ export class VideoResolver {
                   await cleanupCancelledProgressiveHandle(handle, "Failed startup verification");
                   throw err;
                 } finally {
-                  this.startingHandles.delete(handle);
+                  this.diskWork.deleteStartingHandle(handle);
                 }
               };
 
@@ -1700,7 +1788,7 @@ export class VideoResolver {
                   firstErr instanceof Error && firstErr.name === "BudgetExceededError";
                 const isTimeoutErr = firstErr instanceof YtDlpError && firstErr.kind === "timeout";
                 if (
-                  !this.stopped &&
+                  !this.diskWork.isStopped() &&
                   !isLayoutErr &&
                   !isBudgetErr &&
                   !isTimeoutErr &&
@@ -1716,7 +1804,7 @@ export class VideoResolver {
                 }
               }
 
-              if (this.stopped) {
+              if (this.diskWork.isStopped()) {
                 await cleanupCancelledProgressiveHandle(handle, "Server shutting down");
                 return null;
               }
@@ -1742,7 +1830,7 @@ export class VideoResolver {
                 xtags: targetXtags,
                 bindings: [],
               };
-              this.activeProgressive.set(storeKey, activeEntry);
+              this.diskWork.setActiveProgressive(storeKey, activeEntry);
               const progressiveTarget = attachProgressiveBinding(activeEntry);
               this.metrics.tier3Hits++;
               this.logger.info("Mid-playback recovery escalated to Tier 3 progressive stream", {
@@ -1755,10 +1843,10 @@ export class VideoResolver {
 
               permitOwnedByBackground = true;
               claimOwnedByBackground = true;
-              this.trackDiskJob(
+              this.diskWork.trackDiskJob(
                 handle.done
                   .then(({ filePath }) => {
-                    if (this.stopped || this.ephemeralStore.isClosed()) {
+                    if (this.diskWork.isStopped() || this.ephemeralStore.isClosed()) {
                       try {
                         if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
                       } catch {
@@ -1857,9 +1945,7 @@ export class VideoResolver {
                     }
                   })
                   .finally(() => {
-                    if (this.activeProgressive.get(storeKey) === activeEntry) {
-                      this.activeProgressive.delete(storeKey);
-                    }
+                    this.diskWork.deleteActiveProgressiveIfMatch(storeKey, activeEntry);
                     this.ephemeralStore.releaseReservation(reserveKey);
                     this.ephemeralStore.unpin(storeKey);
                     releaseClaim();
@@ -1871,7 +1957,7 @@ export class VideoResolver {
             } catch (err) {
               if (err instanceof Error && err.name === "LayoutMismatchError") {
                 this.markNeedsMetadataRefresh(videoId, cacheFormatId, failedTarget);
-              } else if (!this.stopped) {
+              } else if (!this.diskWork.isStopped()) {
                 failedTarget.tier3CooldownUntil = Date.now() + 60_000;
               }
               this.logger.error("Tier 3 progressive mid-playback startup failed", {
@@ -1904,7 +1990,7 @@ export class VideoResolver {
             return null;
           }
           try {
-            if (this.stopped) return null;
+            if (this.diskWork.isStopped()) return null;
             const recheck = findAndReuseValidLocal();
             if (recheck) {
               return recheck;
@@ -1950,7 +2036,7 @@ export class VideoResolver {
                   firstErr instanceof Error && firstErr.name === "BudgetExceededError";
                 const isTimeoutErr = firstErr instanceof YtDlpError && firstErr.kind === "timeout";
                 if (
-                  !this.stopped &&
+                  !this.diskWork.isStopped() &&
                   !isBudgetErr &&
                   !isTimeoutErr &&
                   fallbackAttempt
@@ -1969,7 +2055,7 @@ export class VideoResolver {
                 }
               }
 
-              if (this.stopped || this.ephemeralStore.isClosed()) {
+              if (this.diskWork.isStopped() || this.ephemeralStore.isClosed()) {
                 try {
                   if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
                 } catch {
@@ -2058,7 +2144,7 @@ export class VideoResolver {
               });
               return localTarget;
             } catch (err) {
-              if (!this.stopped) {
+              if (!this.diskWork.isStopped()) {
                 failedTarget.tier3CooldownUntil = Date.now() + 60_000;
               }
               this.logger.error("Tier 3 mid-playback buffer failed", {
@@ -2448,7 +2534,7 @@ export class VideoResolver {
           tier2Threw,
         },
       );
-    } else if (maxTier >= 3 && this.config.playback.ephemeralBuffer.enabled && !this.stopped) {
+    } else if (maxTier >= 3 && this.config.playback.ephemeralBuffer.enabled && !this.diskWork.isStopped()) {
       try {
         const hints = await hintsPromise;
         const record = await this.buildResolvedFromEphemeralBuffer(videoId, origin, hints);
@@ -3123,7 +3209,7 @@ export class VideoResolver {
       return existingInflight;
     }
 
-    const work = this.trackDiskJob((async (): Promise<ResolvedVideoRecord> => {
+    const work = this.diskWork.trackDiskJob((async (): Promise<ResolvedVideoRecord> => {
       const maxH = this.config.playback.ephemeralBuffer.maxFormatHeight;
       const useAuth = this.config.playback.authFallback.enabled;
 
@@ -3193,7 +3279,7 @@ export class VideoResolver {
           const matchesFid =
             entry.meta?.formatId === fid || (!entry.meta?.formatId && entry.key === legacyKey);
           if (!matchesFid) continue;
-          if (this.claimedDestinations.has(entry.filePath)) continue;
+          if (this.diskWork.isDestinationClaimed(entry.filePath)) continue;
           // Require strict bidirectional match on sourceRev & xtags so tagged entries never
           // leak into untagged extractions and stale revisions are never reused.
           if ((entry.meta?.sourceRev ?? null) !== (sourceRev ?? null)) continue;
@@ -3225,8 +3311,7 @@ export class VideoResolver {
       ) => {
         const reusable = findReusableColdEntry(fid, sourceRev, xtags, exactClen, mimeType);
         if (reusable) {
-          this.claimedDestinations.add(reusable.filePath);
-          let released = false;
+          const releaseClaim = this.diskWork.claimExistingDestination(reusable.filePath);
           const storeFormatId = path.basename(reusable.filePath, path.extname(reusable.filePath));
           return {
             wasCached: true,
@@ -3235,16 +3320,12 @@ export class VideoResolver {
             storageFormatId: storeFormatId,
             outPath: reusable.filePath,
             storeKey: reusable.key,
-            releaseClaim: () => {
-              if (released) return;
-              released = true;
-              this.claimedDestinations.delete(reusable.filePath);
-            },
+            releaseClaim,
           };
         }
         // Always claim a strictly non-colliding path (checked against claims, retired paths,
         // registered entries, AND existing files on disk) so surviving revisions are never overwritten.
-        const claimed = this.claimUniqueDestination(videoId, fid, ext, false);
+        const claimed = this.diskWork.claimUniqueDestination(videoId, fid, ext, false);
         return {
           wasCached: false,
           existingEntry: null as EphemeralFileEntry | null,
@@ -3254,7 +3335,7 @@ export class VideoResolver {
       };
 
       return await this.coldTier3Semaphore.run(async () => {
-        if (this.stopped) {
+        if (this.diskWork.isStopped()) {
           throw new Error("Server shutting down");
         }
 
@@ -3281,8 +3362,8 @@ export class VideoResolver {
         const audioStoreFormatId = audioSlot.storageFormatId;
         const audioPath = audioSlot.outPath;
         const audioStoreKey = audioSlot.storeKey;
-        const videoReserveKey = `${videoStoreKey}:w${++this.writerSeq}`;
-        const audioReserveKey = `${audioStoreKey}:w${++this.writerSeq}`;
+        const videoReserveKey = `${videoStoreKey}:w${this.diskWork.nextWriterSeq()}`;
+        const audioReserveKey = `${audioStoreKey}:w${this.diskWork.nextWriterSeq()}`;
 
         this.ephemeralStore.pin(videoStoreKey);
         this.ephemeralStore.pin(audioStoreKey);
@@ -3317,7 +3398,7 @@ export class VideoResolver {
               onStagingBytes: (bytes) => this.ephemeralStore.reserveBytes(videoReserveKey, bytes),
             });
             downloadedVideo = true;
-            if (this.stopped) throw new Error("Server shutting down");
+            if (this.diskWork.isStopped()) throw new Error("Server shutting down");
             const actualRawVideoSize = fs.statSync(videoPath).size;
             videoSourceVerified =
               Boolean(matchedVideoFmt) &&
@@ -3335,7 +3416,7 @@ export class VideoResolver {
             videoReserveKey,
             videoSlot.wasCached ? videoSlot.prevSize : 0,
           );
-          if (this.stopped || this.ephemeralStore.isClosed()) {
+          if (this.diskWork.isStopped() || this.ephemeralStore.isClosed()) {
             throw new Error("Server shutting down");
           }
           const videoSize = fs.statSync(finalVideoPath).size;
@@ -3420,7 +3501,7 @@ export class VideoResolver {
               onStagingBytes: (bytes) => this.ephemeralStore.reserveBytes(audioReserveKey, bytes),
             });
             downloadedAudio = true;
-            if (this.stopped) throw new Error("Server shutting down");
+            if (this.diskWork.isStopped()) throw new Error("Server shutting down");
             const actualRawAudioSize = fs.statSync(audioPath).size;
             audioSourceVerified =
               Boolean(matchedAudioFmt) &&
@@ -3438,7 +3519,7 @@ export class VideoResolver {
             audioReserveKey,
             audioSlot.wasCached ? audioSlot.prevSize : 0,
           );
-          if (this.stopped || this.ephemeralStore.isClosed()) {
+          if (this.diskWork.isStopped() || this.ephemeralStore.isClosed()) {
             throw new Error("Server shutting down");
           }
           const audioSize = fs.statSync(finalAudioPath).size;
@@ -3713,7 +3794,7 @@ export class VideoResolver {
     outputPath: string,
     limits?: { preferAuth?: boolean; maxBytes?: number; onStagingBytes?: (bytes: number) => boolean },
   ): Promise<{ usedAuth: boolean }> {
-    if (this.stopped) throw new Error("Server shutting down");
+    if (this.diskWork.isStopped()) throw new Error("Server shutting down");
     const firstAuth = Boolean(limits?.preferAuth && this.config.playback.authFallback.enabled);
     try {
       await this.ytDlp.downloadFormat(videoId, selector, outputPath, {
@@ -3730,7 +3811,7 @@ export class VideoResolver {
           (firstAuth && (err.kind === "members_only" || err.kind === "auth_required")));
       const secondAuth = !firstAuth;
       const canFallback =
-        !this.stopped &&
+        !this.diskWork.isStopped() &&
         !isBudgetErr &&
         !isNonRetryableYtDlpErr &&
         (!secondAuth || this.config.playback.authFallback.enabled);
@@ -3761,7 +3842,7 @@ export class VideoResolver {
       return filePath;
     }
     const ffmpeg = this.config.binaries.ffmpeg;
-    if (!ffmpeg || this.stopped) return filePath;
+    if (!ffmpeg || this.diskWork.isStopped()) return filePath;
 
     const inputSize = fs.statSync(filePath).size;
     const remuxReserveKey = reserveKey ? `${reserveKey}:remux` : null;
@@ -3779,7 +3860,7 @@ export class VideoResolver {
     }
 
     const parentDir = path.dirname(filePath);
-    const remuxStageDir = path.join(parentDir, `.stage-${process.pid}-${Date.now()}-remux-${++this.remuxSeq}`);
+    const remuxStageDir = path.join(parentDir, `.stage-${process.pid}-${Date.now()}-remux-${this.diskWork.nextRemuxSeq()}`);
     fs.mkdirSync(remuxStageDir, { recursive: true });
     registerActiveStagingDir(remuxStageDir);
     const remuxPath = path.join(remuxStageDir, "remux.dash.mp4");
@@ -3789,7 +3870,7 @@ export class VideoResolver {
     let budgetExceeded = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let sizePollTimer: ReturnType<typeof setInterval> | null = null;
-    let trackedRemux: { killSync: () => void; exited: Promise<unknown> } | null = null;
+    let trackedRemux: ActiveRemuxProc | null = null;
 
     const cleanupRemuxStage = () => {
       unregisterActiveStagingDir(remuxStageDir);
@@ -3801,7 +3882,7 @@ export class VideoResolver {
     };
 
     try {
-      if (this.stopped) {
+      if (this.diskWork.isStopped()) {
         throw new Error("Server shutting down");
       }
       const proc = spawnProcessGroup(
@@ -3828,7 +3909,7 @@ export class VideoResolver {
         },
         exited: proc.exited.catch(() => {}),
       };
-      this.activeRemuxProcs.add(trackedRemux);
+      this.diskWork.addRemuxProc(trackedRemux);
 
       // Scale remux budget modestly with input size (60s floor, 180s cap)
       const remuxTimeoutMs = Math.min(
@@ -3871,7 +3952,7 @@ export class VideoResolver {
       }
 
       if (
-        !this.stopped &&
+        !this.diskWork.isStopped() &&
         !timedOut &&
         code === 0 &&
         fs.existsSync(remuxPath)
@@ -3894,7 +3975,7 @@ export class VideoResolver {
       if (timer) clearTimeout(timer);
       if (sizePollTimer) clearInterval(sizePollTimer);
       if (trackedRemux) {
-        this.activeRemuxProcs.delete(trackedRemux);
+        this.diskWork.deleteRemuxProc(trackedRemux);
       }
       cleanupRemuxStage();
       if (remuxReserveKey) {
