@@ -1,33 +1,30 @@
 import fs from "node:fs";
-import path from "node:path";
 import type { AppConfig } from "../config.ts";
 import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
 import { Semaphore, TtlLruCache } from "../cache/memory-cache.ts";
 import {
   type EphemeralEntryMeta,
-  type EphemeralFileEntry,
   type EphemeralStore,
   type ProgressiveStreamSource,
 } from "../cache/ephemeral-store.ts";
 import type { AnonymousInnertubeProvider } from "../innertube/client.ts";
 import {
-  type AdaptiveFormatOutput,
-  buildProxyPlaybackUrl,
   buildStoryboardWebVtt,
   CACHE_ORIGIN,
-  formatCompactCount,
-  parseUploadDateToUnixSec,
   rebindThumbnailsOrigin,
   rebindUrlOrigin,
 } from "../innertube/mappers.ts";
 import { ipv4FetchRaw, type FetchLike } from "../net/ipv4-fetch.ts";
 import {
+  buildResolvedFromEphemeralBuffer,
+  createColdTier3State,
+  downloadWithAuthFallback,
+} from "./cold-tier3.ts";
+import {
   computeFileRangeSha256,
-  hasValidGlobalMp4Sidx,
   MAX_DASH_HEADER_PROBE_BYTES,
   probeLocalFileDashRanges,
-  probeMp4TrackMetadata,
   verifyRemoteDashRangeDigests,
 } from "./container-probe.ts";
 import { ensureDashIndexedFile } from "./dash-remux.ts";
@@ -39,7 +36,6 @@ import {
   fetchInnertubeHints,
   type InnertubeMetaHints,
 } from "./innertube-hints.ts";
-import { assembleInvidiousVideoPayload, collectCaptions } from "./invidious-payload.ts";
 import { tryFastInnertubeDirect } from "./record-from-innertube.ts";
 import { buildResolvedFromYtDlp } from "./record-from-ytdlp.ts";
 import {
@@ -63,16 +59,7 @@ import {
   type StreamTargetRemote,
 } from "./stream-target.ts";
 import { withTimeoutNull } from "./with-timeout.ts";
-import {
-  extractUrlMeta,
-  findMatchingYtDlpFormatId,
-  getYtDlpFormatApproxSize,
-  getYtDlpFormatExactClen,
-  isYtDlpFormatDrc,
-  parseNumericItag,
-  resolveAudioTrackMeta,
-  selectColdTier3Formats,
-} from "./ytdlp-formats.ts";
+import { findMatchingYtDlpFormatId } from "./ytdlp-formats.ts";
 import {
   assertValidVideoId,
   type ProgressiveDownloadHandle,
@@ -271,7 +258,7 @@ export class VideoResolver {
     { expiresAt: number; outcome: RemoteRecoveryOutcome }
   >();
   private readonly tier3RecoveryInflight = new Map<string, Promise<StreamTarget | null>>();
-  private readonly coldTier3Inflight = new Map<string, Promise<ResolvedVideoRecord>>();
+  private readonly coldTier3State = createColdTier3State();
   private readonly videoRefreshInflight = new Map<string, Promise<ResolvedVideoRecord>>();
   private readonly ytDlpRefreshInflight = new Map<
     string,
@@ -280,7 +267,6 @@ export class VideoResolver {
   private readonly probeSemaphore = new Semaphore(6, 256);
   private readonly hintsSemaphore = new Semaphore(8, 256);
   private readonly tier3Semaphore = new Semaphore(2, 256);
-  private readonly coldTier3Semaphore = new Semaphore(2, 256);
   private recordSeq = 0;
   private resolveSeq = 0;
   private readonly metrics: PlaybackMetrics = {
@@ -2379,634 +2365,41 @@ export class VideoResolver {
     });
   }
 
-  private async buildResolvedFromEphemeralBuffer(
+  private buildResolvedFromEphemeralBuffer(
     videoId: string,
     origin: string,
     hints: InnertubeMetaHints,
   ): Promise<ResolvedVideoRecord> {
-    const inflightKey = videoId;
-    const existingInflight = this.coldTier3Inflight.get(inflightKey);
-    if (existingInflight) {
-      return existingInflight;
-    }
-
-    const work = this.diskWork.trackDiskJob((async (): Promise<ResolvedVideoRecord> => {
-      const maxH = this.config.playback.ephemeralBuffer.maxFormatHeight;
-      const useAuth = this.config.playback.authFallback.enabled;
-
-      // Fetch metadata if possible and record which auth mode succeeded so downloads match selection
-      let ytInfo: YtDlpVideoInfo | null = null;
-      let ytInfoUsedAuth = false;
-      try {
-        ytInfo = await this.ytDlp.extractVideoInfo(videoId, { useAuth });
-        ytInfoUsedAuth = useAuth;
-      } catch {
-        try {
-          if (useAuth) {
-            ytInfo = await this.ytDlp.extractVideoInfo(videoId, { useAuth: false });
-            ytInfoUsedAuth = false;
-          }
-        } catch {
-          ytInfo = null;
-        }
-      }
-
-      const durationSec = Math.max(1, Math.round(ytInfo?.duration || 60));
-      const expireSec = Math.floor(Date.now() / 1000) + this.config.playback.ephemeralBuffer.ttlSeconds;
-
-      const maxCacheBytes = this.config.playback.ephemeralBuffer.maxCacheBytes;
-      const { video: matchedVideoFmt, audio: matchedAudioFmt } = selectColdTier3Formats(
-        ytInfo?.formats || [],
-        maxH,
-      );
-
-      // Extract upstream source identity (`sourceRev` / `xtags` / exact `sourceClen`) so stale
-      // or mismatched cached files are never reused under a new video revision.
-      const videoUrlMeta = matchedVideoFmt ? extractUrlMeta(matchedVideoFmt.url, durationSec) : null;
-      const audioUrlMeta = matchedAudioFmt ? extractUrlMeta(matchedAudioFmt.url, durationSec) : null;
-      const videoSourceRev = videoUrlMeta && videoUrlMeta.lmt !== "0" ? videoUrlMeta.lmt : null;
-      const audioSourceRev = audioUrlMeta && audioUrlMeta.lmt !== "0" ? audioUrlMeta.lmt : null;
-      const videoSourceXtags = videoUrlMeta?.xtags ?? null;
-      const audioSourceXtags = audioUrlMeta?.xtags ?? null;
-      const expectedVideoExactClen = matchedVideoFmt ? getYtDlpFormatExactClen(matchedVideoFmt) : 0;
-      const expectedAudioExactClen = matchedAudioFmt ? getYtDlpFormatExactClen(matchedAudioFmt) : 0;
-
-      // Key cold Tier 3 cache files by selected format_id so cached tracks are NEVER
-      // reused under a different codec/resolution/container representation.
-      const videoFid = matchedVideoFmt ? `tier3-v-${matchedVideoFmt.format_id}` : "tier3-video";
-      const audioFid = matchedAudioFmt ? `tier3-a-${matchedAudioFmt.format_id}` : "tier3-audio";
-
-      const expectedVideoBytes = matchedVideoFmt ? getYtDlpFormatApproxSize(matchedVideoFmt) : 0;
-      const expectedAudioBytes = matchedAudioFmt ? getYtDlpFormatApproxSize(matchedAudioFmt) : 0;
-      if (
-        expectedVideoBytes > 0 &&
-        expectedAudioBytes > 0 &&
-        expectedVideoBytes + expectedAudioBytes > maxCacheBytes
-      ) {
-        throw new Error(
-          `Tier 3 combined tracks exceed maxCacheBytes (${expectedVideoBytes + expectedAudioBytes} > ${maxCacheBytes})`,
-        );
-      }
-
-      const findReusableColdEntry = (
-        fid: string,
-        sourceRev: string | null,
-        xtags: string | null,
-        exactClen: number,
-        mimeType: string,
-      ): EphemeralFileEntry | null => {
-        const legacyKey = this.ephemeralStore.makeKey(videoId, fid);
-        for (const entry of this.ephemeralStore.findEntriesForVideo(videoId)) {
-          const matchesFid =
-            entry.meta?.formatId === fid || (!entry.meta?.formatId && entry.key === legacyKey);
-          if (!matchesFid) continue;
-          if (this.diskWork.isDestinationClaimed(entry.filePath)) continue;
-          // Require strict bidirectional match on sourceRev & xtags so tagged entries never
-          // leak into untagged extractions and stale revisions are never reused.
-          if ((entry.meta?.sourceRev ?? null) !== (sourceRev ?? null)) continue;
-          if ((entry.meta?.xtags ?? null) !== (xtags ?? null)) continue;
-          if (exactClen > 0) {
-            const matchesClen =
-              entry.meta?.sourceClen !== undefined
-                ? entry.meta.sourceClen === exactClen
-                : entry.size === exactClen;
-            if (!matchesClen) continue;
-          }
-          // Verify cached file still has valid global DASH index; delete corrupt cache entries
-          if (!hasValidGlobalMp4Sidx(entry.filePath) || !probeLocalFileDashRanges(entry.filePath, mimeType)) {
-            this.ephemeralStore.deleteByKey(entry.key);
-            continue;
-          }
-          return entry;
-        }
-        return null;
-      };
-
-      const selectColdSlot = (
-        fid: string,
-        ext: string,
-        sourceRev: string | null,
-        xtags: string | null,
-        exactClen: number,
-        mimeType: string,
-      ) => {
-        const reusable = findReusableColdEntry(fid, sourceRev, xtags, exactClen, mimeType);
-        if (reusable) {
-          const releaseClaim = this.diskWork.claimExistingDestination(reusable.filePath);
-          const storeFormatId = path.basename(reusable.filePath, path.extname(reusable.filePath));
-          return {
-            wasCached: true,
-            existingEntry: reusable,
-            prevSize: reusable.size,
-            storageFormatId: storeFormatId,
-            outPath: reusable.filePath,
-            storeKey: reusable.key,
-            releaseClaim,
-          };
-        }
-        // Always claim a strictly non-colliding path (checked against claims, retired paths,
-        // registered entries, AND existing files on disk) so surviving revisions are never overwritten.
-        const claimed = this.diskWork.claimUniqueDestination(videoId, fid, ext, false);
-        return {
-          wasCached: false,
-          existingEntry: null as EphemeralFileEntry | null,
-          prevSize: 0,
-          ...claimed,
-        };
-      };
-
-      return await this.coldTier3Semaphore.run(async () => {
-        if (this.diskWork.isStopped()) {
-          throw new Error("Server shutting down");
-        }
-
-        const videoSlot = selectColdSlot(
-          videoFid,
-          "mp4",
-          videoSourceRev,
-          videoSourceXtags,
-          expectedVideoExactClen,
-          "video/mp4",
-        );
-        const audioSlot = selectColdSlot(
-          audioFid,
-          "m4a",
-          audioSourceRev,
-          audioSourceXtags,
-          expectedAudioExactClen,
-          "audio/mp4",
-        );
-
-        const videoStoreFormatId = videoSlot.storageFormatId;
-        const videoPath = videoSlot.outPath;
-        const videoStoreKey = videoSlot.storeKey;
-        const audioStoreFormatId = audioSlot.storageFormatId;
-        const audioPath = audioSlot.outPath;
-        const audioStoreKey = audioSlot.storeKey;
-        const videoReserveKey = `${videoStoreKey}:w${this.diskWork.nextWriterSeq()}`;
-        const audioReserveKey = `${audioStoreKey}:w${this.diskWork.nextWriterSeq()}`;
-
-        this.ephemeralStore.pin(videoStoreKey);
-        this.ephemeralStore.pin(audioStoreKey);
-
-        let downloadedVideo = false;
-        let downloadedAudio = false;
-        try {
-          // Download the exact selected format_id so advertised codec/resolution/fps match the file 1:1.
-          // When ytInfo is unavailable, strictly constrain selectors to MP4/M4A <= maxH (never bare bestvideo/bestaudio).
-          const videoSelector = matchedVideoFmt
-            ? matchedVideoFmt.format_id
-            : `bestvideo[height<=${maxH}][ext=mp4][vcodec^=avc1]/bestvideo[height<=${maxH}][ext=mp4]`;
-          const audioSelector = matchedAudioFmt
-            ? matchedAudioFmt.format_id
-            : `bestaudio[ext=m4a][acodec^=mp4a]/bestaudio[ext=mp4][acodec^=mp4a]/bestaudio[ext=m4a]/bestaudio[ext=mp4]`;
-
-          let videoSourceVerified = videoSlot.wasCached;
-          if (!videoSlot.wasCached) {
-            const videoBudget = this.ephemeralStore.getAvailableBudgetFor(videoReserveKey);
-            if (expectedVideoBytes > 0) {
-              if (!this.ephemeralStore.reserveBytes(videoReserveKey, expectedVideoBytes)) {
-                throw new Error(
-                  `Tier 3 video track exceeds available ephemeral disk budget (${expectedVideoBytes} > ${maxCacheBytes})`,
-                );
-              }
-            } else if (videoBudget <= 0) {
-              throw new Error("Insufficient ephemeral disk budget for Tier 3 video track");
-            }
-            const videoDl = await this.downloadWithAuthFallback(videoId, videoSelector, videoPath, {
-              preferAuth: ytInfoUsedAuth,
-              maxBytes: Math.min(maxCacheBytes, videoBudget),
-              onStagingBytes: (bytes) => this.ephemeralStore.reserveBytes(videoReserveKey, bytes),
-            });
-            downloadedVideo = true;
-            if (this.diskWork.isStopped()) throw new Error("Server shutting down");
-            const actualRawVideoSize = fs.statSync(videoPath).size;
-            videoSourceVerified =
-              Boolean(matchedVideoFmt) &&
-              videoDl.usedAuth === ytInfoUsedAuth &&
-              (expectedVideoExactClen === 0 || actualRawVideoSize === expectedVideoExactClen);
-            if (!this.ephemeralStore.reserveBytes(videoReserveKey, actualRawVideoSize)) {
-              throw new Error(
-                `Tier 3 video track exceeds shared ephemeral disk budget (${actualRawVideoSize} > ${maxCacheBytes})`,
-              );
-            }
-          }
-          const finalVideoPath = await this.ensureDashIndexedFile(
-            videoPath,
-            "video/mp4",
-            videoReserveKey,
-            videoSlot.wasCached ? videoSlot.prevSize : 0,
-          );
-          if (this.diskWork.isStopped() || this.ephemeralStore.isClosed()) {
-            throw new Error("Server shutting down");
-          }
-          const videoSize = fs.statSync(finalVideoPath).size;
-          this.ephemeralStore.releaseReservation(videoReserveKey);
-          const videoGrowth = videoSlot.wasCached ? Math.max(0, videoSize - videoSlot.prevSize) : videoSize;
-          if (videoSize > maxCacheBytes || videoGrowth > this.ephemeralStore.getAvailableBudgetFor(videoReserveKey)) {
-            throw new Error(
-              `Tier 3 video track exceeds maxCacheBytes (${videoSize} > ${maxCacheBytes})`,
-            );
-          }
-
-          // Validate, probe, and register the video track with its COMPLETE verified sidecar metadata
-          // BEFORE awaiting audio so a subsequent audio failure can NEVER wipe the video's playback identity!
-          const videoRanges = hasValidGlobalMp4Sidx(finalVideoPath)
-            ? probeLocalFileDashRanges(finalVideoPath, "video/mp4")
-            : null;
-          if (!videoRanges) {
-            if (videoSlot.wasCached) this.ephemeralStore.deleteByKey(videoStoreKey);
-            throw new Error("Tier 3 downloaded video track lacks valid global DASH index ranges");
-          }
-          const probedVideo = probeMp4TrackMetadata(finalVideoPath);
-          if (probedVideo?.height && probedVideo.height > maxH) {
-            if (videoSlot.wasCached) this.ephemeralStore.deleteByKey(videoStoreKey);
-            throw new Error(
-              `Tier 3 downloaded video height ${probedVideo.height}p exceeds maxFormatHeight ${maxH}p`,
-            );
-          }
-          if (probedVideo?.isAudio && !probedVideo.isVideo) {
-            if (videoSlot.wasCached) this.ephemeralStore.deleteByKey(videoStoreKey);
-            throw new Error("Tier 3 video download produced an audio-only track");
-          }
-          const videoDashRanges: DashRangeIdentity = attachVerifiedLocalHashes(finalVideoPath, {
-            init: videoRanges.init,
-            index: videoRanges.index,
-          })!;
-          const videoRev = computeRepresentationRev({ dashRanges: videoDashRanges });
-          const effectiveVideoSourceRev = videoSourceVerified ? videoSourceRev : null;
-          const effectiveVideoXtags = videoSourceVerified ? videoSourceXtags : null;
-          const effectiveVideoSourceClen =
-            videoSourceVerified && expectedVideoExactClen > 0 ? expectedVideoExactClen : undefined;
-          const videoEntry =
-            videoSlot.wasCached &&
-            videoSlot.existingEntry &&
-            videoSize === videoSlot.prevSize &&
-            videoSlot.existingEntry.meta?.layout === formatDashLayoutKey(videoDashRanges) &&
-            videoSlot.existingEntry.meta?.rev === videoRev &&
-            videoSlot.existingEntry.meta?.initHash === videoDashRanges.initHash &&
-            videoSlot.existingEntry.meta?.indexHash === videoDashRanges.indexHash
-              ? videoSlot.existingEntry
-              : this.ephemeralStore.register(videoId, videoStoreFormatId, finalVideoPath, "video/mp4", {
-                  formatId: videoFid,
-                  layout: formatDashLayoutKey(videoDashRanges),
-                  rev: videoRev,
-                  sourceRev: effectiveVideoSourceRev,
-                  ...(effectiveVideoSourceClen !== undefined ? { sourceClen: effectiveVideoSourceClen } : {}),
-                  xtags: effectiveVideoXtags,
-                  initHash: videoDashRanges.initHash,
-                  indexHash: videoDashRanges.indexHash,
-                });
-
-          let audioSourceVerified =
-            audioSlot.wasCached &&
-            Boolean(
-              audioSlot.existingEntry?.meta?.sourceRev ||
-                audioSlot.existingEntry?.meta?.xtags ||
-                audioSlot.existingEntry?.meta?.sourceClen !== undefined,
-            );
-          if (!audioSlot.wasCached) {
-            const audioBudget = this.ephemeralStore.getAvailableBudgetFor(audioReserveKey);
-            if (expectedAudioBytes > 0) {
-              if (!this.ephemeralStore.reserveBytes(audioReserveKey, expectedAudioBytes)) {
-                throw new Error(
-                  `Tier 3 audio track exceeds available ephemeral disk budget (${expectedAudioBytes} > ${maxCacheBytes})`,
-                );
-              }
-            } else if (audioBudget <= 0) {
-              throw new Error("Insufficient ephemeral disk budget for Tier 3 audio track");
-            }
-            const audioDl = await this.downloadWithAuthFallback(videoId, audioSelector, audioPath, {
-              preferAuth: ytInfoUsedAuth,
-              maxBytes: Math.min(maxCacheBytes, audioBudget),
-              onStagingBytes: (bytes) => this.ephemeralStore.reserveBytes(audioReserveKey, bytes),
-            });
-            downloadedAudio = true;
-            if (this.diskWork.isStopped()) throw new Error("Server shutting down");
-            const actualRawAudioSize = fs.statSync(audioPath).size;
-            audioSourceVerified =
-              Boolean(matchedAudioFmt) &&
-              audioDl.usedAuth === ytInfoUsedAuth &&
-              (expectedAudioExactClen === 0 || actualRawAudioSize === expectedAudioExactClen);
-            if (!this.ephemeralStore.reserveBytes(audioReserveKey, actualRawAudioSize)) {
-              throw new Error(
-                `Tier 3 audio track exceeds shared ephemeral disk budget (${actualRawAudioSize} > ${maxCacheBytes})`,
-              );
-            }
-          }
-          const finalAudioPath = await this.ensureDashIndexedFile(
-            audioPath,
-            "audio/mp4",
-            audioReserveKey,
-            audioSlot.wasCached ? audioSlot.prevSize : 0,
-          );
-          if (this.diskWork.isStopped() || this.ephemeralStore.isClosed()) {
-            throw new Error("Server shutting down");
-          }
-          const audioSize = fs.statSync(finalAudioPath).size;
-          this.ephemeralStore.releaseReservation(audioReserveKey);
-          const audioGrowth = audioSlot.wasCached ? Math.max(0, audioSize - audioSlot.prevSize) : audioSize;
-          if (
-            videoEntry.size + audioSize > maxCacheBytes ||
-            audioGrowth > this.ephemeralStore.getAvailableBudgetFor(audioReserveKey)
-          ) {
-            throw new Error(
-              `Tier 3 combined tracks exceed maxCacheBytes (${videoEntry.size + audioSize} > ${maxCacheBytes})`,
-            );
-          }
-
-          const audioRanges = hasValidGlobalMp4Sidx(finalAudioPath)
-            ? probeLocalFileDashRanges(finalAudioPath, "audio/mp4")
-            : null;
-          if (!audioRanges) {
-            if (audioSlot.wasCached) this.ephemeralStore.deleteByKey(audioStoreKey);
-            throw new Error("Tier 3 downloaded audio track lacks valid global DASH index ranges");
-          }
-          const probedAudio = probeMp4TrackMetadata(finalAudioPath);
-          if (probedAudio?.isVideo && !probedAudio.isAudio) {
-            if (audioSlot.wasCached) this.ephemeralStore.deleteByKey(audioStoreKey);
-            throw new Error("Tier 3 audio download produced a video-only track");
-          }
-          const audioDashRanges: DashRangeIdentity = attachVerifiedLocalHashes(finalAudioPath, {
-            init: audioRanges.init,
-            index: audioRanges.index,
-          })!;
-          const audioRev = computeRepresentationRev({ dashRanges: audioDashRanges });
-          const effectiveAudioSourceRev = audioSourceVerified ? audioSourceRev : null;
-          const effectiveAudioXtags = audioSourceVerified ? audioSourceXtags : null;
-          const effectiveAudioSourceClen =
-            audioSourceVerified && expectedAudioExactClen > 0 ? expectedAudioExactClen : undefined;
-          const audioEntry =
-            audioSlot.wasCached &&
-            audioSlot.existingEntry &&
-            audioSize === audioSlot.prevSize &&
-            audioSlot.existingEntry.meta?.layout === formatDashLayoutKey(audioDashRanges) &&
-            audioSlot.existingEntry.meta?.rev === audioRev &&
-            audioSlot.existingEntry.meta?.initHash === audioDashRanges.initHash &&
-            audioSlot.existingEntry.meta?.indexHash === audioDashRanges.indexHash
-              ? audioSlot.existingEntry
-              : this.ephemeralStore.register(videoId, audioStoreFormatId, finalAudioPath, "audio/mp4", {
-                  formatId: audioFid,
-                  layout: formatDashLayoutKey(audioDashRanges),
-                  rev: audioRev,
-                  sourceRev: effectiveAudioSourceRev,
-                  ...(effectiveAudioSourceClen !== undefined ? { sourceClen: effectiveAudioSourceClen } : {}),
-                  xtags: effectiveAudioXtags,
-                  initHash: audioDashRanges.initHash,
-                  indexHash: audioDashRanges.indexHash,
-                });
-
-          const resolvedDurationSec = Math.max(
-            1,
-            Math.round(
-              probedVideo?.durationSec ||
-                probedAudio?.durationSec ||
-                ytInfo?.duration ||
-                hints.durationSec ||
-                durationSec,
-            ),
-          );
-
-          const recordGen = ++this.recordSeq;
-          const targetsByFid = new Map<string, StreamTarget>();
-          const targetsByItag = new Map<number, StreamTarget>();
-          const adaptiveFormats: AdaptiveFormatOutput[] = [];
-
-          const vItag = matchedVideoFmt
-            ? parseNumericItag(matchedVideoFmt.format_id, matchedVideoFmt.url) || 137
-            : 137;
-          const aItag = matchedAudioFmt
-            ? parseNumericItag(matchedAudioFmt.format_id, matchedAudioFmt.url) || 140
-            : 140;
-
-          const vWidth = Number(probedVideo?.width || matchedVideoFmt?.width || ytInfo?.width) || 1280;
-          const vHeight = Math.min(
-            Number(probedVideo?.height || matchedVideoFmt?.height || ytInfo?.height) || 720,
-            maxH,
-          );
-          const vFps = Math.round(Number(matchedVideoFmt?.fps || ytInfo?.fps) || 30);
-          const vCodec = probedVideo?.codec || matchedVideoFmt?.vcodec || "avc1.640028";
-          const aCodec = probedAudio?.codec || matchedAudioFmt?.acodec || "mp4a.40.2";
-
-          const videoTarget: StreamTargetLocal = {
-            kind: "local",
-            videoId,
-            formatId: videoFid,
-            itag: vItag,
-            filePath: finalVideoPath,
-            storeKey: videoStoreKey,
-            mimeType: "video/mp4",
-            size: videoEntry.size,
-            dashRanges: videoDashRanges,
-            rev: videoRev,
-            xtags: effectiveVideoXtags,
-            tier: 3,
-          };
-          targetsByFid.set(videoFid, videoTarget);
-          targetsByItag.set(vItag, videoTarget);
-
-          adaptiveFormats.push({
-            index: videoRanges.index,
-            init: videoRanges.init,
-            bitrate: String(Math.max(100_000, Math.round((videoEntry.size * 8) / resolvedDurationSec))),
-            url: buildProxyPlaybackUrl({
-              origin,
-              videoId,
-              formatId: videoFid,
-              itag: vItag,
-              durSec: resolvedDurationSec,
-              expireSec,
-              clen: videoEntry.size,
-              layout: formatDashLayoutKey(videoDashRanges),
-              rev: videoRev,
-              xtags: effectiveVideoXtags,
-            }),
-            itag: String(vItag),
-            type: `video/mp4; codecs="${vCodec}"`,
-            clen: String(videoEntry.size),
-            lmt: effectiveVideoSourceRev || "0",
-            projectionType: "RECTANGULAR",
-            container: "mp4",
-            encoding: vCodec,
-            size: `${vWidth}x${vHeight}`,
-            fps: vFps,
-            resolution: `${vHeight}p`,
-            qualityLabel: vFps > 30 ? `${vHeight}p${vFps}` : `${vHeight}p`,
-          });
-
-          const audioTarget: StreamTargetLocal = {
-            kind: "local",
-            videoId,
-            formatId: audioFid,
-            itag: aItag,
-            filePath: finalAudioPath,
-            storeKey: audioStoreKey,
-            mimeType: "audio/mp4",
-            size: audioEntry.size,
-            dashRanges: audioDashRanges,
-            rev: audioRev,
-            xtags: effectiveAudioXtags,
-            tier: 3,
-          };
-          targetsByFid.set(audioFid, audioTarget);
-          targetsByItag.set(aItag, audioTarget);
-
-          const audioMetadataVerified = audioSlot.wasCached
-            ? Boolean(audioSlot.existingEntry?.meta?.sourceRev || audioSlot.existingEntry?.meta?.xtags)
-            : audioSourceVerified;
-          const audioMeta = audioMetadataVerified
-            ? resolveAudioTrackMeta({
-                language: matchedAudioFmt?.language,
-                languagePreference: matchedAudioFmt?.language_preference,
-                formatId: matchedAudioFmt?.format_id,
-                formatNote: matchedAudioFmt?.format_note,
-                xtags: effectiveAudioXtags,
-                isDrc: matchedAudioFmt ? isYtDlpFormatDrc(matchedAudioFmt) : false,
-              })
-            : null;
-          adaptiveFormats.push({
-            index: audioRanges.index,
-            init: audioRanges.init,
-            bitrate: String(Math.max(32_000, Math.round((audioEntry.size * 8) / resolvedDurationSec))),
-            url: buildProxyPlaybackUrl({
-              origin,
-              videoId,
-              formatId: audioFid,
-              itag: aItag,
-              durSec: resolvedDurationSec,
-              expireSec,
-              clen: audioEntry.size,
-              layout: formatDashLayoutKey(audioDashRanges),
-              rev: audioRev,
-              xtags: effectiveAudioXtags,
-            }),
-            itag: String(aItag),
-            type: `audio/mp4; codecs="${aCodec}"`,
-            clen: String(audioEntry.size),
-            lmt: effectiveAudioSourceRev || "0",
-            projectionType: "RECTANGULAR",
-            container: "mp4",
-            encoding: aCodec,
-            audioQuality: "AUDIO_QUALITY_MEDIUM",
-            audioSampleRate: String(matchedAudioFmt?.asr || 44100),
-            audioChannels: Number(matchedAudioFmt?.audio_channels) || 2,
-            ...(audioMeta?.language ? { language: audioMeta.language } : {}),
-            ...(audioMeta?.audioTrackId ? { audioTrackId: audioMeta.audioTrackId } : {}),
-            ...(audioMeta?.audioRoles ? { audioRoles: audioMeta.audioRoles } : {}),
-            ...(audioMeta?.audioLabel ? { audioLabel: audioMeta.audioLabel } : {}),
-            ...(audioMeta && (audioMeta.hasExplicitOriginal || audioMeta.isSourceDefault)
-              ? { isDefaultAudio: true }
-              : {}),
-          });
-
-          const captions = ytInfo ? collectCaptions(ytInfo, hints) : hints.captions;
-          const payload = assembleInvidiousVideoPayload({
-            videoId,
-            origin,
-            title: ytInfo?.title || videoId,
-            description: ytInfo?.description || "",
-            durationSec: resolvedDurationSec,
-            author: ytInfo?.channel || ytInfo?.uploader || "",
-            authorId: ytInfo?.channel_id || "",
-            viewCount: Number(ytInfo?.view_count) || 0,
-            likeCount: Number(ytInfo?.like_count) || 0,
-            published: parseUploadDateToUnixSec(ytInfo?.upload_date, ytInfo?.timestamp),
-            subCountText:
-              hints.subCountText ||
-              (ytInfo?.channel_follower_count ? formatCompactCount(ytInfo.channel_follower_count) : ""),
-            genre: ytInfo?.categories?.[0] || hints.genre || "",
-            isFamilyFriendly: (ytInfo?.age_limit ?? 0) < 18 && hints.isFamilyFriendly,
-            isListed: ytInfo?.availability !== "unlisted",
-            hints,
-            adaptiveFormats,
-            formatStreams: [],
-            captions,
-          });
-
-          return {
-            videoId,
-            origin,
-            tier: 3,
-            resolvedBy: "ephemeral",
-            resolvedAt: Date.now(),
-            expiresAt: expireSec * 1000,
-            recordGen,
-            payload,
-            adaptiveFormats,
-            durationSec: resolvedDurationSec,
-            targetsByFid,
-            targetsByItag,
-            captions,
-            storyboards: hints.storyboards,
-          };
-        } catch (err) {
-          // Clean up untracked files if one download failed mid-way
-          if (downloadedVideo && !this.ephemeralStore.getByKey(videoStoreKey) && fs.existsSync(videoPath)) {
-            try { fs.unlinkSync(videoPath); } catch { /* ignore */ }
-          }
-          if (downloadedAudio && !this.ephemeralStore.getByKey(audioStoreKey) && fs.existsSync(audioPath)) {
-            try { fs.unlinkSync(audioPath); } catch { /* ignore */ }
-          }
-          throw err;
-        } finally {
-          this.ephemeralStore.releaseReservation(videoReserveKey);
-          this.ephemeralStore.releaseReservation(audioReserveKey);
-          this.ephemeralStore.unpin(videoStoreKey);
-          this.ephemeralStore.unpin(audioStoreKey);
-          videoSlot.releaseClaim();
-          audioSlot.releaseClaim();
-        }
-      });
-    })());
-
-    this.coldTier3Inflight.set(inflightKey, work);
-    try {
-      return await work;
-    } finally {
-      if (this.coldTier3Inflight.get(inflightKey) === work) {
-        this.coldTier3Inflight.delete(inflightKey);
-      }
-    }
+    return buildResolvedFromEphemeralBuffer(videoId, origin, hints, {
+      config: this.config,
+      ytDlp: this.ytDlp,
+      ephemeralStore: this.ephemeralStore,
+      diskWork: this.diskWork,
+      ...this.coldTier3State,
+      ensureDashIndexedFile: (filePath, mimeType, reserveKey, alreadyRegisteredSize) =>
+        this.ensureDashIndexedFile(filePath, mimeType, reserveKey, alreadyRegisteredSize),
+      attachVerifiedLocalHashes,
+      nextRecordGen: () => ++this.recordSeq,
+    });
   }
 
-  private async downloadWithAuthFallback(
+  private downloadWithAuthFallback(
     videoId: string,
     selector: string,
     outputPath: string,
     limits?: { preferAuth?: boolean; maxBytes?: number; onStagingBytes?: (bytes: number) => boolean },
   ): Promise<{ usedAuth: boolean }> {
-    if (this.diskWork.isStopped()) throw new Error("Server shutting down");
-    const firstAuth = Boolean(limits?.preferAuth && this.config.playback.authFallback.enabled);
-    try {
-      await this.ytDlp.downloadFormat(videoId, selector, outputPath, {
-        useAuth: firstAuth,
-        maxBytes: limits?.maxBytes,
-        onStagingBytes: limits?.onStagingBytes,
-      });
-      return { usedAuth: firstAuth };
-    } catch (err) {
-      const isBudgetErr = err instanceof Error && err.name === "BudgetExceededError";
-      const isNonRetryableYtDlpErr =
-        err instanceof YtDlpError &&
-        (err.kind === "unavailable" ||
-          (firstAuth && (err.kind === "members_only" || err.kind === "auth_required")));
-      const secondAuth = !firstAuth;
-      const canFallback =
-        !this.diskWork.isStopped() &&
-        !isBudgetErr &&
-        !isNonRetryableYtDlpErr &&
-        (!secondAuth || this.config.playback.authFallback.enabled);
-      if (canFallback) {
-        await this.ytDlp.downloadFormat(videoId, selector, outputPath, {
-          useAuth: secondAuth,
-          maxBytes: limits?.maxBytes,
-          onStagingBytes: limits?.onStagingBytes,
-        });
-        return { usedAuth: secondAuth };
-      } else {
-        throw err;
-      }
-    }
+    return downloadWithAuthFallback(
+      {
+        config: this.config,
+        ytDlp: this.ytDlp,
+        diskWork: this.diskWork,
+      },
+      videoId,
+      selector,
+      outputPath,
+      limits,
+    );
   }
 
   private ensureDashIndexedFile(
