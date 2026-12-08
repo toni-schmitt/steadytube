@@ -13,26 +13,21 @@ import {
 import type { AnonymousInnertubeProvider } from "../innertube/client.ts";
 import {
   type AdaptiveFormatOutput,
-  buildMimeTypeFromYtDlp,
   buildProxyPlaybackUrl,
   buildStoryboardWebVtt,
   CACHE_ORIGIN,
   formatCompactCount,
-  inferAudioQuality,
   parseUploadDateToUnixSec,
   rebindThumbnailsOrigin,
   rebindUrlOrigin,
-  textOf,
 } from "../innertube/mappers.ts";
 import { ipv4FetchRaw, type FetchLike } from "../net/ipv4-fetch.ts";
 import {
   computeFileRangeSha256,
-  type DashByteRanges,
   hasValidGlobalMp4Sidx,
   MAX_DASH_HEADER_PROBE_BYTES,
   probeLocalFileDashRanges,
   probeMp4TrackMetadata,
-  probeRemoteDashRanges,
   verifyRemoteDashRangeDigests,
 } from "./container-probe.ts";
 import { ensureDashIndexedFile } from "./dash-remux.ts";
@@ -41,12 +36,12 @@ import {
   DiskWorkTracker,
 } from "./disk-work.ts";
 import {
-  extractInnertubeMembersOnlyReason,
   fetchInnertubeHints,
-  type HintedRange,
   type InnertubeMetaHints,
 } from "./innertube-hints.ts";
 import { assembleInvidiousVideoPayload, collectCaptions } from "./invidious-payload.ts";
+import { tryFastInnertubeDirect } from "./record-from-innertube.ts";
+import { buildResolvedFromYtDlp } from "./record-from-ytdlp.ts";
 import {
   type CaptionTrackRef,
   computeRepresentationRev,
@@ -69,19 +64,13 @@ import {
 } from "./stream-target.ts";
 import { withTimeoutNull } from "./with-timeout.ts";
 import {
-  applyDefaultAudioSelection,
-  deduplicateYtDlpFormats,
   extractUrlMeta,
   findMatchingYtDlpFormatId,
   getYtDlpFormatApproxSize,
   getYtDlpFormatExactClen,
-  isDirectDashFormat,
-  isDirectMuxedFormat,
   isYtDlpFormatDrc,
-  makeRangeKey,
   parseNumericItag,
   resolveAudioTrackMeta,
-  type ResolvedAudioTrackMeta,
   selectColdTier3Formats,
 } from "./ytdlp-formats.ts";
 import {
@@ -2356,343 +2345,16 @@ export class VideoResolver {
       : new Error(`Failed to resolve video ${videoId}`);
   }
 
-  private async tryFastInnertubeDirect(
+  private tryFastInnertubeDirect(
     videoId: string,
     origin: string,
     hintsPromise: Promise<InnertubeMetaHints>,
   ): Promise<ResolvedVideoRecord | null> {
-    const client: any = await this.innertubeProvider.getClient();
-    if (typeof client?.getBasicInfo !== "function") {
-      return null;
-    }
-
-    let info: any = null;
-    let usedClient = "";
-    const startMs = Date.now();
-
-    // Prefer VISIONOS first (no 60-second anonymous 403 cap; verified 206 across full multi-GB 4K60 VODs!),
-    // falling back to ANDROID_VR / IOS only if VISIONOS is unavailable.
-    for (const clientName of ["VISIONOS", "ANDROID_VR", "IOS"] as const) {
-      try {
-        const candidate: any = await withTimeoutNull(
-          client.getBasicInfo(videoId, { client: clientName }),
-          5000,
-        );
-        if (!candidate) continue;
-        if (candidate.playability_status?.status !== "OK") {
-          const membersOnlyReason = extractInnertubeMembersOnlyReason(candidate.playability_status);
-          if (membersOnlyReason) {
-            throw new YtDlpError(membersOnlyReason, "members_only", membersOnlyReason, null);
-          }
-          continue;
-        }
-        const af: any[] = candidate.streaming_data?.adaptive_formats || [];
-        const usable = af.filter(
-          (f: any) => f?.url && f?.init_range && f?.index_range && !f?.is_type_otf,
-        );
-        const hasV = usable.some((f: any) => f.has_video || String(f.mime_type || "").startsWith("video/"));
-        const hasA = usable.some((f: any) => f.has_audio || String(f.mime_type || "").startsWith("audio/"));
-        if (hasV && hasA) {
-          info = candidate;
-          usedClient = clientName;
-          break;
-        }
-      } catch (err) {
-        if (err instanceof YtDlpError && err.kind === "members_only") {
-          throw err;
-        }
-        const membersOnlyReason = extractInnertubeMembersOnlyReason((err as any)?.info);
-        if (membersOnlyReason) {
-          throw new YtDlpError(membersOnlyReason, "members_only", membersOnlyReason, null);
-        }
-        continue;
-      }
-    }
-
-    if (!info) return null;
-
-    const hints = await hintsPromise;
-    const basic = info.basic_info || {};
-    const durationSec = Math.max(1, Math.round(Number(basic.duration || hints.durationSec || 0)));
-    const targetsByFid = new Map<string, StreamTarget>();
-    const targetsByItag = new Map<number, StreamTarget>();
-    const adaptiveFormats: AdaptiveFormatOutput[] = [];
-    const recordGen = ++this.recordSeq;
-    let earliestExpireSec = Math.floor(Date.now() / 1000) + 6 * 3600;
-
-    const rawAdaptive: any[] = info.streaming_data?.adaptive_formats || [];
-    const seenFids = new Set<string>();
-    const fastAudioEntries: Array<{ out: AdaptiveFormatOutput; meta: ResolvedAudioTrackMeta }> = [];
-
-    for (const fmt of rawAdaptive) {
-      if (!fmt?.url || !fmt?.init_range || !fmt?.index_range || fmt?.is_type_otf) continue;
-      const mimeType = String(fmt.mime_type || "");
-      if (!mimeType.startsWith("video/") && !mimeType.startsWith("audio/")) continue;
-
-      const itag = Number(fmt.itag) || 0;
-      if (!itag) continue;
-
-      const meta = extractUrlMeta(fmt.url, durationSec);
-      const clen = Number(fmt.content_length) || meta.clen || 0;
-      if (meta.expireSec < earliestExpireSec) earliestExpireSec = meta.expireSec;
-
-      const fidParts = [String(itag)];
-      if (fmt.is_drc) fidParts.push("drc");
-      if (fmt.language) fidParts.push(String(fmt.language));
-      if (fmt.audio_track?.id) fidParts.push(String(fmt.audio_track.id));
-      let formatId = fidParts.join("-");
-      if (seenFids.has(formatId)) {
-        let suffix = seenFids.size;
-        while (seenFids.has(`${formatId}-${suffix}`)) {
-          suffix++;
-        }
-        formatId = `${formatId}-${suffix}`;
-      }
-      seenFids.add(formatId);
-
-      const isVideo = mimeType.startsWith("video/");
-      const baseContainer = mimeType.includes("webm") ? "webm" : "mp4";
-      const codecMatch = /codecs="([^"]+)"/.exec(mimeType);
-      const encoding = codecMatch ? codecMatch[1]! : "";
-      const initStr = `${fmt.init_range.start}-${fmt.init_range.end}`;
-      const indexStr = `${fmt.index_range.start}-${fmt.index_range.end}`;
-      const dashRanges: DashRangeIdentity = { init: initStr, index: indexStr };
-      const xtagsVal = meta.xtags || (typeof fmt.xtags === "string" ? fmt.xtags : null);
-      const lmtVal = String(fmt.last_modified_ms || meta.lmt || "0");
-      const revVal = computeRepresentationRev({ lmt: lmtVal, dashRanges });
-
-      const proxyUrl = buildProxyPlaybackUrl({
-        origin,
-        videoId,
-        formatId,
-        itag,
-        durSec: meta.durSec,
-        expireSec: meta.expireSec,
-        clen,
-        layout: formatDashLayoutKey(dashRanges),
-        rev: revVal,
-        xtags: xtagsVal,
-      });
-
-      const out: AdaptiveFormatOutput = {
-        index: indexStr,
-        init: initStr,
-        bitrate: String(Math.max(1000, Number(fmt.bitrate) || 128_000)),
-        url: proxyUrl,
-        itag: String(itag),
-        type: mimeType,
-        clen: String(clen),
-        lmt: lmtVal,
-        projectionType: String(fmt.projection_type || "RECTANGULAR"),
-        container: baseContainer,
-        encoding,
-      };
-
-      if (isVideo) {
-        const w = Number(fmt.width) || 0;
-        const h = Number(fmt.height) || 0;
-        const fps = Math.round(Number(fmt.fps) || 30);
-        if (w <= 0 || h <= 0) continue;
-        out.size = `${w}x${h}`;
-        out.fps = fps;
-        out.resolution = `${h}p`;
-        out.qualityLabel = fmt.quality_label || (fps > 30 ? `${h}p${fps}` : `${h}p`);
-        if (fmt.color_info) {
-          out.colorInfo = {
-            primaries: fmt.color_info.primaries,
-            transferCharacteristics: fmt.color_info.transfer_characteristics,
-            matrixCoefficients: fmt.color_info.matrix_coefficients,
-          };
-        }
-      } else {
-        out.audioQuality = String(fmt.audio_quality || inferAudioQuality(Number(fmt.bitrate) / 1000));
-        out.audioSampleRate = String(fmt.audio_sample_rate || 48000);
-        out.audioChannels = Number(fmt.audio_channels) || 2;
-        const audioMeta = resolveAudioTrackMeta({
-          language: fmt.language,
-          audioTrackId: fmt.audio_track?.id,
-          audioTrackDisplayName: fmt.audio_track?.display_name,
-          audioIsDefault: fmt.audio_track?.audio_is_default,
-          xtags: xtagsVal,
-          isDrc: fmt.is_drc,
-          isVb: fmt.is_vb,
-          isDescriptive: fmt.is_descriptive,
-          isDubbed: fmt.is_dubbed,
-          isAutoDubbed: fmt.is_auto_dubbed,
-          isSecondary: fmt.is_secondary,
-          isOriginal: fmt.is_original,
-        });
-        if (audioMeta.language) out.language = audioMeta.language;
-        if (audioMeta.audioTrackId) out.audioTrackId = audioMeta.audioTrackId;
-        if (audioMeta.audioRoles) out.audioRoles = audioMeta.audioRoles;
-        if (audioMeta.audioLabel) out.audioLabel = audioMeta.audioLabel;
-        fastAudioEntries.push({ out, meta: audioMeta });
-      }
-
-      adaptiveFormats.push(out);
-
-      const target: StreamTargetRemote = {
-        kind: "remote",
-        videoId,
-        formatId,
-        itag,
-        url: String(fmt.url),
-        mimeType: mimeType.split(";")[0]!.trim(),
-        clen,
-        dashRanges,
-        lmt: lmtVal,
-        rev: revVal,
-        xtags: xtagsVal,
-        expireSec: meta.expireSec,
-        httpHeaders: {},
-        tier: 1,
-        resolvedBy: "innertube",
-        isDrc: Boolean(fmt.is_drc),
-        recordGen,
-        resolvedAt: Date.now(),
-      };
-      targetsByFid.set(formatId, target);
-      if (!targetsByItag.has(itag) || !fmt.is_drc) {
-        targetsByItag.set(itag, target);
-      }
-    }
-
-    applyDefaultAudioSelection(fastAudioEntries);
-
-    // Legacy muxed streams (e.g. itag 18) if present
-    const formatStreams: Array<Record<string, unknown>> = [];
-    for (const fmt of (info.streaming_data?.formats || []) as any[]) {
-      if (!fmt?.url || !fmt?.width || !fmt?.height) continue;
-      const itag = Number(fmt.itag) || 18;
-      const mimeType = String(fmt.mime_type || 'video/mp4; codecs="avc1.42001E, mp4a.40.2"');
-      const meta = extractUrlMeta(fmt.url, durationSec);
-      const clen = Number(fmt.content_length) || meta.clen || 0;
-      const formatId = String(itag);
-      const lmtVal = String(fmt.last_modified_ms || meta.lmt || "0");
-      const revVal = computeRepresentationRev({ lmt: lmtVal });
-      const xtagsVal = meta.xtags || (typeof fmt.xtags === "string" ? fmt.xtags : null);
-
-      const proxyUrl = buildProxyPlaybackUrl({
-        origin,
-        videoId,
-        formatId,
-        itag,
-        durSec: meta.durSec,
-        expireSec: meta.expireSec,
-        clen,
-        rev: revVal,
-        xtags: xtagsVal,
-      });
-
-      formatStreams.push({
-        url: proxyUrl,
-        itag: String(itag),
-        type: mimeType,
-        quality: String(fmt.quality || "medium"),
-        bitrate: String(Number(fmt.bitrate) || 500_000),
-        fps: Math.round(Number(fmt.fps) || 30),
-        container: mimeType.includes("webm") ? "webm" : "mp4",
-        encoding: "avc1",
-        resolution: `${fmt.height}p`,
-        qualityLabel: String(fmt.quality_label || `${fmt.height}p`),
-        size: `${fmt.width}x${fmt.height}`,
-      });
-
-      const target: StreamTargetRemote = {
-        kind: "remote",
-        videoId,
-        formatId,
-        itag,
-        url: String(fmt.url),
-        mimeType: mimeType.split(";")[0]!.trim(),
-        clen,
-        lmt: lmtVal,
-        rev: revVal,
-        xtags: xtagsVal,
-        expireSec: meta.expireSec,
-        httpHeaders: {},
-        tier: 1,
-        resolvedBy: "innertube",
-        isDrc: Boolean(fmt.is_drc),
-        recordGen,
-        resolvedAt: Date.now(),
-      };
-      targetsByFid.set(formatId, target);
-      targetsByItag.set(itag, target);
-    }
-
-    // Merge captions from basic_info + hints
-    const captions: CaptionTrackRef[] = [...hints.captions];
-    const seenCap = new Set(captions.map((c) => `${c.languageCode}:${c.label}`));
-    for (const c of (info.captions?.caption_tracks || []) as any[]) {
-      if (!c?.base_url) continue;
-      const label = textOf(c.name) || String(c.language_code || "Unknown");
-      const lang = String(c.language_code || "en");
-      const key = `${lang}:${label}`;
-      if (!seenCap.has(key)) {
-        seenCap.add(key);
-        captions.push({ label, languageCode: lang, url: String(c.base_url) });
-      }
-    }
-
-    // Merge storyboards if hints didn't have them
-    let storyboards = hints.storyboards;
-    if (storyboards.length === 0 && Array.isArray(info.storyboards?.boards)) {
-      storyboards = info.storyboards.boards.map((b: any) => ({
-        template_url: String(b.template_url || ""),
-        thumbnail_width: Number(b.thumbnail_width) || 160,
-        thumbnail_height: Number(b.thumbnail_height) || 90,
-        thumbnail_count: Number(b.thumbnail_count) || 0,
-        interval: Number(b.interval) || 0,
-        columns: Number(b.columns) || 5,
-        rows: Number(b.rows) || 5,
-      }));
-    }
-
-    const payload = assembleInvidiousVideoPayload({
-      videoId,
-      origin,
-      title: String(basic.title || hints.title || ""),
-      description: String(hints.description || basic.short_description || ""),
-      durationSec,
-      author: String(basic.author || hints.author || ""),
-      authorId: String(basic.channel_id || hints.authorId || ""),
-      viewCount: Number(basic.view_count ?? hints.viewCount ?? 0),
-      likeCount: Number(basic.like_count ?? hints.likeCount ?? 0),
-      published: hints.published ?? Math.floor(Date.now() / 1000),
-      subCountText: hints.subCountText,
-      genre: String(basic.category || hints.genre || ""),
-      isFamilyFriendly: basic.is_family_safe !== false && hints.isFamilyFriendly,
-      isListed: hints.isListed ?? !basic.is_unlisted,
-      hints,
-      adaptiveFormats,
-      formatStreams,
-      captions,
+    return tryFastInnertubeDirect(videoId, origin, hintsPromise, {
+      innertubeProvider: this.innertubeProvider,
+      logger: this.logger,
+      nextRecordGen: () => ++this.recordSeq,
     });
-
-    this.logger.info("Fast IPv4 InnerTube resolved video", {
-      videoId,
-      client: usedClient,
-      adaptiveFormats: adaptiveFormats.length,
-      elapsedMs: Date.now() - startMs,
-    });
-
-    return {
-      videoId,
-      origin,
-      tier: 1,
-      resolvedBy: "innertube",
-      resolvedAt: Date.now(),
-      expiresAt: earliestExpireSec * 1000,
-      recordGen,
-      payload,
-      adaptiveFormats,
-      durationSec,
-      targetsByFid,
-      targetsByItag,
-      captions,
-      storyboards,
-    };
   }
 
   private fetchInnertubeHints(videoId: string, origin: string): Promise<InnertubeMetaHints> {
@@ -2703,300 +2365,18 @@ export class VideoResolver {
     });
   }
 
-  private async buildResolvedFromYtDlp(
+  private buildResolvedFromYtDlp(
     videoId: string,
     origin: string,
     ytInfo: YtDlpVideoInfo,
     hints: InnertubeMetaHints,
     tier: 1 | 2,
   ): Promise<ResolvedVideoRecord> {
-    const durationSec = Math.max(1, Math.round(ytInfo.duration || 0));
-    const allFormats = ytInfo.formats || [];
-    const directDash = deduplicateYtDlpFormats(allFormats.filter(isDirectDashFormat));
-    const directMuxed = deduplicateYtDlpFormats(allFormats.filter(isDirectMuxedFormat));
-
-    const targetsByFid = new Map<string, StreamTarget>();
-    const targetsByItag = new Map<number, StreamTarget>();
-    const adaptiveFormats: AdaptiveFormatOutput[] = [];
-    const recordGen = ++this.recordSeq;
-    let earliestExpireSec = Math.floor(Date.now() / 1000) + 6 * 3600;
-
-    // Resolve DASH init/index ranges: prefer InnerTube hints, probe container header over IPv4
-    // for missing formats within a bounded overall probing budget (15s) to prevent tail stalls.
-    const probeDeadline = Date.now() + 15_000;
-    const rangeTasks = directDash.map(async (fmt) => {
-      const itag = parseNumericItag(fmt.format_id, fmt.url);
-      const isDrcFormat = fmt.format_id.includes("drc") || (fmt.format_note || "").includes("DRC");
-      const mimeType = buildMimeTypeFromYtDlp(fmt);
-      const isVideo = mimeType.startsWith("video/");
-
-      const fmtMeta = extractUrlMeta(fmt.url, durationSec);
-      const fmtClen = fmtMeta.clen || Number(fmt.filesize || 0);
-      const audioMeta = isVideo
-        ? null
-        : resolveAudioTrackMeta({
-            language: fmt.language,
-            languagePreference: fmt.language_preference,
-            formatId: fmt.format_id,
-            formatNote: fmt.format_note,
-            xtags: fmtMeta.xtags,
-            isDrc: isDrcFormat,
-          });
-      const isDrc = audioMeta?.isDrc ?? isDrcFormat;
-      const exactHint = hints.rangesByKey.get(
-        makeRangeKey(itag, isDrc, audioMeta?.language, audioMeta?.rangeVariant),
-      );
-      const itagHint = hints.rangesByItag.get(itag);
-      const hintMatchesLayout = (h: HintedRange | undefined): h is HintedRange => {
-        if (!h) return false;
-        if (h.isDrc !== undefined && h.isDrc !== isDrc) return false;
-        if (h.clen && fmtClen > 0 && h.clen !== fmtClen) return false;
-        if (h.lmt && fmtMeta.lmt !== "0" && h.lmt !== fmtMeta.lmt) return false;
-        return true;
-      };
-
-      let ranges: DashByteRanges | null =
-        (hintMatchesLayout(exactHint) ? exactHint : null) ||
-        (!isDrc && !audioMeta?.language && !audioMeta?.rangeVariant && hintMatchesLayout(itagHint)
-          ? itagHint
-          : null);
-
-      if (!ranges && fmt.url && Date.now() < probeDeadline) {
-        const remainingMs = probeDeadline - Date.now();
-        if (remainingMs > 500) {
-          try {
-            ranges = await this.probeSemaphore.run(async () => {
-              if (Date.now() >= probeDeadline) return null;
-              try {
-                return await probeRemoteDashRanges(fmt.url!, mimeType, this.fetchRaw, fmt.http_headers);
-              } catch {
-                return null;
-              }
-            }, remainingMs);
-          } catch {
-            ranges = null;
-          }
-        }
-      }
-
-      return { fmt, itag, mimeType, ranges, audioMeta };
+    return buildResolvedFromYtDlp(videoId, origin, ytInfo, hints, tier, {
+      probeSemaphore: this.probeSemaphore,
+      fetchRaw: this.fetchRaw,
+      nextRecordGen: () => ++this.recordSeq,
     });
-
-    const probedFormats = await Promise.all(rangeTasks);
-    const ytdlpAudioEntries: Array<{ out: AdaptiveFormatOutput; meta: ResolvedAudioTrackMeta }> = [];
-
-    for (const { fmt, itag, mimeType, ranges, audioMeta } of probedFormats) {
-      if (!fmt.url || !ranges) continue;
-
-      const meta = extractUrlMeta(fmt.url, durationSec);
-      const exactClen = meta.clen || Number(fmt.filesize || 0);
-      const approxSize = exactClen || Number(fmt.filesize_approx || 0);
-      const dashRanges: DashRangeIdentity = {
-        init: ranges.init,
-        index: ranges.index,
-        ...(ranges.initHash ? { initHash: ranges.initHash } : {}),
-        ...(ranges.indexHash ? { indexHash: ranges.indexHash } : {}),
-      };
-      if (meta.expireSec < earliestExpireSec) {
-        earliestExpireSec = meta.expireSec;
-      }
-
-      const revVal = computeRepresentationRev({ lmt: meta.lmt, dashRanges });
-
-      const proxyUrl = buildProxyPlaybackUrl({
-        origin,
-        videoId,
-        formatId: fmt.format_id,
-        itag,
-        durSec: meta.durSec,
-        expireSec: meta.expireSec,
-        clen: exactClen,
-        layout: formatDashLayoutKey(dashRanges),
-        rev: revVal,
-        xtags: meta.xtags,
-      });
-
-      const isVideo = mimeType.startsWith("video/");
-      const bitrateBps = Math.max(
-        1000,
-        Math.round((fmt.tbr || fmt.vbr || fmt.abr || (approxSize > 0 ? (approxSize * 8) / (durationSec * 1000) : 128)) * 1000),
-      );
-      const baseContainer = mimeType.includes("webm") ? "webm" : "mp4";
-      const encoding = isVideo ? (fmt.vcodec || "") : (fmt.acodec || "");
-
-      const out: AdaptiveFormatOutput = {
-        index: ranges.index,
-        init: ranges.init,
-        bitrate: String(bitrateBps),
-        url: proxyUrl,
-        itag: String(itag),
-        type: mimeType,
-        // Keep filesize_approx strictly out of authoritative clen ("0" when exact length is unknown)
-        clen: String(exactClen),
-        lmt: meta.lmt,
-        projectionType: hints.projectionByItag.get(itag) || "RECTANGULAR",
-        container: baseContainer,
-        encoding,
-      };
-
-      if (isVideo) {
-        const w = Number(fmt.width) || 0;
-        const h = Number(fmt.height) || 0;
-        const fps = Math.round(Number(fmt.fps) || 30);
-        if (w <= 0 || h <= 0) continue;
-        out.size = `${w}x${h}`;
-        out.fps = fps;
-        out.resolution = `${h}p`;
-        out.qualityLabel = fps > 30 ? `${h}p${fps}` : `${h}p`;
-        const colorInfo = hints.colorByItag.get(itag);
-        if (colorInfo) out.colorInfo = colorInfo;
-      } else {
-        out.audioQuality = inferAudioQuality(fmt.abr || fmt.tbr, fmt.format_note);
-        out.audioSampleRate = String(fmt.asr || 48000);
-        out.audioChannels = Number(fmt.audio_channels) || 2;
-        if (audioMeta?.language) out.language = audioMeta.language;
-        if (audioMeta?.audioTrackId) out.audioTrackId = audioMeta.audioTrackId;
-        if (audioMeta?.audioRoles) out.audioRoles = audioMeta.audioRoles;
-        if (audioMeta?.audioLabel) out.audioLabel = audioMeta.audioLabel;
-        if (audioMeta) ytdlpAudioEntries.push({ out, meta: audioMeta });
-      }
-
-      adaptiveFormats.push(out);
-
-      const target: StreamTargetRemote = {
-        kind: "remote",
-        videoId,
-        formatId: fmt.format_id,
-        itag,
-        url: fmt.url,
-        mimeType: mimeType.split(";")[0]!.trim(),
-        clen: exactClen,
-        approxSize: approxSize > 0 ? approxSize : undefined,
-        dashRanges,
-        lmt: meta.lmt,
-        rev: revVal,
-        xtags: meta.xtags,
-        expireSec: meta.expireSec,
-        httpHeaders: fmt.http_headers || {},
-        tier,
-        resolvedBy: "ytdlp",
-        ytDlpFormatId: fmt.format_id,
-        isDrc: isYtDlpFormatDrc(fmt),
-        recordGen,
-        resolvedAt: Date.now(),
-      };
-      targetsByFid.set(fmt.format_id, target);
-      if (itag > 0 && (!targetsByItag.has(itag) || !fmt.format_id.includes("drc"))) {
-        targetsByItag.set(itag, target);
-      }
-    }
-
-    applyDefaultAudioSelection(ytdlpAudioEntries);
-
-    // Legacy muxed streams (e.g. itag 18)
-    const formatStreams: Array<Record<string, unknown>> = [];
-    for (const fmt of directMuxed) {
-      if (!fmt.url || !fmt.width || !fmt.height) continue;
-      const itag = parseNumericItag(fmt.format_id, fmt.url);
-      const mimeType = buildMimeTypeFromYtDlp(fmt);
-      const meta = extractUrlMeta(fmt.url, durationSec);
-      const exactClen = meta.clen || Number(fmt.filesize || 0);
-      const approxSize = exactClen || Number(fmt.filesize_approx || 0);
-      const revVal = computeRepresentationRev({ lmt: meta.lmt });
-      const proxyUrl = buildProxyPlaybackUrl({
-        origin,
-        videoId,
-        formatId: fmt.format_id,
-        itag,
-        durSec: meta.durSec,
-        expireSec: meta.expireSec,
-        clen: exactClen,
-        rev: revVal,
-        xtags: meta.xtags,
-      });
-
-      const fps = Math.round(Number(fmt.fps) || 30);
-      formatStreams.push({
-        url: proxyUrl,
-        itag: String(itag),
-        type: mimeType,
-        quality: "medium",
-        bitrate: String(Math.round((fmt.tbr || 500) * 1000)),
-        fps,
-        container: fmt.ext || "mp4",
-        encoding: fmt.vcodec || "avc1",
-        resolution: `${fmt.height}p`,
-        qualityLabel: `${fmt.height}p`,
-        size: `${fmt.width}x${fmt.height}`,
-      });
-
-      const target: StreamTargetRemote = {
-        kind: "remote",
-        videoId,
-        formatId: fmt.format_id,
-        itag,
-        url: fmt.url,
-        mimeType: mimeType.split(";")[0]!.trim(),
-        clen: exactClen,
-        approxSize: approxSize > 0 ? approxSize : undefined,
-        lmt: meta.lmt,
-        rev: revVal,
-        xtags: meta.xtags,
-        expireSec: meta.expireSec,
-        httpHeaders: fmt.http_headers || {},
-        tier,
-        resolvedBy: "ytdlp",
-        ytDlpFormatId: fmt.format_id,
-        isDrc: isYtDlpFormatDrc(fmt),
-        recordGen,
-        resolvedAt: Date.now(),
-      };
-      targetsByFid.set(fmt.format_id, target);
-      if (itag > 0) targetsByItag.set(itag, target);
-    }
-
-    // Captions: merge yt-dlp subtitles with InnerTube captions
-    const captions = collectCaptions(ytInfo, hints);
-
-    const payload = assembleInvidiousVideoPayload({
-      videoId,
-      origin,
-      title: ytInfo.title || "",
-      description: ytInfo.description || "",
-      durationSec,
-      author: ytInfo.channel || ytInfo.uploader || "",
-      authorId: ytInfo.channel_id || "",
-      viewCount: Number(ytInfo.view_count) || 0,
-      likeCount: Number(ytInfo.like_count) || 0,
-      published: parseUploadDateToUnixSec(ytInfo.upload_date, ytInfo.timestamp),
-      subCountText:
-        hints.subCountText ||
-        (ytInfo.channel_follower_count ? formatCompactCount(ytInfo.channel_follower_count) : ""),
-      genre: ytInfo.categories?.[0] || hints.genre || "",
-      isFamilyFriendly: (ytInfo.age_limit ?? 0) < 18 && hints.isFamilyFriendly,
-      isListed: ytInfo.availability !== "unlisted",
-      hints,
-      adaptiveFormats,
-      formatStreams,
-      captions,
-    });
-
-    return {
-      videoId,
-      origin,
-      tier,
-      resolvedBy: "ytdlp",
-      resolvedAt: Date.now(),
-      expiresAt: earliestExpireSec * 1000,
-      recordGen,
-      payload,
-      adaptiveFormats,
-      durationSec,
-      targetsByFid,
-      targetsByItag,
-      captions,
-      storyboards: hints.storyboards,
-    };
   }
 
   private async buildResolvedFromEphemeralBuffer(
