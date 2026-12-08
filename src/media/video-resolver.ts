@@ -1,12 +1,8 @@
-import fs from "node:fs";
 import type { AppConfig } from "../config.ts";
 import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
 import { Semaphore, TtlLruCache } from "../cache/memory-cache.ts";
-import {
-  type EphemeralEntryMeta,
-  type EphemeralStore,
-} from "../cache/ephemeral-store.ts";
+import { type EphemeralStore } from "../cache/ephemeral-store.ts";
 import type { AnonymousInnertubeProvider } from "../innertube/client.ts";
 import {
   buildStoryboardWebVtt,
@@ -20,11 +16,6 @@ import {
   createColdTier3State,
   downloadWithAuthFallback,
 } from "./cold-tier3.ts";
-import {
-  computeFileRangeSha256,
-  MAX_DASH_HEADER_PROBE_BYTES,
-  probeLocalFileDashRanges,
-} from "./container-probe.ts";
 import { ensureDashIndexedFile } from "./dash-remux.ts";
 import {
   type ActiveProgressiveEntry,
@@ -43,9 +34,7 @@ import {
 } from "./recovery-identity.ts";
 import {
   attachProgressiveBinding,
-  cleanupCancelledProgressiveHandle,
   findCompatibleActiveProgressive,
-  startProgressiveRecoveryAttempt,
 } from "./recovery-progressive.ts";
 import {
   createRemoteRecoveryState,
@@ -53,15 +42,17 @@ import {
   runRemotePhase,
 } from "./recovery-remote.ts";
 import {
+  attachVerifiedLocalHashes,
+  createTier3RecoveryState,
+  findAndReuseValidLocal,
+  runTier3Phase,
+} from "./recovery-tier3.ts";
+import {
   type CaptionTrackRef,
-  computeRepresentationRev,
-  type DashRangeIdentity,
   type ExpectedTargetIdentity,
   findStreamTargetInRecord,
-  formatDashLayoutKey,
   hasCompleteDashPair,
   MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES,
-  parseRangeBounds,
   type PlaybackMetrics,
   type PlaybackTier,
   type RequestedRangeInfo,
@@ -71,10 +62,8 @@ import {
   type StreamTargetProgressive,
   type StreamTargetRemote,
 } from "./stream-target.ts";
-import { findMatchingYtDlpFormatId } from "./ytdlp-formats.ts";
 import {
   assertValidVideoId,
-  type ProgressiveDownloadHandle,
   YtDlpError,
   type YtDlpRunner,
   type YtDlpVideoInfo,
@@ -107,65 +96,6 @@ export {
   findMatchingYtDlpFormatId,
   selectColdTier3Formats,
 } from "./ytdlp-formats.ts";
-
-function doesLocalFileMatchDashRanges(
-  filePath: string,
-  mimeType: string,
-  expected: DashRangeIdentity | undefined,
-): boolean {
-  if (!expected) return true;
-  const expectedInit = parseRangeBounds(expected.init);
-  const expectedIndex = parseRangeBounds(expected.index);
-  if (!expectedInit || !expectedIndex) return false;
-
-  const neededHeaderRead = Math.min(
-    MAX_DASH_HEADER_PROBE_BYTES,
-    Math.max(65536, Math.max(expectedInit.end, expectedIndex.end) + 1),
-  );
-  const probed = probeLocalFileDashRanges(
-    filePath,
-    mimeType,
-    neededHeaderRead,
-    expectedIndex.start,
-  );
-  if (!probed || probed.init !== expected.init || probed.index !== expected.index) {
-    return false;
-  }
-  if (expected.initHash) {
-    const actualInitHash = computeFileRangeSha256(filePath, expectedInit.start, expectedInit.end);
-    if (!actualInitHash || actualInitHash !== expected.initHash) {
-      return false;
-    }
-  }
-  if (expected.indexHash) {
-    const actualIndexHash = computeFileRangeSha256(filePath, expectedIndex.start, expectedIndex.end);
-    if (!actualIndexHash || actualIndexHash !== expected.indexHash) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function attachVerifiedLocalHashes(
-  filePath: string,
-  ranges: DashRangeIdentity | undefined,
-): DashRangeIdentity | undefined {
-  if (!ranges) return undefined;
-  const initB = parseRangeBounds(ranges.init);
-  const indexB = parseRangeBounds(ranges.index);
-  const initHash =
-    ranges.initHash ??
-    (initB ? computeFileRangeSha256(filePath, initB.start, initB.end) ?? undefined : undefined);
-  const indexHash =
-    ranges.indexHash ??
-    (indexB ? computeFileRangeSha256(filePath, indexB.start, indexB.end) ?? undefined : undefined);
-  return {
-    init: ranges.init,
-    index: ranges.index,
-    ...(initHash ? { initHash } : {}),
-    ...(indexHash ? { indexHash } : {}),
-  };
-}
 
 function rebindRecordOrigin(record: ResolvedVideoRecord, origin: string): ResolvedVideoRecord {
   const fromOrigin = record.origin;
@@ -236,10 +166,10 @@ export class VideoResolver {
   private readonly diskWork: DiskWorkTracker;
   private readonly remoteRecoveryState = createRemoteRecoveryState();
   private readonly tier3RecoveryInflight = new Map<string, Promise<StreamTarget | null>>();
+  private readonly tier3RecoveryState = createTier3RecoveryState();
   private readonly coldTier3State = createColdTier3State();
   private readonly probeSemaphore = new Semaphore(6, 256);
   private readonly hintsSemaphore = new Semaphore(8, 256);
-  private readonly tier3Semaphore = new Semaphore(2, 256);
   private recordSeq = 0;
   private resolveSeq = 0;
   private readonly metrics: PlaybackMetrics = {
@@ -644,62 +574,7 @@ export class VideoResolver {
   }
 
   private findAndReuseValidLocal(ctx: MidPlaybackRecoveryContext): StreamTargetLocal | null {
-    const candidates = this.ephemeralStore.findEntriesForVideo(ctx.videoId);
-    for (const entry of candidates) {
-      const matchesLogicalFid =
-        entry.meta?.formatId === ctx.cacheFormatId ||
-        (!entry.meta?.formatId && entry.key === ctx.legacyStoreKey) ||
-        entry.key === ctx.baseStoreKey;
-      if (!matchesLogicalFid) continue;
-      if (ctx.failedTarget.clen > 0 && entry.size !== ctx.failedTarget.clen) {
-        // Only discard if this exact immutable representation key is corrupt on disk
-        if (entry.key === ctx.baseStoreKey) {
-          this.ephemeralStore.deleteByKey(entry.key);
-        }
-        continue;
-      }
-      if (ctx.failedTarget.rev && entry.meta?.rev !== ctx.failedTarget.rev) {
-        continue;
-      }
-      if (ctx.failedTarget.xtags && entry.meta?.xtags !== ctx.failedTarget.xtags) {
-        continue;
-      }
-      if (ctx.failedLayout && entry.meta?.layout && entry.meta.layout !== ctx.failedLayout) {
-        continue;
-      }
-      if (
-        !doesLocalFileMatchDashRanges(
-          entry.filePath,
-          ctx.failedTarget.mimeType,
-          ctx.failedTarget.dashRanges,
-        )
-      ) {
-        if (entry.key === ctx.baseStoreKey) {
-          this.ephemeralStore.deleteByKey(entry.key);
-        }
-        continue;
-      }
-      // Restore accurate MIME type (startup disk scan labels .webm audio as video/webm)
-      entry.mimeType = ctx.failedTarget.mimeType;
-      const verifiedRanges = attachVerifiedLocalHashes(entry.filePath, ctx.failedTarget.dashRanges);
-      const targetRev =
-        entry.meta?.rev ??
-        ctx.failedTarget.rev ??
-        computeRepresentationRev({ lmt: ctx.failedTarget.lmt, dashRanges: verifiedRanges });
-      return this.promoteToLocalTarget(
-        ctx.videoId,
-        ctx.cacheFormatId,
-        ctx.itag,
-        entry.filePath,
-        entry.key,
-        ctx.failedTarget.mimeType,
-        verifiedRanges,
-        targetRev,
-        entry.meta?.xtags ?? ctx.failedTarget.xtags ?? null,
-        ctx.failedTarget,
-      );
-    }
-    return null;
+    return findAndReuseValidLocal(ctx, this.ephemeralStore, this.cache);
   }
 
   private runRemotePhase(ctx: MidPlaybackRecoveryContext): Promise<RemoteRecoveryOutcome> {
@@ -718,788 +593,30 @@ export class VideoResolver {
     });
   }
 
-  private async runTier3Phase(
+  private runTier3Phase(
     ctx: MidPlaybackRecoveryContext,
     remoteOutcome: RemoteRecoveryOutcome,
   ): Promise<StreamTarget | null> {
-    if (this.diskWork.isStopped()) return null;
-
-    const recheckLocalPre = this.findAndReuseValidLocal(ctx);
-    if (recheckLocalPre) return recheckLocalPre;
-    const recheckProgPre = this.findCompatibleActiveProgressive(ctx);
-    if (recheckProgPre) return this.attachProgressiveBinding(ctx, recheckProgPre);
-
-    if (
-      ctx.failedTarget.tier3CooldownUntil &&
-      Date.now() < ctx.failedTarget.tier3CooldownUntil
-    ) {
-      this.logger.debug("Skipping Tier 3 mid-playback buffer during cooldown", {
-        videoId: ctx.videoId,
-        formatId: ctx.cacheFormatId,
-      });
-      return null;
-    }
-
-    const maxCacheBytes = this.config.playback.ephemeralBuffer.maxCacheBytes;
-    const sizeEstimate = ctx.failedTarget.clen || ctx.failedTarget.approxSize || 0;
-    if (sizeEstimate > 0 && sizeEstimate > maxCacheBytes) {
-      this.logger.warn("Skipping Tier 3 mid-playback buffer: stream exceeds maxCacheBytes", {
-        videoId: ctx.videoId,
-        formatId: ctx.cacheFormatId,
-        sizeEstimate,
-        maxCacheBytes,
-      });
-      ctx.failedTarget.tier3CooldownUntil = Date.now() + 5 * 60_000;
-      return null;
-    }
-
-    // Verify the real yt-dlp format_id selector per auth mode (never blindly pass synthetic
-    // InnerTube IDs, and never let a signed-in mismatch discard a verified anonymous selector)
-    const authEnabled = this.config.playback.authFallback.enabled;
-    const anonState = remoteOutcome.anonSelector;
-    const authState = remoteOutcome.authSelector;
-
-    let primaryAttempt: { useAuth: boolean; selector: string } | null = null;
-    let fallbackAttempt: { useAuth: boolean; selector?: string } | null = null;
-    let selectorLookupTimedOut = false;
-
-    if (ctx.failedTarget.tier === 2 && authEnabled) {
-      if (authState.status === "matched") {
-        primaryAttempt = { useAuth: true, selector: authState.selector };
-      } else if (authState.status === "unchecked") {
-        if (authState.selector) {
-          primaryAttempt = { useAuth: true, selector: authState.selector };
-        } else {
-          const sel = await this.resolveYtDlpFormatIdForMode(ctx.videoId, ctx.failedTarget, true);
-          if (sel === "timeout") {
-            selectorLookupTimedOut = true;
-          } else if (sel) {
-            primaryAttempt = { useAuth: true, selector: sel };
-          }
-        }
-      }
-    } else if (anonState.status === "matched") {
-      primaryAttempt = { useAuth: false, selector: anonState.selector };
-      if (authEnabled && authState.status !== "unmatched") {
-        fallbackAttempt = {
-          useAuth: true,
-          selector: authState.status === "matched" ? authState.selector : undefined,
-        };
-      }
-    } else if (authEnabled && authState.status === "matched") {
-      // Prefer a freshly matched signed-in selector over an unchecked cached anonymous one,
-      // and allow falling back to anonymous if unchecked and verified after a retryable failure
-      primaryAttempt = { useAuth: true, selector: authState.selector };
-      if (anonState.status === "unchecked") {
-        fallbackAttempt = { useAuth: false };
-      }
-    } else if (anonState.status === "unmatched") {
-      // Anon was checked and unmatched, and auth did not match -> skip Tier 3
-    } else if (anonState.selector) {
-      if (authState.status === "unmatched") {
-        const verifiedAnon = await this.resolveYtDlpFormatIdForMode(
-          ctx.videoId,
-          ctx.failedTarget,
-          false,
-        );
-        if (verifiedAnon === "timeout") {
-          selectorLookupTimedOut = true;
-        } else if (verifiedAnon) {
-          primaryAttempt = { useAuth: false, selector: verifiedAnon };
-        }
-      } else {
-        primaryAttempt = { useAuth: false, selector: anonState.selector };
-        if (authEnabled) {
-          fallbackAttempt = { useAuth: true };
-        }
-      }
-    } else if (authState.status !== "unmatched") {
-      const resolved = await this.resolveYtDlpFormatIdForTarget(ctx.videoId, ctx.failedTarget);
-      if (resolved === "timeout") {
-        selectorLookupTimedOut = true;
-      } else if (resolved) {
-        primaryAttempt = resolved;
-        if (!resolved.useAuth && authEnabled) {
-          fallbackAttempt = { useAuth: true };
-        }
-      }
-    }
-
-    if (selectorLookupTimedOut) {
-      this.logger.warn(
-        "Skipping Tier 3 mid-playback buffer after yt-dlp extraction timeout",
-        { videoId: ctx.videoId, formatId: ctx.cacheFormatId, itag: ctx.itag },
-      );
-      return null;
-    }
-
-    if (!primaryAttempt) {
-      this.logger.warn(
-        "Skipping Tier 3 mid-playback buffer: no byte-compatible yt-dlp format matched track",
-        {
-          videoId: ctx.videoId,
-          formatId: ctx.cacheFormatId,
-          itag: ctx.itag,
-          clen: ctx.failedTarget.clen,
-        },
-      );
-      ctx.failedTarget.tier3CooldownUntil = Date.now() + 60_000;
-      return null;
-    }
-    const ytDlpSelector = primaryAttempt.selector;
-
-    const ext = ctx.failedTarget.mimeType.includes("webm")
-      ? "webm"
-      : ctx.failedTarget.mimeType.startsWith("audio/")
-        ? "m4a"
-        : "mp4";
-
-    // Synchronously claim an exclusive destination path before any await so concurrent
-    // writers across different generations NEVER target the same path on disk.
-    const { storageFormatId, outPath, storeKey, releaseClaim } = this.diskWork.claimUniqueDestination(
-      ctx.videoId,
-      ctx.baseStorageFormatId,
-      ext,
-    );
-    const reserveKey = `${storeKey}:w${this.diskWork.nextWriterSeq()}`;
-    let claimOwnedByBackground = false;
-
-    try {
-      // Compute how many initial bytes must be written AND verified before serving 206 progressive.
-      // We NEVER serve unverified bytes:
-      // - Non-DASH tracks carrying `rev`/`xtags` skip progressive so exact completed size is verified first.
-      // - DASH tracks whose index sits beyond MAX_DASH_HEADER_PROBE_BYTES (2 MiB) also use completed fallback.
-      let startupVerifyBytes = 1;
-      let canVerifyProgressively =
-        ctx.failedTarget.clen > 0 &&
-        typeof this.ytDlp.startProgressiveDownload === "function" &&
-        (Boolean(ctx.failedTarget.dashRanges) || (!ctx.failedTarget.rev && !ctx.failedTarget.xtags));
-      if (canVerifyProgressively && ctx.failedTarget.dashRanges) {
-        const initB = parseRangeBounds(ctx.failedTarget.dashRanges.init);
-        const indexB = parseRangeBounds(ctx.failedTarget.dashRanges.index);
-        if (!initB || !indexB) {
-          canVerifyProgressively = false;
-        } else {
-          const requiredBytes = Math.max(initB.end, indexB.end) + 1;
-          if (requiredBytes > MAX_DASH_HEADER_PROBE_BYTES || requiredBytes > ctx.failedTarget.clen) {
-            canVerifyProgressively = false;
-          } else {
-            startupVerifyBytes = requiredBytes;
-          }
-        }
-      }
-
-      // Progressive streaming path: ONLY when `clen` is strictly authoritative exact AND full
-      // init+index verification can complete within startupVerifyBytes BEFORE serving a single byte!
-      if (canVerifyProgressively) {
-        let releasePermit: () => void;
-        try {
-          releasePermit = await this.tier3Semaphore.acquirePermit(5_000);
-        } catch {
-          this.logger.warn("Skipping Tier 3 progressive buffer: concurrent Tier 3 slots busy", {
-            videoId: ctx.videoId,
-            formatId: ctx.cacheFormatId,
-          });
-          return null;
-        }
-        let permitOwnedByBackground = false;
-        let reservationActive = false;
-        this.ephemeralStore.pin(storeKey);
-
-        try {
-          if (this.diskWork.isStopped()) return null;
-
-          const recheckLocal = this.findAndReuseValidLocal(ctx);
-          if (recheckLocal) {
-            return recheckLocal;
-          }
-          const recheckProgressive = this.findCompatibleActiveProgressive(ctx);
-          if (recheckProgressive) {
-            return this.attachProgressiveBinding(ctx, recheckProgressive);
-          }
-
-          if (!this.ephemeralStore.reserveBytes(reserveKey, ctx.failedTarget.clen)) {
-            this.logger.warn(
-              "Skipping Tier 3 progressive buffer: insufficient shared ephemeral disk budget",
-              {
-                videoId: ctx.videoId,
-                formatId: ctx.cacheFormatId,
-                clen: ctx.failedTarget.clen,
-                maxCacheBytes,
-              },
-            );
-            return null;
-          }
-          reservationActive = true;
-
-          const progressiveAttempt = {
-            outPath,
-            storeKey,
-            storageFormatId,
-            reserveKey,
-            maxCacheBytes,
-            startupVerifyBytes,
-          };
-
-          let handle: ProgressiveDownloadHandle;
-          try {
-            handle = await this.startProgressiveRecoveryAttempt(
-              ctx,
-              primaryAttempt.useAuth,
-              primaryAttempt.selector,
-              progressiveAttempt,
-            );
-          } catch (firstErr) {
-            const isLayoutErr =
-              firstErr instanceof Error && firstErr.name === "LayoutMismatchError";
-            const isBudgetErr =
-              firstErr instanceof Error && firstErr.name === "BudgetExceededError";
-            const isTimeoutErr = firstErr instanceof YtDlpError && firstErr.kind === "timeout";
-            if (
-              !this.diskWork.isStopped() &&
-              !isLayoutErr &&
-              !isBudgetErr &&
-              !isTimeoutErr &&
-              fallbackAttempt
-            ) {
-              const retryAttempt = await this.resolveVerifiedFallbackAttempt(ctx, fallbackAttempt);
-              if (!retryAttempt) {
-                throw firstErr;
-              }
-              handle = await this.startProgressiveRecoveryAttempt(
-                ctx,
-                retryAttempt.useAuth,
-                retryAttempt.selector,
-                progressiveAttempt,
-              );
-            } else {
-              throw firstErr;
-            }
-          }
-
-          if (this.diskWork.isStopped()) {
-            await this.cleanupCancelledProgressiveHandle(
-              handle,
-              "Server shutting down",
-              outPath,
-              storeKey,
-            );
-            return null;
-          }
-
-          const verifiedDashRanges = attachVerifiedLocalHashes(
-            handle.getReadablePath(),
-            ctx.failedTarget.dashRanges,
-          );
-          const targetRev =
-            ctx.failedTarget.rev ??
-            computeRepresentationRev({ lmt: ctx.failedTarget.lmt, dashRanges: verifiedDashRanges });
-          const targetXtags = ctx.failedTarget.xtags ?? null;
-          const activeEntry: ActiveProgressiveEntry = {
-            videoId: ctx.videoId,
-            logicalFormatId: ctx.cacheFormatId,
-            handle,
-            storeKey,
-            storageFormatId,
-            expectedSize: ctx.failedTarget.clen,
-            mimeType: ctx.failedTarget.mimeType,
-            dashRanges: verifiedDashRanges,
-            rev: targetRev,
-            xtags: targetXtags,
-            bindings: [],
-          };
-          this.diskWork.setActiveProgressive(storeKey, activeEntry);
-          const progressiveTarget = this.attachProgressiveBinding(ctx, activeEntry);
-          this.metrics.tier3Hits++;
-          this.logger.info("Mid-playback recovery escalated to Tier 3 progressive stream", {
-            videoId: ctx.videoId,
-            formatId: ctx.cacheFormatId,
-            storageFormatId,
-            ytDlpSelector,
-            expectedSize: ctx.failedTarget.clen,
-          });
-
-          permitOwnedByBackground = true;
-          claimOwnedByBackground = true;
-          this.diskWork.trackDiskJob(
-            handle.done
-              .then(({ filePath }) => {
-                if (this.diskWork.isStopped() || this.ephemeralStore.isClosed()) {
-                  try {
-                    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-                  } catch {
-                    // Ignore
-                  }
-                  return;
-                }
-                // Verify final file DASH ranges + hashes before registering/promoting
-                if (
-                  verifiedDashRanges &&
-                  !doesLocalFileMatchDashRanges(
-                    filePath,
-                    ctx.failedTarget.mimeType,
-                    verifiedDashRanges,
-                  )
-                ) {
-                  try {
-                    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-                  } catch {
-                    // Ignore
-                  }
-                  for (const binding of activeEntry.bindings) {
-                    this.invalidateVideoIfTargetMatches(
-                      ctx.videoId,
-                      binding.formatId,
-                      binding.progressiveTarget,
-                    );
-                  }
-                  return;
-                }
-                const entryMeta: EphemeralEntryMeta = {
-                  formatId: ctx.cacheFormatId,
-                  layout: formatDashLayoutKey(verifiedDashRanges),
-                  rev: targetRev,
-                  xtags: targetXtags,
-                  initHash: verifiedDashRanges?.initHash,
-                  indexHash: verifiedDashRanges?.indexHash,
-                };
-                // Release reservation immediately before register() so cleanup() never double-counts
-                this.ephemeralStore.releaseReservation(reserveKey);
-                this.ephemeralStore.register(
-                  ctx.videoId,
-                  storageFormatId,
-                  filePath,
-                  ctx.failedTarget.mimeType,
-                  entryMeta,
-                );
-                const rec = this.cache.get(ctx.videoId);
-                if (rec) {
-                  for (const binding of activeEntry.bindings) {
-                    const cur = rec.targetsByFid.get(binding.formatId);
-                    if (cur === binding.progressiveTarget) {
-                      this.promoteToLocalTarget(
-                        ctx.videoId,
-                        binding.formatId,
-                        binding.itag,
-                        filePath,
-                        storeKey,
-                        ctx.failedTarget.mimeType,
-                        verifiedDashRanges,
-                        targetRev,
-                        targetXtags,
-                        cur,
-                      );
-                    }
-                  }
-                }
-              })
-              .catch((err) => {
-                const errMsg = err instanceof Error ? err.message : String(err);
-                const isIdleCancel = err instanceof Error && err.name === "IdleCancelledError";
-                this.logger.warn("Tier 3 progressive download terminated with error", {
-                  videoId: ctx.videoId,
-                  formatId: ctx.cacheFormatId,
-                  error: errMsg,
-                });
-                if (err instanceof Error && err.name === "SizeMismatchError") {
-                  for (const binding of activeEntry.bindings) {
-                    this.invalidateVideoIfTargetMatches(
-                      ctx.videoId,
-                      binding.formatId,
-                      binding.progressiveTarget,
-                    );
-                  }
-                  return;
-                }
-                const rec = this.cache.get(ctx.videoId);
-                for (const binding of activeEntry.bindings) {
-                  binding.fallbackTarget.stale = false;
-                  if (!isIdleCancel) {
-                    binding.fallbackTarget.tier3CooldownUntil = Date.now() + 60_000;
-                  }
-                  const cur = rec?.targetsByFid.get(binding.formatId);
-                  if (rec && cur === binding.progressiveTarget) {
-                    rec.targetsByFid.set(binding.formatId, binding.fallbackTarget);
-                    if (binding.itag > 0 && rec.targetsByItag.get(binding.itag) === cur) {
-                      rec.targetsByItag.set(binding.itag, binding.fallbackTarget);
-                    }
-                  }
-                }
-              })
-              .finally(() => {
-                this.diskWork.deleteActiveProgressiveIfMatch(storeKey, activeEntry);
-                this.ephemeralStore.releaseReservation(reserveKey);
-                this.ephemeralStore.unpin(storeKey);
-                releaseClaim();
-                releasePermit();
-              }),
-          );
-
-          return progressiveTarget;
-        } catch (err) {
-          if (err instanceof Error && err.name === "LayoutMismatchError") {
-            this.markNeedsMetadataRefresh(ctx.videoId, ctx.cacheFormatId, ctx.failedTarget);
-          } else if (!this.diskWork.isStopped()) {
-            ctx.failedTarget.tier3CooldownUntil = Date.now() + 60_000;
-          }
-          this.logger.error("Tier 3 progressive mid-playback startup failed", {
-            videoId: ctx.videoId,
-            formatId: ctx.cacheFormatId,
-            error: err instanceof Error ? err.message : String(err),
-          });
-          return null;
-        } finally {
-          if (!permitOwnedByBackground) {
-            if (reservationActive) {
-              this.ephemeralStore.releaseReservation(reserveKey);
-            }
-            this.ephemeralStore.unpin(storeKey);
-            releasePermit();
-          }
-        }
-      }
-
-      // Fallback non-progressive path (unknown exact clen, late-Cues WebM beyond startup window,
-      // non-DASH with rev/xtags, or runner without progressive support): verifies completed file before serving!
-      let fallbackPermit: () => void;
-      try {
-        fallbackPermit = await this.tier3Semaphore.acquirePermit(5_000);
-      } catch {
-        this.logger.warn("Skipping Tier 3 fallback buffer: concurrent Tier 3 slots busy", {
-          videoId: ctx.videoId,
-          formatId: ctx.cacheFormatId,
-        });
-        return null;
-      }
-      try {
-        if (this.diskWork.isStopped()) return null;
-        const recheck = this.findAndReuseValidLocal(ctx);
-        if (recheck) {
-          return recheck;
-        }
-
-        const budgetBefore = this.ephemeralStore.getAvailableBudgetFor(reserveKey);
-        if (ctx.failedTarget.clen > 0) {
-          if (!this.ephemeralStore.reserveBytes(reserveKey, ctx.failedTarget.clen)) {
-            this.logger.warn(
-              "Skipping Tier 3 fallback buffer: insufficient shared ephemeral disk budget",
-              {
-                videoId: ctx.videoId,
-                formatId: ctx.cacheFormatId,
-                clen: ctx.failedTarget.clen,
-                maxCacheBytes,
-              },
-            );
-            return null;
-          }
-        } else if (budgetBefore <= 0) {
-          return null;
-        }
-
-        const downloadMaxBytes =
-          ctx.failedTarget.clen > 0
-            ? Math.min(maxCacheBytes, Math.max(ctx.failedTarget.clen, budgetBefore))
-            : Math.min(maxCacheBytes, budgetBefore);
-        const onStagingBytes = (bytes: number) =>
-          this.ephemeralStore.reserveBytes(reserveKey, Math.max(ctx.failedTarget.clen, bytes));
-
-        this.ephemeralStore.pin(storeKey);
-
-        // Non-DASH targets carrying rev/xtags cannot verify container hashes; require exact clen
-        // and never switch auth mode without re-verifying that auth mode serves the same metadata.
-        if (
-          !ctx.failedTarget.dashRanges &&
-          (ctx.failedTarget.rev || ctx.failedTarget.xtags) &&
-          ctx.failedTarget.clen <= 0
-        ) {
-          return null;
-        }
-
-        try {
-          try {
-            await this.ytDlp.downloadFormat(ctx.videoId, primaryAttempt.selector, outPath, {
-              useAuth: primaryAttempt.useAuth,
-              maxBytes: downloadMaxBytes,
-              onStagingBytes,
-            });
-          } catch (firstErr) {
-            const isBudgetErr =
-              firstErr instanceof Error && firstErr.name === "BudgetExceededError";
-            const isTimeoutErr = firstErr instanceof YtDlpError && firstErr.kind === "timeout";
-            if (
-              !this.diskWork.isStopped() &&
-              !isBudgetErr &&
-              !isTimeoutErr &&
-              fallbackAttempt
-            ) {
-              const retryAttempt = await this.resolveVerifiedFallbackAttempt(ctx, fallbackAttempt);
-              if (!retryAttempt) {
-                throw firstErr;
-              }
-              await this.ytDlp.downloadFormat(ctx.videoId, retryAttempt.selector, outPath, {
-                useAuth: retryAttempt.useAuth,
-                maxBytes: downloadMaxBytes,
-                onStagingBytes,
-              });
-            } else {
-              throw firstErr;
-            }
-          }
-
-          if (this.diskWork.isStopped() || this.ephemeralStore.isClosed()) {
-            try {
-              if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
-            } catch {
-              // Ignore
-            }
-            return null;
-          }
-
-          const downloadedSize = fs.statSync(outPath).size;
-          this.ephemeralStore.releaseReservation(reserveKey);
-          const allowedBytes = this.ephemeralStore.getAvailableBudgetFor(reserveKey);
-          if (downloadedSize > maxCacheBytes || downloadedSize > allowedBytes) {
-            this.logger.warn("Tier 3 downloaded file exceeded available cache budget; discarding", {
-              videoId: ctx.videoId,
-              formatId: ctx.cacheFormatId,
-              actualSize: downloadedSize,
-              maxCacheBytes,
-              allowedBytes,
-            });
-            try {
-              if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
-            } catch {
-              // Ignore
-            }
-            ctx.failedTarget.tier3CooldownUntil = Date.now() + 5 * 60_000;
-            return null;
-          }
-          // Verify byte length and DASH init/index compatibility BEFORE registering
-          if (
-            (ctx.failedTarget.clen > 0 && downloadedSize !== ctx.failedTarget.clen) ||
-            !doesLocalFileMatchDashRanges(
-              outPath,
-              ctx.failedTarget.mimeType,
-              ctx.failedTarget.dashRanges,
-            )
-          ) {
-            this.logger.warn("Tier 3 downloaded stream differs from original layout/size; forcing reload", {
-              videoId: ctx.videoId,
-              formatId: ctx.cacheFormatId,
-              expectedClen: ctx.failedTarget.clen,
-              actualSize: downloadedSize,
-              expectedLayout: formatDashLayoutKey(ctx.failedTarget.dashRanges),
-            });
-            try {
-              if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
-            } catch {
-              // Ignore
-            }
-            this.markNeedsMetadataRefresh(ctx.videoId, ctx.cacheFormatId, ctx.failedTarget);
-            return null;
-          }
-          const verifiedRanges = attachVerifiedLocalHashes(outPath, ctx.failedTarget.dashRanges);
-          const targetRev =
-            ctx.failedTarget.rev ??
-            computeRepresentationRev({ lmt: ctx.failedTarget.lmt, dashRanges: verifiedRanges });
-          const targetXtags = ctx.failedTarget.xtags ?? null;
-          const entryMeta: EphemeralEntryMeta = {
-            formatId: ctx.cacheFormatId,
-            layout: formatDashLayoutKey(verifiedRanges),
-            rev: targetRev,
-            xtags: targetXtags,
-            initHash: verifiedRanges?.initHash,
-            indexHash: verifiedRanges?.indexHash,
-          };
-          this.ephemeralStore.register(
-            ctx.videoId,
-            storageFormatId,
-            outPath,
-            ctx.failedTarget.mimeType,
-            entryMeta,
-          );
-          const localTarget = this.promoteToLocalTarget(
-            ctx.videoId,
-            ctx.cacheFormatId,
-            ctx.itag,
-            outPath,
-            storeKey,
-            ctx.failedTarget.mimeType,
-            verifiedRanges,
-            targetRev,
-            targetXtags,
-            ctx.failedTarget,
-          );
-          this.metrics.tier3Hits++;
-          this.logger.info("Mid-playback recovery escalated to Tier 3 ephemeral buffer", {
-            videoId: ctx.videoId,
-            formatId: ctx.cacheFormatId,
-            storageFormatId,
-            ytDlpSelector,
-          });
-          return localTarget;
-        } catch (err) {
-          if (!this.diskWork.isStopped()) {
-            ctx.failedTarget.tier3CooldownUntil = Date.now() + 60_000;
-          }
-          this.logger.error("Tier 3 mid-playback buffer failed", {
-            videoId: ctx.videoId,
-            formatId: ctx.cacheFormatId,
-            error: err instanceof Error ? err.message : String(err),
-          });
-          return null;
-        } finally {
-          this.ephemeralStore.releaseReservation(reserveKey);
-          this.ephemeralStore.unpin(storeKey);
-        }
-      } finally {
-        fallbackPermit();
-      }
-    } finally {
-      if (!claimOwnedByBackground) {
-        releaseClaim();
-      }
-    }
-  }
-
-  // Verify the selector in the destination auth mode before switching download modes
-  private async resolveVerifiedFallbackAttempt(
-    ctx: MidPlaybackRecoveryContext,
-    fallbackAttempt: { useAuth: boolean; selector?: string } | null,
-  ): Promise<{ useAuth: boolean; selector: string } | null> {
-    if (!fallbackAttempt) return null;
-    if (fallbackAttempt.selector) {
-      return { useAuth: fallbackAttempt.useAuth, selector: fallbackAttempt.selector };
-    }
-    const matchedSel = await this.resolveYtDlpFormatIdForMode(
-      ctx.videoId,
-      ctx.failedTarget,
-      fallbackAttempt.useAuth,
-    );
-    if (!matchedSel || matchedSel === "timeout") {
-      return null;
-    }
-    return { useAuth: fallbackAttempt.useAuth, selector: matchedSel };
-  }
-
-  private cleanupCancelledProgressiveHandle(
-    h: ProgressiveDownloadHandle,
-    reason: string,
-    outPath: string,
-    storeKey: string,
-  ): Promise<void> {
-    return cleanupCancelledProgressiveHandle(h, reason, outPath, storeKey, this.ephemeralStore);
-  }
-
-  private startProgressiveRecoveryAttempt(
-    ctx: MidPlaybackRecoveryContext,
-    useAuth: boolean,
-    selector: string,
-    attempt: {
-      readonly outPath: string;
-      readonly storeKey: string;
-      readonly storageFormatId: string;
-      readonly reserveKey: string;
-      readonly maxCacheBytes: number;
-      readonly startupVerifyBytes: number;
-    },
-  ): Promise<ProgressiveDownloadHandle> {
-    return startProgressiveRecoveryAttempt(ctx, useAuth, selector, attempt, {
+    return runTier3Phase(ctx, remoteOutcome, {
       config: this.config,
+      cache: this.cache,
       ytDlp: this.ytDlp,
       ephemeralStore: this.ephemeralStore,
       diskWork: this.diskWork,
-      doesLocalFileMatchDashRanges,
+      logger: this.logger,
+      metrics: this.metrics,
+      ...this.tier3RecoveryState,
+      invalidateVideoIfTargetMatches: (videoId, formatId, expectedTarget) =>
+        this.invalidateVideoIfTargetMatches(videoId, formatId, expectedTarget),
+      markNeedsMetadataRefresh: (videoId, formatId, expectedTarget) =>
+        this.markNeedsMetadataRefresh(videoId, formatId, expectedTarget),
     });
-  }
-
-  private async resolveYtDlpFormatIdForMode(
-    videoId: string,
-    target: StreamTargetRemote,
-    useAuth: boolean,
-  ): Promise<string | "timeout" | null> {
-    try {
-      const ytInfo = await this.ytDlp.extractVideoInfo(videoId, { useAuth });
-      return findMatchingYtDlpFormatId(ytInfo.formats || [], {
-        formatId: target.ytDlpFormatId ?? target.formatId,
-        itag: target.itag,
-        clen: target.clen,
-        isDrc: target.isDrc,
-        lmt: target.lmt,
-        xtags: target.xtags,
-      });
-    } catch (err) {
-      if (err instanceof YtDlpError && err.kind === "timeout") {
-        return "timeout";
-      }
-      return null;
-    }
-  }
-
-  private async resolveYtDlpFormatIdForTarget(
-    videoId: string,
-    target: StreamTargetRemote,
-  ): Promise<{ selector: string; useAuth: boolean } | "timeout" | null> {
-    const initialUseAuth = target.tier === 2 && this.config.playback.authFallback.enabled;
-    const matched = await this.resolveYtDlpFormatIdForMode(videoId, target, initialUseAuth);
-    if (matched === "timeout") return "timeout";
-    if (matched) return { selector: matched, useAuth: initialUseAuth };
-    if (!initialUseAuth && this.config.playback.authFallback.enabled) {
-      const authMatched = await this.resolveYtDlpFormatIdForMode(videoId, target, true);
-      if (authMatched === "timeout") return "timeout";
-      if (authMatched) return { selector: authMatched, useAuth: true };
-    }
-    return null;
   }
 
   getStoryboardVtt(videoId: string, height: number, origin: string): string {
     const rec = this.cache.get(videoId);
     if (!rec || rec.storyboards.length === 0) return "WEBVTT\n\n";
     return buildStoryboardWebVtt(rec.storyboards, rec.durationSec, height, origin);
-  }
-
-  private promoteToLocalTarget(
-    videoId: string,
-    formatId: string,
-    itag: number,
-    filePath: string,
-    storeKey: string,
-    mimeType: string,
-    dashRanges?: DashRangeIdentity,
-    rev?: string | null,
-    xtags?: string | null,
-    expectedCurrent?: StreamTarget,
-  ): StreamTargetLocal {
-    const size = fs.statSync(filePath).size;
-    const localTarget: StreamTargetLocal = {
-      kind: "local",
-      videoId,
-      formatId,
-      itag,
-      filePath,
-      storeKey,
-      mimeType,
-      size,
-      dashRanges,
-      rev: rev ?? null,
-      xtags: xtags ?? null,
-      tier: 3,
-    };
-    const rec = this.cache.get(videoId);
-    if (rec && (!expectedCurrent || rec.targetsByFid.get(formatId) === expectedCurrent)) {
-      rec.targetsByFid.set(formatId, localTarget);
-      const isDrc = formatId.includes("drc");
-      if (
-        itag > 0 &&
-        (!rec.targetsByItag.has(itag) ||
-          rec.targetsByItag.get(itag) === expectedCurrent ||
-          rec.targetsByItag.get(itag)?.formatId === formatId ||
-          !isDrc)
-      ) {
-        rec.targetsByItag.set(itag, localTarget);
-      }
-    }
-    return localTarget;
   }
 
   private async executeEscalationLadder(
