@@ -6,7 +6,6 @@ import { Semaphore, TtlLruCache } from "../cache/memory-cache.ts";
 import {
   type EphemeralEntryMeta,
   type EphemeralStore,
-  type ProgressiveStreamSource,
 } from "../cache/ephemeral-store.ts";
 import type { AnonymousInnertubeProvider } from "../innertube/client.ts";
 import {
@@ -40,9 +39,14 @@ import { buildResolvedFromYtDlp } from "./record-from-ytdlp.ts";
 import {
   createRecoveryContext,
   isRecoveredTargetCompatible,
-  matchesStrictHashes,
   type MidPlaybackRecoveryContext,
 } from "./recovery-identity.ts";
+import {
+  attachProgressiveBinding,
+  cleanupCancelledProgressiveHandle,
+  findCompatibleActiveProgressive,
+  startProgressiveRecoveryAttempt,
+} from "./recovery-progressive.ts";
 import {
   createRemoteRecoveryState,
   type RemoteRecoveryOutcome,
@@ -67,7 +71,6 @@ import {
   type StreamTargetProgressive,
   type StreamTargetRemote,
 } from "./stream-target.ts";
-import { withTimeoutNull } from "./with-timeout.ts";
 import { findMatchingYtDlpFormatId } from "./ytdlp-formats.ts";
 import {
   assertValidVideoId,
@@ -162,18 +165,6 @@ function attachVerifiedLocalHashes(
     ...(initHash ? { initHash } : {}),
     ...(indexHash ? { indexHash } : {}),
   };
-}
-
-function doesActiveProgressiveMatch(
-  ctx: MidPlaybackRecoveryContext,
-  entry: ActiveProgressiveEntry,
-): boolean {
-  if (entry.videoId !== ctx.videoId || entry.logicalFormatId !== ctx.cacheFormatId) return false;
-  if (entry.handle.getStatus() === "failed") return false;
-  if (ctx.failedTarget.clen > 0 && entry.expectedSize !== ctx.failedTarget.clen) return false;
-  if (ctx.failedTarget.rev && entry.rev !== ctx.failedTarget.rev) return false;
-  if (ctx.failedTarget.xtags && entry.xtags !== ctx.failedTarget.xtags) return false;
-  return matchesStrictHashes(ctx, entry.dashRanges);
 }
 
 function rebindRecordOrigin(record: ResolvedVideoRecord, origin: string): ResolvedVideoRecord {
@@ -642,49 +633,14 @@ export class VideoResolver {
   private findCompatibleActiveProgressive(
     ctx: MidPlaybackRecoveryContext,
   ): ActiveProgressiveEntry | null {
-    const direct = this.diskWork.getActiveProgressive(ctx.baseStoreKey);
-    if (direct && doesActiveProgressiveMatch(ctx, direct)) return direct;
-    for (const entry of this.diskWork.activeProgressiveEntries()) {
-      if (doesActiveProgressiveMatch(ctx, entry)) return entry;
-    }
-    return null;
+    return findCompatibleActiveProgressive(ctx, this.diskWork);
   }
 
   private attachProgressiveBinding(
     ctx: MidPlaybackRecoveryContext,
     entry: ActiveProgressiveEntry,
   ): StreamTargetProgressive {
-    const existingBinding = entry.bindings.find(
-      (b) => b.formatId === ctx.cacheFormatId && b.fallbackTarget === ctx.failedTarget,
-    );
-    if (existingBinding) {
-      const rec = this.cache.get(ctx.videoId);
-      if (rec && rec.targetsByFid.get(ctx.cacheFormatId) === ctx.failedTarget) {
-        rec.targetsByFid.set(ctx.cacheFormatId, existingBinding.progressiveTarget);
-        if (ctx.itag > 0 && rec.targetsByItag.get(ctx.itag) === ctx.failedTarget) {
-          rec.targetsByItag.set(ctx.itag, existingBinding.progressiveTarget);
-        }
-      }
-      return existingBinding.progressiveTarget;
-    }
-    const progressiveTarget = this.promoteToProgressiveTarget(
-      ctx.videoId,
-      ctx.cacheFormatId,
-      ctx.itag,
-      entry.handle,
-      entry.storeKey,
-      entry.dashRanges,
-      entry.rev ?? ctx.failedTarget.rev,
-      entry.xtags ?? ctx.failedTarget.xtags,
-      ctx.failedTarget,
-    );
-    entry.bindings.push({
-      formatId: ctx.cacheFormatId,
-      itag: ctx.itag,
-      progressiveTarget,
-      fallbackTarget: ctx.failedTarget,
-    });
-    return progressiveTarget;
+    return attachProgressiveBinding(ctx, entry, this.cache);
   }
 
   private findAndReuseValidLocal(ctx: MidPlaybackRecoveryContext): StreamTargetLocal | null {
@@ -1426,24 +1382,16 @@ export class VideoResolver {
     return { useAuth: fallbackAttempt.useAuth, selector: matchedSel };
   }
 
-  private async cleanupCancelledProgressiveHandle(
+  private cleanupCancelledProgressiveHandle(
     h: ProgressiveDownloadHandle,
     reason: string,
     outPath: string,
     storeKey: string,
   ): Promise<void> {
-    h.cancel(reason);
-    await withTimeoutNull(h.done.catch(() => {}), 500);
-    if (fs.existsSync(outPath) && !this.ephemeralStore.getByKey(storeKey)) {
-      try {
-        fs.unlinkSync(outPath);
-      } catch {
-        // Ignore
-      }
-    }
+    return cleanupCancelledProgressiveHandle(h, reason, outPath, storeKey, this.ephemeralStore);
   }
 
-  private async startProgressiveRecoveryAttempt(
+  private startProgressiveRecoveryAttempt(
     ctx: MidPlaybackRecoveryContext,
     useAuth: boolean,
     selector: string,
@@ -1456,72 +1404,13 @@ export class VideoResolver {
       readonly startupVerifyBytes: number;
     },
   ): Promise<ProgressiveDownloadHandle> {
-    if (this.diskWork.isStopped()) throw new Error("Server shutting down");
-    const handle = await this.ytDlp.startProgressiveDownload!(
-      ctx.videoId,
-      selector,
-      attempt.outPath,
-      {
-        useAuth,
-        mimeType: ctx.failedTarget.mimeType,
-        expectedSize: ctx.failedTarget.clen,
-        maxBytes: attempt.maxCacheBytes,
-        cacheFormatId: attempt.storageFormatId,
-        onStagingBytes: (bytes) =>
-          this.ephemeralStore.reserveBytes(
-            attempt.reserveKey,
-            Math.max(ctx.failedTarget.clen, bytes),
-          ),
-      },
-    );
-    if (this.diskWork.isStopped()) {
-      await this.cleanupCancelledProgressiveHandle(
-        handle,
-        "Server shutting down",
-        attempt.outPath,
-        attempt.storeKey,
-      );
-      throw new Error("Server shutting down");
-    }
-    this.diskWork.addStartingHandle(handle);
-    const startupWaitMs = Math.min(this.config.playback.ytDlpTimeoutMs, 20_000);
-    try {
-      await handle.waitForBytes(attempt.startupVerifyBytes, undefined, startupWaitMs);
-      if (this.diskWork.isStopped()) {
-        await this.cleanupCancelledProgressiveHandle(
-          handle,
-          "Server shutting down",
-          attempt.outPath,
-          attempt.storeKey,
-        );
-        throw new Error("Server shutting down");
-      }
-      if (
-        ctx.failedTarget.dashRanges &&
-        !doesLocalFileMatchDashRanges(
-          handle.getReadablePath(),
-          ctx.failedTarget.mimeType,
-          ctx.failedTarget.dashRanges,
-        )
-      ) {
-        const layoutErr = new Error(
-          `Tier 3 progressive download DASH layout mismatched expected ${formatDashLayoutKey(ctx.failedTarget.dashRanges)}`,
-        );
-        layoutErr.name = "LayoutMismatchError";
-        throw layoutErr;
-      }
-      return handle;
-    } catch (err) {
-      await this.cleanupCancelledProgressiveHandle(
-        handle,
-        "Failed startup verification",
-        attempt.outPath,
-        attempt.storeKey,
-      );
-      throw err;
-    } finally {
-      this.diskWork.deleteStartingHandle(handle);
-    }
+    return startProgressiveRecoveryAttempt(ctx, useAuth, selector, attempt, {
+      config: this.config,
+      ytDlp: this.ytDlp,
+      ephemeralStore: this.ephemeralStore,
+      diskWork: this.diskWork,
+      doesLocalFileMatchDashRanges,
+    });
   }
 
   private async resolveYtDlpFormatIdForMode(
@@ -1567,49 +1456,6 @@ export class VideoResolver {
     const rec = this.cache.get(videoId);
     if (!rec || rec.storyboards.length === 0) return "WEBVTT\n\n";
     return buildStoryboardWebVtt(rec.storyboards, rec.durationSec, height, origin);
-  }
-
-  private promoteToProgressiveTarget(
-    videoId: string,
-    formatId: string,
-    itag: number,
-    source: ProgressiveStreamSource,
-    storeKey: string,
-    dashRanges?: DashRangeIdentity,
-    rev?: string | null,
-    xtags?: string | null,
-    expectedCurrent?: StreamTargetRemote,
-  ): StreamTargetProgressive {
-    const progressiveTarget: StreamTargetProgressive = {
-      kind: "progressive",
-      videoId,
-      formatId,
-      itag,
-      storeKey,
-      mimeType: source.mimeType,
-      size: source.expectedSize,
-      dashRanges,
-      rev: rev ?? null,
-      xtags: xtags ?? null,
-      fallbackRemote: expectedCurrent,
-      tier: 3,
-      source,
-    };
-    const rec = this.cache.get(videoId);
-    if (rec && (!expectedCurrent || rec.targetsByFid.get(formatId) === expectedCurrent)) {
-      rec.targetsByFid.set(formatId, progressiveTarget);
-      const isDrc = formatId.includes("drc");
-      if (
-        itag > 0 &&
-        (!rec.targetsByItag.has(itag) ||
-          rec.targetsByItag.get(itag) === expectedCurrent ||
-          rec.targetsByItag.get(itag)?.formatId === formatId ||
-          !isDrc)
-      ) {
-        rec.targetsByItag.set(itag, progressiveTarget);
-      }
-    }
-    return progressiveTarget;
   }
 
   private promoteToLocalTarget(
