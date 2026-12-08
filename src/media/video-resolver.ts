@@ -1123,250 +1123,7 @@ export class VideoResolver {
     const existingRemote = this.remoteRecoveryInflight.get(ctx.inflightKey);
     if (existingRemote) return existingRemote;
 
-    const remotePromise = (async (): Promise<RemoteRecoveryOutcome> => {
-      this.metrics.midPlaybackRecoveries++;
-      this.logger.warn("Mid-playback upstream failure; attempting silent recovery", {
-        videoId: ctx.videoId,
-        formatId: ctx.cacheFormatId,
-        itag: ctx.itag,
-        currentTier: ctx.failedTarget.tier,
-      });
-
-      const currentRec = this.cache.get(ctx.videoId);
-      const targetResolvedAt = ctx.failedTarget.resolvedAt || currentRec?.resolvedAt || 0;
-      const ageMs = targetResolvedAt > 0 ? Date.now() - targetResolvedAt : Infinity;
-      let anonSelector: YtDlpModeSelectorState =
-        ctx.failedTarget.tier === 1 && ctx.failedTarget.ytDlpFormatId
-          ? { status: "unchecked", selector: ctx.failedTarget.ytDlpFormatId }
-          : { status: "unchecked" };
-      let authSelector: YtDlpModeSelectorState =
-        ctx.failedTarget.tier === 2 && ctx.failedTarget.ytDlpFormatId
-          ? { status: "unchecked", selector: ctx.failedTarget.ytDlpFormatId }
-          : { status: "unchecked" };
-      let sawIncompatibleRefresh = false;
-      let timedOut = false;
-      let attemptedRemoteStep = false;
-
-      const refreshGen = ctx.failedTarget.recordGen ?? 0;
-
-      // Step 1a: Fast InnerTube refresh if Tier 1 came from InnerTube and is >20s old
-      if (
-        ctx.failedTarget.tier === 1 &&
-        ctx.failedTarget.resolvedBy === "innertube" &&
-        ageMs > 20_000
-      ) {
-        attemptedRemoteStep = true;
-        try {
-          const fresh = await this.singleFlightRefresh(
-            ctx.videoId,
-            1,
-            () =>
-              this.resolveVideo(ctx.videoId, ctx.origin, {
-                forceRefresh: true,
-                minTier: 1,
-                maxTier: 1,
-                skipFastInnertube: false,
-                publishToCache: false,
-              }),
-            `innertube:g${refreshGen}`,
-          );
-          const nextTarget = findByteCompatibleTarget(ctx, fresh);
-          if (nextTarget) {
-            if (nextTarget.kind !== "remote") {
-              return { target: nextTarget, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
-            }
-            if (nextTarget.url !== ctx.failedTarget.url) {
-              const digestCheck = await this.verifyRemoteCandidateDigests(ctx, nextTarget);
-              if (digestCheck.verified) {
-                const merged = buildRecoveredRemoteTarget(ctx, nextTarget, digestCheck.dashRanges);
-                if (isRecoveredTargetCompatible(ctx, merged)) {
-                  this.publishRecoveredRemoteTarget(ctx, merged, fresh);
-                  this.logger.info("Mid-playback recovery succeeded via Tier 1 fast refresh", {
-                    videoId: ctx.videoId,
-                    formatId: ctx.cacheFormatId,
-                    resolvedBy: fresh.resolvedBy,
-                  });
-                  return {
-                    target: merged,
-                    anonSelector,
-                    authSelector,
-                    sawIncompatibleRefresh,
-                    timedOut,
-                  };
-                }
-              }
-              sawIncompatibleRefresh = true;
-            }
-          } else {
-            sawIncompatibleRefresh = true;
-          }
-        } catch (err) {
-          if (err instanceof YtDlpError && err.kind === "timeout") {
-            timedOut = true;
-          }
-          this.logger.warn("Tier 1 fast refresh failed during mid-playback recovery", {
-            videoId: ctx.videoId,
-            kind: err instanceof YtDlpError ? err.kind : "unknown",
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-
-      // Step 1b: yt-dlp Tier 1 refresh if cached >20s or originated from fast InnerTube
-      if (
-        !timedOut &&
-        ctx.failedTarget.tier === 1 &&
-        (ageMs > 20_000 || ctx.failedTarget.resolvedBy === "innertube")
-      ) {
-        attemptedRemoteStep = true;
-        try {
-          const { record: fresh, rawFormats } = await this.singleFlightYtDlpRefresh(
-            ctx.videoId,
-            ctx.origin,
-            1,
-            `ytdlp:g${refreshGen}`,
-          );
-          const nextTarget = findByteCompatibleTarget(ctx, fresh);
-          if (nextTarget) {
-            if (nextTarget.kind !== "remote") {
-              return { target: nextTarget, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
-            }
-            if (nextTarget.ytDlpFormatId) {
-              anonSelector = { status: "matched", selector: nextTarget.ytDlpFormatId };
-            }
-            if (nextTarget.url !== ctx.failedTarget.url) {
-              const digestCheck = await this.verifyRemoteCandidateDigests(ctx, nextTarget);
-              if (digestCheck.verified) {
-                const merged = buildRecoveredRemoteTarget(ctx, nextTarget, digestCheck.dashRanges);
-                if (isRecoveredTargetCompatible(ctx, merged)) {
-                  this.publishRecoveredRemoteTarget(ctx, merged, fresh);
-                  this.logger.info("Mid-playback recovery succeeded via Tier 1 yt-dlp refresh", {
-                    videoId: ctx.videoId,
-                    formatId: ctx.cacheFormatId,
-                  });
-                  return {
-                    target: merged,
-                    anonSelector,
-                    authSelector,
-                    sawIncompatibleRefresh,
-                    timedOut,
-                  };
-                }
-              }
-              sawIncompatibleRefresh = true;
-            }
-          } else {
-            const rawMatchedSelector = matchSelectorFromRawListing(ctx, fresh, rawFormats);
-            if (rawMatchedSelector) {
-              anonSelector = { status: "matched", selector: rawMatchedSelector };
-            } else {
-              anonSelector = { status: "unmatched" };
-              sawIncompatibleRefresh = true;
-            }
-          }
-        } catch (err) {
-          if (err instanceof YtDlpError && err.kind === "timeout") {
-            timedOut = true;
-          }
-          this.logger.warn("Tier 1 yt-dlp refresh failed during mid-playback recovery", {
-            videoId: ctx.videoId,
-            kind: err instanceof YtDlpError ? err.kind : "unknown",
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-
-      // Step 2: Escalate silently to Tier 2 (Firefox cookies), OR refresh an older Tier 2 URL once
-      if (
-        !timedOut &&
-        this.config.playback.authFallback.enabled &&
-        (ctx.failedTarget.tier < 2 || (ctx.failedTarget.tier === 2 && ageMs > 20_000))
-      ) {
-        attemptedRemoteStep = true;
-        const isTier2Refresh = ctx.failedTarget.tier === 2;
-        try {
-          const { record: tier2Rec, rawFormats } = await this.singleFlightYtDlpRefresh(
-            ctx.videoId,
-            ctx.origin,
-            2,
-            `${isTier2Refresh ? "refresh" : "escalate"}:g${refreshGen}`,
-          );
-          const nextTarget = findByteCompatibleTarget(ctx, tier2Rec);
-          if (nextTarget) {
-            if (nextTarget.kind !== "remote") {
-              return { target: nextTarget, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
-            }
-            if (nextTarget.ytDlpFormatId) {
-              authSelector = { status: "matched", selector: nextTarget.ytDlpFormatId };
-            }
-            if (!isTier2Refresh || nextTarget.url !== ctx.failedTarget.url) {
-              const digestCheck = await this.verifyRemoteCandidateDigests(ctx, nextTarget);
-              if (digestCheck.verified) {
-                const merged = buildRecoveredRemoteTarget(ctx, nextTarget, digestCheck.dashRanges);
-                if (isRecoveredTargetCompatible(ctx, merged)) {
-                  this.publishRecoveredRemoteTarget(ctx, merged, tier2Rec);
-                  this.logger.info(
-                    isTier2Refresh
-                      ? "Mid-playback recovery succeeded via Tier 2 refresh"
-                      : "Mid-playback recovery escalated to Tier 2",
-                    { videoId: ctx.videoId, formatId: ctx.cacheFormatId },
-                  );
-                  return {
-                    target: merged,
-                    anonSelector,
-                    authSelector,
-                    sawIncompatibleRefresh,
-                    timedOut,
-                  };
-                }
-              }
-              sawIncompatibleRefresh = true;
-            }
-          } else {
-            const rawMatchedSelector = matchSelectorFromRawListing(ctx, tier2Rec, rawFormats);
-            if (rawMatchedSelector) {
-              authSelector = { status: "matched", selector: rawMatchedSelector };
-            } else {
-              authSelector = { status: "unmatched" };
-              sawIncompatibleRefresh = true;
-            }
-          }
-        } catch (err) {
-          if (err instanceof YtDlpError && err.kind === "timeout") {
-            timedOut = true;
-          }
-          this.logger.warn(
-            isTier2Refresh
-              ? "Tier 2 refresh failed during mid-playback recovery"
-              : "Tier 2 escalation failed during mid-playback recovery",
-            {
-              videoId: ctx.videoId,
-              kind: err instanceof YtDlpError ? err.kind : "unknown",
-              error: err instanceof Error ? err.message : String(err),
-            },
-          );
-        }
-      }
-
-      const negativeOutcome: RemoteRecoveryOutcome = {
-        target: null,
-        anonSelector,
-        authSelector,
-        sawIncompatibleRefresh,
-        timedOut,
-      };
-      if (attemptedRemoteStep) {
-        if (this.failedRemoteCooldownByKey.size >= 500) {
-          const oldestKey = this.failedRemoteCooldownByKey.keys().next().value;
-          if (oldestKey !== undefined) this.failedRemoteCooldownByKey.delete(oldestKey);
-        }
-        this.failedRemoteCooldownByKey.set(ctx.inflightKey, {
-          expiresAt: Date.now() + 30_000,
-          outcome: negativeOutcome,
-        });
-      }
-      return negativeOutcome;
-    })();
+    const remotePromise = this.executeRemotePhase(ctx);
 
     this.remoteRecoveryInflight.set(ctx.inflightKey, remotePromise);
     try {
@@ -1374,6 +1131,251 @@ export class VideoResolver {
     } finally {
       this.remoteRecoveryInflight.delete(ctx.inflightKey);
     }
+  }
+
+  private async executeRemotePhase(ctx: MidPlaybackRecoveryContext): Promise<RemoteRecoveryOutcome> {
+    this.metrics.midPlaybackRecoveries++;
+    this.logger.warn("Mid-playback upstream failure; attempting silent recovery", {
+      videoId: ctx.videoId,
+      formatId: ctx.cacheFormatId,
+      itag: ctx.itag,
+      currentTier: ctx.failedTarget.tier,
+    });
+
+    const currentRec = this.cache.get(ctx.videoId);
+    const targetResolvedAt = ctx.failedTarget.resolvedAt || currentRec?.resolvedAt || 0;
+    const ageMs = targetResolvedAt > 0 ? Date.now() - targetResolvedAt : Infinity;
+    let anonSelector: YtDlpModeSelectorState =
+      ctx.failedTarget.tier === 1 && ctx.failedTarget.ytDlpFormatId
+        ? { status: "unchecked", selector: ctx.failedTarget.ytDlpFormatId }
+        : { status: "unchecked" };
+    let authSelector: YtDlpModeSelectorState =
+      ctx.failedTarget.tier === 2 && ctx.failedTarget.ytDlpFormatId
+        ? { status: "unchecked", selector: ctx.failedTarget.ytDlpFormatId }
+        : { status: "unchecked" };
+    let sawIncompatibleRefresh = false;
+    let timedOut = false;
+    let attemptedRemoteStep = false;
+
+    const refreshGen = ctx.failedTarget.recordGen ?? 0;
+
+    // Step 1a: Fast InnerTube refresh if Tier 1 came from InnerTube and is >20s old
+    if (
+      ctx.failedTarget.tier === 1 &&
+      ctx.failedTarget.resolvedBy === "innertube" &&
+      ageMs > 20_000
+    ) {
+      attemptedRemoteStep = true;
+      try {
+        const fresh = await this.singleFlightRefresh(
+          ctx.videoId,
+          1,
+          () =>
+            this.resolveVideo(ctx.videoId, ctx.origin, {
+              forceRefresh: true,
+              minTier: 1,
+              maxTier: 1,
+              skipFastInnertube: false,
+              publishToCache: false,
+            }),
+          `innertube:g${refreshGen}`,
+        );
+        const nextTarget = findByteCompatibleTarget(ctx, fresh);
+        if (nextTarget) {
+          if (nextTarget.kind !== "remote") {
+            return { target: nextTarget, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
+          }
+          if (nextTarget.url !== ctx.failedTarget.url) {
+            const digestCheck = await this.verifyRemoteCandidateDigests(ctx, nextTarget);
+            if (digestCheck.verified) {
+              const merged = buildRecoveredRemoteTarget(ctx, nextTarget, digestCheck.dashRanges);
+              if (isRecoveredTargetCompatible(ctx, merged)) {
+                this.publishRecoveredRemoteTarget(ctx, merged, fresh);
+                this.logger.info("Mid-playback recovery succeeded via Tier 1 fast refresh", {
+                  videoId: ctx.videoId,
+                  formatId: ctx.cacheFormatId,
+                  resolvedBy: fresh.resolvedBy,
+                });
+                return {
+                  target: merged,
+                  anonSelector,
+                  authSelector,
+                  sawIncompatibleRefresh,
+                  timedOut,
+                };
+              }
+            }
+            sawIncompatibleRefresh = true;
+          }
+        } else {
+          sawIncompatibleRefresh = true;
+        }
+      } catch (err) {
+        if (err instanceof YtDlpError && err.kind === "timeout") {
+          timedOut = true;
+        }
+        this.logger.warn("Tier 1 fast refresh failed during mid-playback recovery", {
+          videoId: ctx.videoId,
+          kind: err instanceof YtDlpError ? err.kind : "unknown",
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    // Step 1b: yt-dlp Tier 1 refresh if cached >20s or originated from fast InnerTube
+    if (
+      !timedOut &&
+      ctx.failedTarget.tier === 1 &&
+      (ageMs > 20_000 || ctx.failedTarget.resolvedBy === "innertube")
+    ) {
+      attemptedRemoteStep = true;
+      try {
+        const { record: fresh, rawFormats } = await this.singleFlightYtDlpRefresh(
+          ctx.videoId,
+          ctx.origin,
+          1,
+          `ytdlp:g${refreshGen}`,
+        );
+        const nextTarget = findByteCompatibleTarget(ctx, fresh);
+        if (nextTarget) {
+          if (nextTarget.kind !== "remote") {
+            return { target: nextTarget, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
+          }
+          if (nextTarget.ytDlpFormatId) {
+            anonSelector = { status: "matched", selector: nextTarget.ytDlpFormatId };
+          }
+          if (nextTarget.url !== ctx.failedTarget.url) {
+            const digestCheck = await this.verifyRemoteCandidateDigests(ctx, nextTarget);
+            if (digestCheck.verified) {
+              const merged = buildRecoveredRemoteTarget(ctx, nextTarget, digestCheck.dashRanges);
+              if (isRecoveredTargetCompatible(ctx, merged)) {
+                this.publishRecoveredRemoteTarget(ctx, merged, fresh);
+                this.logger.info("Mid-playback recovery succeeded via Tier 1 yt-dlp refresh", {
+                  videoId: ctx.videoId,
+                  formatId: ctx.cacheFormatId,
+                });
+                return {
+                  target: merged,
+                  anonSelector,
+                  authSelector,
+                  sawIncompatibleRefresh,
+                  timedOut,
+                };
+              }
+            }
+            sawIncompatibleRefresh = true;
+          }
+        } else {
+          const rawMatchedSelector = matchSelectorFromRawListing(ctx, fresh, rawFormats);
+          if (rawMatchedSelector) {
+            anonSelector = { status: "matched", selector: rawMatchedSelector };
+          } else {
+            anonSelector = { status: "unmatched" };
+            sawIncompatibleRefresh = true;
+          }
+        }
+      } catch (err) {
+        if (err instanceof YtDlpError && err.kind === "timeout") {
+          timedOut = true;
+        }
+        this.logger.warn("Tier 1 yt-dlp refresh failed during mid-playback recovery", {
+          videoId: ctx.videoId,
+          kind: err instanceof YtDlpError ? err.kind : "unknown",
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    // Step 2: Escalate silently to Tier 2 (Firefox cookies), OR refresh an older Tier 2 URL once
+    if (
+      !timedOut &&
+      this.config.playback.authFallback.enabled &&
+      (ctx.failedTarget.tier < 2 || (ctx.failedTarget.tier === 2 && ageMs > 20_000))
+    ) {
+      attemptedRemoteStep = true;
+      const isTier2Refresh = ctx.failedTarget.tier === 2;
+      try {
+        const { record: tier2Rec, rawFormats } = await this.singleFlightYtDlpRefresh(
+          ctx.videoId,
+          ctx.origin,
+          2,
+          `${isTier2Refresh ? "refresh" : "escalate"}:g${refreshGen}`,
+        );
+        const nextTarget = findByteCompatibleTarget(ctx, tier2Rec);
+        if (nextTarget) {
+          if (nextTarget.kind !== "remote") {
+            return { target: nextTarget, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
+          }
+          if (nextTarget.ytDlpFormatId) {
+            authSelector = { status: "matched", selector: nextTarget.ytDlpFormatId };
+          }
+          if (!isTier2Refresh || nextTarget.url !== ctx.failedTarget.url) {
+            const digestCheck = await this.verifyRemoteCandidateDigests(ctx, nextTarget);
+            if (digestCheck.verified) {
+              const merged = buildRecoveredRemoteTarget(ctx, nextTarget, digestCheck.dashRanges);
+              if (isRecoveredTargetCompatible(ctx, merged)) {
+                this.publishRecoveredRemoteTarget(ctx, merged, tier2Rec);
+                this.logger.info(
+                  isTier2Refresh
+                    ? "Mid-playback recovery succeeded via Tier 2 refresh"
+                    : "Mid-playback recovery escalated to Tier 2",
+                  { videoId: ctx.videoId, formatId: ctx.cacheFormatId },
+                );
+                return {
+                  target: merged,
+                  anonSelector,
+                  authSelector,
+                  sawIncompatibleRefresh,
+                  timedOut,
+                };
+              }
+            }
+            sawIncompatibleRefresh = true;
+          }
+        } else {
+          const rawMatchedSelector = matchSelectorFromRawListing(ctx, tier2Rec, rawFormats);
+          if (rawMatchedSelector) {
+            authSelector = { status: "matched", selector: rawMatchedSelector };
+          } else {
+            authSelector = { status: "unmatched" };
+            sawIncompatibleRefresh = true;
+          }
+        }
+      } catch (err) {
+        if (err instanceof YtDlpError && err.kind === "timeout") {
+          timedOut = true;
+        }
+        this.logger.warn(
+          isTier2Refresh
+            ? "Tier 2 refresh failed during mid-playback recovery"
+            : "Tier 2 escalation failed during mid-playback recovery",
+          {
+            videoId: ctx.videoId,
+            kind: err instanceof YtDlpError ? err.kind : "unknown",
+            error: err instanceof Error ? err.message : String(err),
+          },
+        );
+      }
+    }
+
+    const negativeOutcome: RemoteRecoveryOutcome = {
+      target: null,
+      anonSelector,
+      authSelector,
+      sawIncompatibleRefresh,
+      timedOut,
+    };
+    if (attemptedRemoteStep) {
+      if (this.failedRemoteCooldownByKey.size >= 500) {
+        const oldestKey = this.failedRemoteCooldownByKey.keys().next().value;
+        if (oldestKey !== undefined) this.failedRemoteCooldownByKey.delete(oldestKey);
+      }
+      this.failedRemoteCooldownByKey.set(ctx.inflightKey, {
+        expiresAt: Date.now() + 30_000,
+        outcome: negativeOutcome,
+      });
+    }
+    return negativeOutcome;
   }
 
   private async runTier3Phase(
