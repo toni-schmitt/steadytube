@@ -5,8 +5,6 @@ import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
 import { Semaphore, TtlLruCache } from "../cache/memory-cache.ts";
 import {
-  registerActiveStagingDir,
-  unregisterActiveStagingDir,
   type EphemeralEntryMeta,
   type EphemeralFileEntry,
   type EphemeralStore,
@@ -37,9 +35,9 @@ import {
   probeRemoteDashRanges,
   verifyRemoteDashRangeDigests,
 } from "./container-probe.ts";
+import { ensureDashIndexedFile } from "./dash-remux.ts";
 import {
   type ActiveProgressiveEntry,
-  type ActiveRemuxProc,
   DiskWorkTracker,
 } from "./disk-work.ts";
 import {
@@ -89,7 +87,6 @@ import {
 import {
   assertValidVideoId,
   type ProgressiveDownloadHandle,
-  spawnProcessGroup,
   YtDlpError,
   type YtDlpFormat,
   type YtDlpRunner,
@@ -3632,159 +3629,22 @@ export class VideoResolver {
     }
   }
 
-  private async ensureDashIndexedFile(
+  private ensureDashIndexedFile(
     filePath: string,
     mimeType: string,
     reserveKey?: string,
     alreadyRegisteredSize = 0,
   ): Promise<string> {
-    if (mimeType.includes("webm")) {
-      return filePath;
-    }
-    // For MP4/M4A, require a SINGLE global sidx covering all fragments (not per-fragment sidx)
-    if (hasValidGlobalMp4Sidx(filePath) && probeLocalFileDashRanges(filePath, mimeType)) {
-      return filePath;
-    }
-    const ffmpeg = this.config.binaries.ffmpeg;
-    if (!ffmpeg || this.diskWork.isStopped()) return filePath;
-
-    const inputSize = fs.statSync(filePath).size;
-    const remuxReserveKey = reserveKey ? `${reserveKey}:remux` : null;
-    const inputDelta = Math.max(0, inputSize - alreadyRegisteredSize);
-    if (reserveKey && inputDelta > 0) {
-      // Ensure any uncounted input size is accounted for while remux output coexists on disk
-      if (!this.ephemeralStore.reserveBytes(reserveKey, inputDelta)) {
-        throw new Error(`Insufficient ephemeral disk budget for remux input ${filePath}`);
-      }
-    }
-    if (remuxReserveKey) {
-      if (!this.ephemeralStore.reserveBytes(remuxReserveKey, inputSize)) {
-        throw new Error(`Insufficient ephemeral disk budget to remux ${filePath}`);
-      }
-    }
-
-    const parentDir = path.dirname(filePath);
-    const remuxStageDir = path.join(parentDir, `.stage-${process.pid}-${Date.now()}-remux-${this.diskWork.nextRemuxSeq()}`);
-    fs.mkdirSync(remuxStageDir, { recursive: true });
-    registerActiveStagingDir(remuxStageDir);
-    const remuxPath = path.join(remuxStageDir, "remux.dash.mp4");
-
-    let code = -1;
-    let timedOut = false;
-    let budgetExceeded = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let sizePollTimer: ReturnType<typeof setInterval> | null = null;
-    let trackedRemux: ActiveRemuxProc | null = null;
-
-    const cleanupRemuxStage = () => {
-      unregisterActiveStagingDir(remuxStageDir);
-      try {
-        fs.rmSync(remuxStageDir, { recursive: true, force: true });
-      } catch {
-        // Ignore
-      }
-    };
-
-    try {
-      if (this.diskWork.isStopped()) {
-        throw new Error("Server shutting down");
-      }
-      const proc = spawnProcessGroup(
-        [
-          ffmpeg,
-          "-y",
-          "-i",
-          filePath,
-          "-c",
-          "copy",
-          "-movflags",
-          "+dash+global_sidx+frag_keyframe+empty_moov+default_base_moof",
-          "-f",
-          "mp4",
-          remuxPath,
-        ],
-        { stdout: "ignore", stderr: "pipe" },
-      );
-
-      trackedRemux = {
-        killSync: () => {
-          proc.killGroupSync();
-          cleanupRemuxStage();
-        },
-        exited: proc.exited.catch(() => {}),
-      };
-      this.diskWork.addRemuxProc(trackedRemux);
-
-      // Scale remux budget modestly with input size (60s floor, 180s cap)
-      const remuxTimeoutMs = Math.min(
-        180_000,
-        Math.max(60_000, Math.ceil(inputSize / (10 * 1024 * 1024)) * 1000),
-      );
-      timer = setTimeout(() => {
-        timedOut = true;
-        proc.killGroupSync();
-      }, remuxTimeoutMs);
-      timer.unref?.();
-
-      if (remuxReserveKey) {
-        let highWater = inputSize;
-        sizePollTimer = setInterval(() => {
-          try {
-            const st = fs.statSync(remuxPath);
-            if (st.size > highWater) {
-              highWater = st.size;
-              if (!this.ephemeralStore.reserveBytes(remuxReserveKey, st.size)) {
-                budgetExceeded = true;
-                proc.killGroupSync();
-              }
-            }
-          } catch {
-            // File not yet created
-          }
-        }, 100);
-        sizePollTimer.unref?.();
-      }
-
-      code = await proc.exited;
-      proc.killGroupSync();
-      await withTimeoutNull(proc.stderrPromise, timedOut || budgetExceeded ? 100 : 500);
-
-      if (budgetExceeded) {
-        const budgetErr = new Error(`Remux output exceeded shared ephemeral disk budget for ${filePath}`);
-        budgetErr.name = "BudgetExceededError";
-        throw budgetErr;
-      }
-
-      if (
-        !this.diskWork.isStopped() &&
-        !timedOut &&
-        code === 0 &&
-        fs.existsSync(remuxPath)
-      ) {
-        const finalRemuxSize = fs.statSync(remuxPath).size;
-        if (remuxReserveKey && !this.ephemeralStore.reserveBytes(remuxReserveKey, finalRemuxSize)) {
-          const budgetErr = new Error(
-            `Remux final output (${finalRemuxSize} bytes) exceeded shared ephemeral disk budget`,
-          );
-          budgetErr.name = "BudgetExceededError";
-          throw budgetErr;
-        }
-        if (hasValidGlobalMp4Sidx(remuxPath) && probeLocalFileDashRanges(remuxPath, "video/mp4")) {
-          fs.renameSync(remuxPath, filePath);
-          return filePath;
-        }
-      }
-      return filePath;
-    } finally {
-      if (timer) clearTimeout(timer);
-      if (sizePollTimer) clearInterval(sizePollTimer);
-      if (trackedRemux) {
-        this.diskWork.deleteRemuxProc(trackedRemux);
-      }
-      cleanupRemuxStage();
-      if (remuxReserveKey) {
-        this.ephemeralStore.releaseReservation(remuxReserveKey);
-      }
-    }
+    return ensureDashIndexedFile(
+      {
+        ffmpegPath: this.config.binaries.ffmpeg,
+        ephemeralStore: this.ephemeralStore,
+        diskWork: this.diskWork,
+      },
+      filePath,
+      mimeType,
+      reserveKey,
+      alreadyRegisteredSize,
+    );
   }
 }
