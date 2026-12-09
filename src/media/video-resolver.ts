@@ -163,9 +163,6 @@ function rebindRecordOrigin(record: ResolvedVideoRecord, origin: string): Resolv
 interface EscalationLadderContext {
   readonly videoId: string;
   readonly origin: string;
-  readonly minTier: PlaybackTier;
-  readonly maxTier: PlaybackTier;
-  readonly skipFastInnertube: boolean;
   readonly requireDashPair: boolean;
   readonly hintsPromise: Promise<InnertubeMetaHints>;
 }
@@ -652,36 +649,62 @@ export class VideoResolver {
     const ctx: EscalationLadderContext = {
       videoId,
       origin,
-      minTier,
-      maxTier,
-      skipFastInnertube,
       requireDashPair,
       hintsPromise: this.fetchInnertubeHints(videoId, origin),
     };
 
-    const tier1a = await this.executeTier1aFastInnertube(ctx);
-    if (tier1a.record) return tier1a.record;
+    let lastError: unknown = null;
+    let skipTier1b = false;
+    let sawMembersOnly = false;
+    let tier2Attempted = false;
+    let tier2Threw = false;
 
-    const tier1b = await this.executeTier1bAnonymousYtDlp(ctx, {
-      skipTier1b: tier1a.skipTier1b,
-      lastError: tier1a.error,
-      sawMembersOnly: tier1a.sawMembersOnly,
-    });
-    if (tier1b.record) return tier1b.record;
+    if (minTier <= 1 && maxTier >= 1 && !skipFastInnertube) {
+      const tier1a = await this.executeTier1aFastInnertube(ctx);
+      if (tier1a.record) return tier1a.record;
+      lastError = tier1a.error;
+      skipTier1b = tier1a.skipTier1b;
+      sawMembersOnly = tier1a.sawMembersOnly;
+    }
 
-    const tier2 = await this.executeTier2AuthFallback(ctx, tier1b.error);
-    if (tier2.record) return tier2.record;
+    if (minTier <= 1 && maxTier >= 1 && !skipTier1b) {
+      const tier1b = await this.executeTier1bAnonymousYtDlp(ctx, sawMembersOnly);
+      if (tier1b.record) return tier1b.record;
+      lastError = tier1b.error;
+      sawMembersOnly = tier1b.sawMembersOnly;
+    }
+
+    const isPermanentUnavailableBeforeTier2 =
+      lastError instanceof YtDlpError && lastError.kind === "unavailable";
+    const isTransientTimeout =
+      lastError instanceof YtDlpError && lastError.kind === "timeout";
+
+    if (
+      minTier <= 2 &&
+      maxTier >= 2 &&
+      this.config.playback.authFallback.enabled &&
+      !isPermanentUnavailableBeforeTier2 &&
+      !isTransientTimeout
+    ) {
+      tier2Attempted = true;
+      const tier2 = await this.executeTier2AuthFallback(ctx);
+      if (tier2.record) return tier2.record;
+      lastError = tier2.error;
+      tier2Threw = tier2.threw;
+    }
 
     const tier3 = await this.executeTier3EphemeralBuffer(ctx, {
-      lastError: tier2.error,
-      sawMembersOnly: tier1b.sawMembersOnly,
-      tier2Attempted: tier2.attempted,
-      tier2Threw: tier2.threw,
+      maxTier,
+      lastError,
+      sawMembersOnly,
+      tier2Attempted,
+      tier2Threw,
     });
     if (tier3.record) return tier3.record;
+    lastError = tier3.error;
 
-    throw tier3.error instanceof Error
-      ? tier3.error
+    throw lastError instanceof Error
+      ? lastError
       : new Error(`Failed to resolve video ${videoId}`);
   }
 
@@ -693,9 +716,6 @@ export class VideoResolver {
     | { record: ResolvedVideoRecord }
     | { record: null; error: unknown; skipTier1b: boolean; sawMembersOnly: boolean }
   > {
-    if (!(ctx.minTier <= 1 && ctx.maxTier >= 1 && !ctx.skipFastInnertube)) {
-      return { record: null, error: null, skipTier1b: false, sawMembersOnly: false };
-    }
     try {
       const fastRecord = await this.tryFastInnertubeDirect(
         ctx.videoId,
@@ -726,15 +746,12 @@ export class VideoResolver {
   // ─── TIER 1b: Anonymous IPv4 yt-dlp (-4 + Deno + optional bgutil POT) ──────
   private async executeTier1bAnonymousYtDlp(
     ctx: EscalationLadderContext,
-    prior: { skipTier1b: boolean; lastError: unknown; sawMembersOnly: boolean },
+    prevSawMembersOnly: boolean,
   ): Promise<
     | { record: ResolvedVideoRecord }
     | { record: null; error: unknown; sawMembersOnly: boolean }
   > {
-    if (!(ctx.minTier <= 1 && ctx.maxTier >= 1 && !prior.skipTier1b)) {
-      return { record: null, error: prior.lastError, sawMembersOnly: prior.sawMembersOnly };
-    }
-    let sawMembersOnly = prior.sawMembersOnly;
+    let sawMembersOnly = prevSawMembersOnly;
     try {
       const ytInfo = await this.ytDlp.extractVideoInfo(ctx.videoId, { useAuth: false });
       const hints = await ctx.hintsPromise;
@@ -781,28 +798,10 @@ export class VideoResolver {
   // ─── TIER 2: Silent Auth Fallback (Dedicated Firefox profile, NO --mark-watched) ─
   private async executeTier2AuthFallback(
     ctx: EscalationLadderContext,
-    lastError: unknown,
   ): Promise<
     | { record: ResolvedVideoRecord }
-    | { record: null; error: unknown; attempted: boolean; threw: boolean }
+    | { record: null; error: unknown; threw: boolean }
   > {
-    const isPermanentUnavailableBeforeTier2 =
-      lastError instanceof YtDlpError && lastError.kind === "unavailable";
-    const isTransientTimeout =
-      lastError instanceof YtDlpError && lastError.kind === "timeout";
-
-    if (
-      !(
-        ctx.minTier <= 2 &&
-        ctx.maxTier >= 2 &&
-        this.config.playback.authFallback.enabled &&
-        !isPermanentUnavailableBeforeTier2 &&
-        !isTransientTimeout
-      )
-    ) {
-      return { record: null, error: lastError, attempted: false, threw: false };
-    }
-
     try {
       const ytInfo = await this.ytDlp.extractVideoInfo(ctx.videoId, { useAuth: true });
       const hints = await ctx.hintsPromise;
@@ -822,14 +821,14 @@ export class VideoResolver {
         requireDashPair: ctx.requireDashPair,
         adaptiveCount: record.adaptiveFormats.length,
       });
-      return { record: null, error, attempted: true, threw: false };
+      return { record: null, error, threw: false };
     } catch (err) {
       this.logger.warn("Tier 2 silent auth fallback failed", {
         videoId: ctx.videoId,
         kind: err instanceof YtDlpError ? err.kind : "unknown",
         error: err instanceof Error ? err.message : String(err),
       });
-      return { record: null, error: err, attempted: true, threw: true };
+      return { record: null, error: err, threw: true };
     }
   }
 
@@ -842,13 +841,14 @@ export class VideoResolver {
   private async executeTier3EphemeralBuffer(
     ctx: EscalationLadderContext,
     prior: {
+      maxTier: PlaybackTier;
       lastError: unknown;
       sawMembersOnly: boolean;
       tier2Attempted: boolean;
       tier2Threw: boolean;
     },
   ): Promise<{ record: ResolvedVideoRecord } | { record: null; error: unknown }> {
-    const { lastError, sawMembersOnly, tier2Attempted, tier2Threw } = prior;
+    const { maxTier, lastError, sawMembersOnly, tier2Attempted, tier2Threw } = prior;
     const isPermanentUnavailableAfterTier2 =
       lastError instanceof YtDlpError &&
       (lastError.kind === "unavailable" ||
@@ -879,7 +879,7 @@ export class VideoResolver {
     }
 
     if (
-      ctx.maxTier >= 3 &&
+      maxTier >= 3 &&
       this.config.playback.ephemeralBuffer.enabled &&
       !this.diskWork.isStopped()
     ) {
