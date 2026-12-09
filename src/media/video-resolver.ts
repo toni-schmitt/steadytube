@@ -734,6 +734,7 @@ export class VideoResolver {
     if (!(ctx.minTier <= 1 && ctx.maxTier >= 1 && !prior.skipTier1b)) {
       return { record: null, error: prior.lastError, sawMembersOnly: prior.sawMembersOnly };
     }
+    let sawMembersOnly = prior.sawMembersOnly;
     try {
       const ytInfo = await this.ytDlp.extractVideoInfo(ctx.videoId, { useAuth: false });
       const hints = await ctx.hintsPromise;
@@ -743,7 +744,6 @@ export class VideoResolver {
         return { record };
       }
       let error: Error;
-      let sawMembersOnly = prior.sawMembersOnly;
       if (ytInfo.availability === "subscriber_only" || ytInfo.availability === "premium_only") {
         sawMembersOnly = true;
         error = new YtDlpError(
@@ -766,8 +766,9 @@ export class VideoResolver {
       });
       return { record: null, error, sawMembersOnly };
     } catch (err) {
-      const sawMembersOnly =
-        prior.sawMembersOnly || (err instanceof YtDlpError && err.kind === "members_only");
+      if (err instanceof YtDlpError && err.kind === "members_only") {
+        sawMembersOnly = true;
+      }
       this.logger.warn("Tier 1 extraction failed", {
         videoId: ctx.videoId,
         kind: err instanceof YtDlpError ? err.kind : "unknown",
