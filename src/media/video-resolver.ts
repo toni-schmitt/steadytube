@@ -14,7 +14,6 @@ import { ipv4FetchRaw, type FetchLike } from "../net/ipv4-fetch.ts";
 import {
   buildResolvedFromEphemeralBuffer,
   createColdTier3State,
-  downloadWithAuthFallback,
 } from "./cold-tier3.ts";
 import { ensureDashIndexedFile } from "./dash-remux.ts";
 import {
@@ -159,6 +158,25 @@ function rebindRecordOrigin(record: ResolvedVideoRecord, origin: string): Resolv
     adaptiveFormats,
     payload,
   };
+}
+
+interface EscalationLadderContext {
+  readonly videoId: string;
+  readonly origin: string;
+  readonly requireDashPair: boolean;
+  readonly hintsPromise: Promise<InnertubeMetaHints>;
+}
+
+function isRecordUsableForRequest(
+  record: ResolvedVideoRecord,
+  requireDashPair: boolean,
+): boolean {
+  if (requireDashPair) {
+    return hasCompleteDashPair(record.adaptiveFormats);
+  }
+  const hasVideoAdaptive = record.adaptiveFormats.some((f) => f.type.startsWith("video/"));
+  const hasMuxed = (record.payload.formatStreams as unknown[]).length > 0;
+  return hasVideoAdaptive || hasMuxed;
 }
 
 export class VideoResolver {
@@ -628,7 +646,12 @@ export class VideoResolver {
     requireDashPair = false,
   ): Promise<ResolvedVideoRecord> {
     // Launch anonymous IPv4 InnerTube metadata lookup in parallel (non-fatal, capped to 6s)
-    const hintsPromise = this.fetchInnertubeHints(videoId, origin);
+    const ctx: EscalationLadderContext = {
+      videoId,
+      origin,
+      requireDashPair,
+      hintsPromise: this.fetchInnertubeHints(videoId, origin),
+    };
 
     let lastError: unknown = null;
     let skipTier1b = false;
@@ -636,86 +659,21 @@ export class VideoResolver {
     let tier2Attempted = false;
     let tier2Threw = false;
 
-    const isRecordUsableForRequest = (record: ResolvedVideoRecord): boolean => {
-      if (requireDashPair) {
-        return hasCompleteDashPair(record.adaptiveFormats);
-      }
-      const hasVideoAdaptive = record.adaptiveFormats.some((f) => f.type.startsWith("video/"));
-      const hasMuxed = (record.payload.formatStreams as unknown[]).length > 0;
-      return hasVideoAdaptive || hasMuxed;
-    };
-
-    // ─── TIER 1a: Fast Anonymous IPv4 InnerTube (VISIONOS / ANDROID_VR / IOS) ──
-    // Direct non-SABR 1080p/4K DASH streams with YouTube's exact init/index ranges in ~200ms!
     if (minTier <= 1 && maxTier >= 1 && !skipFastInnertube) {
-      try {
-        const fastRecord = await this.tryFastInnertubeDirect(videoId, origin, hintsPromise);
-        if (fastRecord && hasCompleteDashPair(fastRecord.adaptiveFormats)) {
-          this.metrics.tier1Hits++;
-          return fastRecord;
-        }
-      } catch (err) {
-        lastError = err;
-        if (err instanceof YtDlpError && err.kind === "members_only") {
-          skipTier1b = true;
-          sawMembersOnly = true;
-          this.logger.info(
-            "Tier 1a detected members-only/paywalled video; skipping anonymous Tier 1b",
-            { videoId, reason: err.message },
-          );
-        } else {
-          this.logger.debug("Tier 1a fast IPv4 InnerTube skipped; falling through to yt-dlp -4", {
-            videoId,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
+      const tier1a = await this.executeTier1aFastInnertube(ctx);
+      if (tier1a.record) return tier1a.record;
+      lastError = tier1a.error;
+      skipTier1b = tier1a.skipTier1b;
+      sawMembersOnly = tier1a.sawMembersOnly;
     }
 
-    // ─── TIER 1b: Anonymous IPv4 yt-dlp (-4 + Deno + optional bgutil POT) ──────
     if (minTier <= 1 && maxTier >= 1 && !skipTier1b) {
-      try {
-        const ytInfo = await this.ytDlp.extractVideoInfo(videoId, { useAuth: false });
-        const hints = await hintsPromise;
-        const record = await this.buildResolvedFromYtDlp(videoId, origin, ytInfo, hints, 1);
-        if (isRecordUsableForRequest(record)) {
-          this.metrics.tier1Hits++;
-          return record;
-        }
-        if (ytInfo.availability === "subscriber_only" || ytInfo.availability === "premium_only") {
-          sawMembersOnly = true;
-          lastError = new YtDlpError(
-            "This video requires channel membership or purchase.",
-            "members_only",
-            "",
-            null,
-          );
-        } else {
-          lastError = new Error(
-            requireDashPair
-              ? "Tier 1 returned incomplete DASH formats (missing video or audio)"
-              : "Tier 1 returned no direct playable video DASH/MP4 formats",
-          );
-        }
-        this.logger.warn("Tier 1 returned incomplete playable formats; escalating", {
-          videoId,
-          requireDashPair,
-          adaptiveCount: record.adaptiveFormats.length,
-        });
-      } catch (err) {
-        lastError = err;
-        if (err instanceof YtDlpError && err.kind === "members_only") {
-          sawMembersOnly = true;
-        }
-        this.logger.warn("Tier 1 extraction failed", {
-          videoId,
-          kind: err instanceof YtDlpError ? err.kind : "unknown",
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
+      const tier1b = await this.executeTier1bAnonymousYtDlp(ctx, sawMembersOnly);
+      if (tier1b.record) return tier1b.record;
+      lastError = tier1b.error;
+      sawMembersOnly = tier1b.sawMembersOnly;
     }
 
-    // ─── TIER 2: Silent Auth Fallback (Dedicated Firefox profile, NO --mark-watched) ─
     const isPermanentUnavailableBeforeTier2 =
       lastError instanceof YtDlpError && lastError.kind === "unavailable";
     const isTransientTimeout =
@@ -729,42 +687,168 @@ export class VideoResolver {
       !isTransientTimeout
     ) {
       tier2Attempted = true;
-      try {
-        const ytInfo = await this.ytDlp.extractVideoInfo(videoId, { useAuth: true });
-        const hints = await hintsPromise;
-        const record = await this.buildResolvedFromYtDlp(videoId, origin, ytInfo, hints, 2);
-        if (isRecordUsableForRequest(record)) {
-          this.metrics.tier2Hits++;
-          this.logger.info("Tier 2 silent auth fallback succeeded", { videoId });
-          return record;
-        }
-        lastError = new Error(
-          requireDashPair
-            ? "Tier 2 returned incomplete DASH formats (missing video or audio)"
-            : "Tier 2 returned no direct playable video DASH/MP4 formats",
-        );
-        this.logger.warn("Tier 2 returned incomplete playable formats; escalating to Tier 3", {
-          videoId,
-          requireDashPair,
-          adaptiveCount: record.adaptiveFormats.length,
-        });
-      } catch (err) {
-        tier2Threw = true;
-        lastError = err;
-        this.logger.warn("Tier 2 silent auth fallback failed", {
-          videoId,
-          kind: err instanceof YtDlpError ? err.kind : "unknown",
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
+      const tier2 = await this.executeTier2AuthFallback(ctx);
+      if (tier2.record) return tier2.record;
+      lastError = tier2.error;
+      tier2Threw = tier2.threw;
     }
 
-    // ─── TIER 3: Silent Ephemeral Buffer Fallback ──────────────────────────────
-    // Short-circuit (do NOT run Tier 3 ephemeral disk buffering) when:
-    // - Video is permanently unavailable (from either Tier 1 or Tier 2)
-    // - Video is members-only / paywalled and Tier 2 was disabled or its extraction threw
-    // - Tier 2 ran with signed-in cookies and still failed with auth_required
-    // - Extraction timed out (from either Tier 1 or Tier 2)
+    const tier3 = await this.executeTier3EphemeralBuffer(ctx, {
+      maxTier,
+      lastError,
+      sawMembersOnly,
+      tier2Attempted,
+      tier2Threw,
+    });
+    if (tier3.record) return tier3.record;
+    lastError = tier3.error;
+
+    throw lastError instanceof Error
+      ? lastError
+      : new Error(`Failed to resolve video ${videoId}`);
+  }
+
+  // ─── TIER 1a: Fast Anonymous IPv4 InnerTube (VISIONOS / ANDROID_VR / IOS) ──
+  // Direct non-SABR 1080p/4K DASH streams with YouTube's exact init/index ranges in ~200ms!
+  private async executeTier1aFastInnertube(
+    ctx: EscalationLadderContext,
+  ): Promise<
+    | { record: ResolvedVideoRecord }
+    | { record: null; error: unknown; skipTier1b: boolean; sawMembersOnly: boolean }
+  > {
+    try {
+      const fastRecord = await this.tryFastInnertubeDirect(
+        ctx.videoId,
+        ctx.origin,
+        ctx.hintsPromise,
+      );
+      if (fastRecord && hasCompleteDashPair(fastRecord.adaptiveFormats)) {
+        this.metrics.tier1Hits++;
+        return { record: fastRecord };
+      }
+      return { record: null, error: null, skipTier1b: false, sawMembersOnly: false };
+    } catch (err) {
+      if (err instanceof YtDlpError && err.kind === "members_only") {
+        this.logger.info(
+          "Tier 1a detected members-only/paywalled video; skipping anonymous Tier 1b",
+          { videoId: ctx.videoId, reason: err.message },
+        );
+        return { record: null, error: err, skipTier1b: true, sawMembersOnly: true };
+      }
+      this.logger.debug("Tier 1a fast IPv4 InnerTube skipped; falling through to yt-dlp -4", {
+        videoId: ctx.videoId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return { record: null, error: err, skipTier1b: false, sawMembersOnly: false };
+    }
+  }
+
+  // ─── TIER 1b: Anonymous IPv4 yt-dlp (-4 + Deno + optional bgutil POT) ──────
+  private async executeTier1bAnonymousYtDlp(
+    ctx: EscalationLadderContext,
+    prevSawMembersOnly: boolean,
+  ): Promise<
+    | { record: ResolvedVideoRecord }
+    | { record: null; error: unknown; sawMembersOnly: boolean }
+  > {
+    let sawMembersOnly = prevSawMembersOnly;
+    try {
+      const ytInfo = await this.ytDlp.extractVideoInfo(ctx.videoId, { useAuth: false });
+      const hints = await ctx.hintsPromise;
+      const record = await this.buildResolvedFromYtDlp(ctx.videoId, ctx.origin, ytInfo, hints, 1);
+      if (isRecordUsableForRequest(record, ctx.requireDashPair)) {
+        this.metrics.tier1Hits++;
+        return { record };
+      }
+      let error: Error;
+      if (ytInfo.availability === "subscriber_only" || ytInfo.availability === "premium_only") {
+        sawMembersOnly = true;
+        error = new YtDlpError(
+          "This video requires channel membership or purchase.",
+          "members_only",
+          "",
+          null,
+        );
+      } else {
+        error = new Error(
+          ctx.requireDashPair
+            ? "Tier 1 returned incomplete DASH formats (missing video or audio)"
+            : "Tier 1 returned no direct playable video DASH/MP4 formats",
+        );
+      }
+      this.logger.warn("Tier 1 returned incomplete playable formats; escalating", {
+        videoId: ctx.videoId,
+        requireDashPair: ctx.requireDashPair,
+        adaptiveCount: record.adaptiveFormats.length,
+      });
+      return { record: null, error, sawMembersOnly };
+    } catch (err) {
+      if (err instanceof YtDlpError && err.kind === "members_only") {
+        sawMembersOnly = true;
+      }
+      this.logger.warn("Tier 1 extraction failed", {
+        videoId: ctx.videoId,
+        kind: err instanceof YtDlpError ? err.kind : "unknown",
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return { record: null, error: err, sawMembersOnly };
+    }
+  }
+
+  // ─── TIER 2: Silent Auth Fallback (Dedicated Firefox profile, NO --mark-watched) ─
+  private async executeTier2AuthFallback(
+    ctx: EscalationLadderContext,
+  ): Promise<
+    | { record: ResolvedVideoRecord }
+    | { record: null; error: unknown; threw: boolean }
+  > {
+    try {
+      const ytInfo = await this.ytDlp.extractVideoInfo(ctx.videoId, { useAuth: true });
+      const hints = await ctx.hintsPromise;
+      const record = await this.buildResolvedFromYtDlp(ctx.videoId, ctx.origin, ytInfo, hints, 2);
+      if (isRecordUsableForRequest(record, ctx.requireDashPair)) {
+        this.metrics.tier2Hits++;
+        this.logger.info("Tier 2 silent auth fallback succeeded", { videoId: ctx.videoId });
+        return { record };
+      }
+      const error = new Error(
+        ctx.requireDashPair
+          ? "Tier 2 returned incomplete DASH formats (missing video or audio)"
+          : "Tier 2 returned no direct playable video DASH/MP4 formats",
+      );
+      this.logger.warn("Tier 2 returned incomplete playable formats; escalating to Tier 3", {
+        videoId: ctx.videoId,
+        requireDashPair: ctx.requireDashPair,
+        adaptiveCount: record.adaptiveFormats.length,
+      });
+      return { record: null, error, threw: false };
+    } catch (err) {
+      this.logger.warn("Tier 2 silent auth fallback failed", {
+        videoId: ctx.videoId,
+        kind: err instanceof YtDlpError ? err.kind : "unknown",
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return { record: null, error: err, threw: true };
+    }
+  }
+
+  // ─── TIER 3: Silent Ephemeral Buffer Fallback ──────────────────────────────
+  // Short-circuit (do NOT run Tier 3 ephemeral disk buffering) when:
+  // - Video is permanently unavailable (from either Tier 1 or Tier 2)
+  // - Video is members-only / paywalled and Tier 2 was disabled or its extraction threw
+  // - Tier 2 ran with signed-in cookies and still failed with auth_required
+  // - Extraction timed out (from either Tier 1 or Tier 2)
+  private async executeTier3EphemeralBuffer(
+    ctx: EscalationLadderContext,
+    prior: {
+      maxTier: PlaybackTier;
+      lastError: unknown;
+      sawMembersOnly: boolean;
+      tier2Attempted: boolean;
+      tier2Threw: boolean;
+    },
+  ): Promise<{ record: ResolvedVideoRecord } | { record: null; error: unknown }> {
+    const { maxTier, lastError, sawMembersOnly, tier2Attempted, tier2Threw } = prior;
     const isPermanentUnavailableAfterTier2 =
       lastError instanceof YtDlpError &&
       (lastError.kind === "unavailable" ||
@@ -784,32 +868,39 @@ export class VideoResolver {
           ? "Skipping Tier 3 ephemeral buffer after extraction timeout"
           : "Skipping Tier 3 ephemeral buffer for unavailable/restricted video",
         {
-          videoId,
+          videoId: ctx.videoId,
           kind: lastError instanceof YtDlpError ? lastError.kind : "unknown",
           sawMembersOnly,
           tier2Attempted,
           tier2Threw,
         },
       );
-    } else if (maxTier >= 3 && this.config.playback.ephemeralBuffer.enabled && !this.diskWork.isStopped()) {
+      return { record: null, error: lastError };
+    }
+
+    if (
+      maxTier >= 3 &&
+      this.config.playback.ephemeralBuffer.enabled &&
+      !this.diskWork.isStopped()
+    ) {
       try {
-        const hints = await hintsPromise;
-        const record = await this.buildResolvedFromEphemeralBuffer(videoId, origin, hints);
+        const hints = await ctx.hintsPromise;
+        const record = await this.buildResolvedFromEphemeralBuffer(ctx.videoId, ctx.origin, hints);
         this.metrics.tier3Hits++;
-        this.logger.info("Tier 3 silent ephemeral buffer fallback succeeded", { videoId });
-        return record;
+        this.logger.info("Tier 3 silent ephemeral buffer fallback succeeded", {
+          videoId: ctx.videoId,
+        });
+        return { record };
       } catch (err) {
-        lastError = err;
         this.logger.error("Tier 3 ephemeral buffer fallback failed", {
-          videoId,
+          videoId: ctx.videoId,
           error: err instanceof Error ? err.message : String(err),
         });
+        return { record: null, error: err };
       }
     }
 
-    throw lastError instanceof Error
-      ? lastError
-      : new Error(`Failed to resolve video ${videoId}`);
+    return { record: null, error: lastError };
   }
 
   private tryFastInnertubeDirect(
@@ -862,25 +953,6 @@ export class VideoResolver {
       attachVerifiedLocalHashes,
       nextRecordGen: () => ++this.recordSeq,
     });
-  }
-
-  private downloadWithAuthFallback(
-    videoId: string,
-    selector: string,
-    outputPath: string,
-    limits?: { preferAuth?: boolean; maxBytes?: number; onStagingBytes?: (bytes: number) => boolean },
-  ): Promise<{ usedAuth: boolean }> {
-    return downloadWithAuthFallback(
-      {
-        config: this.config,
-        ytDlp: this.ytDlp,
-        diskWork: this.diskWork,
-      },
-      videoId,
-      selector,
-      outputPath,
-      limits,
-    );
   }
 
   private ensureDashIndexedFile(
