@@ -30,6 +30,50 @@ type FeedAttemptOutcome =
       attemptElapsedMs: number;
     };
 
+// The values every attempt and log line of one upstream feed fetch share.
+interface FeedFetch {
+  kind: FeedKind;
+  id: string;
+  upstreamUrl: string;
+  sharedSignal: AbortSignal;
+}
+
+function finishOutcome(outcome: FeedAttemptOutcome, sharedSignal: AbortSignal) {
+  if (sharedSignal.aborted) {
+    throw getAbortError(sharedSignal);
+  }
+  if (outcome.kind === "response") {
+    return {
+      status: outcome.status,
+      contentType: outcome.contentType,
+      body: outcome.body,
+      attemptElapsedMs: outcome.attemptElapsedMs,
+    };
+  }
+  throw outcome.error instanceof Error
+    ? outcome.error
+    : new Error(String(outcome.error ?? "Upstream feed fetch failed"));
+}
+
+function outcomeRank(outcome: FeedAttemptOutcome): number {
+  if (outcome.kind !== "response") return 0;
+  if (outcome.status === 200) return 4;
+  if (outcome.status === 404) return 3;
+  if (outcome.status < 500) return 2;
+  return 1;
+}
+
+function pickBestOutcome(
+  first: FeedAttemptOutcome | undefined,
+  second: FeedAttemptOutcome | undefined,
+): FeedAttemptOutcome {
+  if (!first) {
+    return second ?? { kind: "error", error: new Error("Upstream feed fetch failed"), attemptElapsedMs: 0 };
+  }
+  if (!second) return first;
+  return outcomeRank(second) >= outcomeRank(first) ? second : first;
+}
+
 export interface FeedUpstreamOptions {
   feedHedgeDelayMs?: number;
   feedAttemptTimeoutMs?: number;
@@ -137,129 +181,13 @@ export class FeedUpstream {
       throw getAbortError(sharedSignal);
     }
 
-    const logOutcome = (message: string, outcome: FeedAttemptOutcome, attempt?: 0 | 1) => {
-      this.logger.debug(message, {
-        kind,
-        id,
-        ...(attempt !== undefined ? { attempt } : {}),
-        ...(outcome.kind === "response"
-          ? { status: outcome.status }
-          : { error: outcome.error instanceof Error ? outcome.error.message : String(outcome.error) }),
-        elapsedMs: outcome.attemptElapsedMs,
-      });
-    };
-
-    const finishOutcome = (outcome: FeedAttemptOutcome) => {
-      if (sharedSignal.aborted) {
-        throw getAbortError(sharedSignal);
-      }
-      if (outcome.kind === "response") {
-        return {
-          status: outcome.status,
-          contentType: outcome.contentType,
-          body: outcome.body,
-          attemptElapsedMs: outcome.attemptElapsedMs,
-        };
-      }
-      throw outcome.error instanceof Error
-        ? outcome.error
-        : new Error(String(outcome.error ?? "Upstream feed fetch failed"));
-    };
-
-    const outcomeRank = (outcome: FeedAttemptOutcome): number => {
-      if (outcome.kind !== "response") return 0;
-      if (outcome.status === 200) return 4;
-      if (outcome.status === 404) return 3;
-      if (outcome.status < 500) return 2;
-      return 1;
-    };
-
-    const pickBestOutcome = (
-      first: FeedAttemptOutcome | undefined,
-      second: FeedAttemptOutcome | undefined,
-    ): FeedAttemptOutcome => {
-      if (!first) {
-        return second ?? { kind: "error", error: new Error("Upstream feed fetch failed"), attemptElapsedMs: 0 };
-      }
-      if (!second) return first;
-      return outcomeRank(second) >= outcomeRank(first) ? second : first;
-    };
-
-    const runAttempt = async (
-      ctrl: AbortController,
-      opts: { freshConnection: boolean; alternateIpv4: boolean },
-    ): Promise<FeedAttemptOutcome> => {
-      const attemptStartedAt = Date.now();
-      const timeoutSignal = AbortSignal.timeout(this.feedAttemptTimeoutMs);
-      const attemptSignal = AbortSignal.any([sharedSignal, ctrl.signal, timeoutSignal]);
-      try {
-        const res = await this.fetchFn(upstreamUrl, {
-          method: "GET",
-          timeoutMs: this.feedAttemptTimeoutMs,
-          signal: attemptSignal,
-          httpsOnly: true,
-          publicIpv4Only: true,
-          freshConnection: opts.freshConnection,
-          alternateIpv4: opts.alternateIpv4,
-          allowedHost: (h) => ALLOWED_FEED_HOST.test(h),
-          headers: {
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
-            Accept: "application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
-          },
-        });
-        const status = res.status;
-        const contentType = res.headers.get("content-type") || "application/atom+xml; charset=utf-8";
-
-        if (status === 404) {
-          await res.body?.cancel().catch(() => {});
-          return {
-            kind: "response",
-            status: 404,
-            contentType,
-            body: "Not Found",
-            attemptElapsedMs: Date.now() - attemptStartedAt,
-          };
-        }
-        if (status >= 500) {
-          let body = "";
-          try {
-            const bodyBytes = await readBoundedResponseBytes(res, MAX_FEED_BODY_BYTES);
-            body = new TextDecoder("utf-8").decode(bodyBytes);
-          } catch {
-            // Preserve the upstream 5xx status even if its error body stream fails or exceeds bounds.
-          }
-          return {
-            kind: "response",
-            status,
-            contentType,
-            body,
-            attemptElapsedMs: Date.now() - attemptStartedAt,
-          };
-        }
-
-        const bodyBytes = await readBoundedResponseBytes(res, MAX_FEED_BODY_BYTES);
-        return {
-          kind: "response",
-          status,
-          contentType,
-          body: new TextDecoder("utf-8").decode(bodyBytes),
-          attemptElapsedMs: Date.now() - attemptStartedAt,
-        };
-      } catch (err) {
-        return {
-          kind: "error",
-          error: err,
-          attemptElapsedMs: Date.now() - attemptStartedAt,
-        };
-      }
-    };
-
+    const feedFetch: FeedFetch = { kind, id, upstreamUrl, sharedSignal };
     const ctrl0 = new AbortController();
     const ctrl1 = new AbortController();
     const attempt0Done = new AbortController();
     let attempt0Settled = false;
 
-    const attempt0Promise = runAttempt(ctrl0, {
+    const attempt0Promise = this.runAttempt(feedFetch, ctrl0, {
       freshConnection: false,
       alternateIpv4: false,
     }).then((outcome) => {
@@ -267,26 +195,6 @@ export class FeedUpstream {
       attempt0Done.abort();
       return outcome;
     });
-
-    const handleUnhedgedOutcome = async (r0: FeedAttemptOutcome) => {
-      if (sharedSignal.aborted) {
-        throw getAbortError(sharedSignal);
-      }
-      if (r0.kind === "response" && r0.status < 500) {
-        this.consecutiveHedgeWins = 0;
-        return finishOutcome(r0);
-      }
-      logOutcome("RSS feed upstream attempt failed; retrying", r0, 0);
-      await sleepWithAbort(this.feedRetryBackoffMs, sharedSignal);
-      // A transport error/timeout in ipv4Fetch already rotated the sticky IPv4 A -> B, so
-      // keep alternateIpv4 false to dial B rather than wrapping back to A on two-IP hosts.
-      // An HTTP 5xx did not rotate the sticky IP, so request alternateIpv4: true there.
-      const r1 = await runAttempt(ctrl1, {
-        freshConnection: true,
-        alternateIpv4: r0.kind === "response",
-      });
-      return finishOutcome(pickBestOutcome(r0, r1));
-    };
 
     const waitSignal = AbortSignal.any([sharedSignal, attempt0Done.signal]);
 
@@ -299,7 +207,7 @@ export class FeedUpstream {
         throw getAbortError(sharedSignal);
       }
       if (attempt0Settled) {
-        return await handleUnhedgedOutcome(await attempt0Promise);
+        return await this.handleUnhedgedOutcome(feedFetch, ctrl1, await attempt0Promise);
       }
 
       // Attempt 0 is still pending past the hedge threshold: acquire spare upstream capacity
@@ -312,65 +220,208 @@ export class FeedUpstream {
       }
       if (attempt0Settled || !releaseHedgePermit) {
         releaseHedgePermit?.();
-        return await handleUnhedgedOutcome(await attempt0Promise);
+        return await this.handleUnhedgedOutcome(feedFetch, ctrl1, await attempt0Promise);
       }
 
-      this.logger.debug("RSS feed upstream attempt slow; hedging on fresh connection", {
-        kind,
-        id,
-        elapsedMs: this.feedHedgeDelayMs,
-      });
-      const attempt1Promise = runAttempt(ctrl1, {
-        freshConnection: true,
-        alternateIpv4: true,
-      }).finally(() => {
-        releaseHedgePermit();
-      });
-
-      let non200Count = 0;
-      const toWinning200 = (attemptIndex: 0 | 1, promise: Promise<FeedAttemptOutcome>) =>
-        promise.then((outcome) => {
-          if (outcome.kind === "response" && outcome.status === 200) {
-            return { attemptIndex, outcome };
-          }
-          if (++non200Count === 1 && !sharedSignal.aborted) {
-            logOutcome("RSS feed upstream attempt failed; waiting on other attempt", outcome, attemptIndex);
-          }
-          throw outcome;
-        });
-
+      const hedgeRace = this.raceHedgedAttempts(feedFetch, attempt0Promise, ctrl1, releaseHedgePermit);
       try {
-        const { attemptIndex, outcome } = await Promise.any([
-          toWinning200(0, attempt0Promise),
-          toWinning200(1, attempt1Promise),
-        ]);
-        if (attemptIndex === 0) {
-          this.consecutiveHedgeWins = 0;
-          ctrl1.abort(new DOMException("Primary feed attempt won", "AbortError"));
-        } else {
-          const rotateStickyIp =
-            !attempt0Settled && ++this.consecutiveHedgeWins >= FEED_HEDGE_WINS_TO_ROTATE_IP;
-          if (rotateStickyIp) {
-            this.consecutiveHedgeWins = 0;
-          }
-          ctrl0.abort(
-            rotateStickyIp
-              ? new DOMException("Repeated hedge wins; rotating sticky IPv4", "TimeoutError")
-              : new DOMException("Hedged feed attempt won", "AbortError"),
-          );
-        }
-        return finishOutcome(outcome);
+        const { attemptIndex, outcome } = await hedgeRace;
+        this.abortLosingAttempt(attemptIndex, attempt0Settled, ctrl0, ctrl1);
+        return finishOutcome(outcome, sharedSignal);
       } catch (aggErr) {
         const outcomes =
           aggErr instanceof AggregateError
             ? (aggErr.errors as FeedAttemptOutcome[])
             : [];
-        return finishOutcome(pickBestOutcome(outcomes[0], outcomes[1]));
+        return finishOutcome(pickBestOutcome(outcomes[0], outcomes[1]), sharedSignal);
       }
     } finally {
       attempt0Done.abort();
       ctrl0.abort();
       ctrl1.abort();
     }
+  }
+
+  private async runAttempt(
+    feedFetch: FeedFetch,
+    ctrl: AbortController,
+    opts: { freshConnection: boolean; alternateIpv4: boolean },
+  ): Promise<FeedAttemptOutcome> {
+    const { upstreamUrl, sharedSignal } = feedFetch;
+    const attemptStartedAt = Date.now();
+    const timeoutSignal = AbortSignal.timeout(this.feedAttemptTimeoutMs);
+    const attemptSignal = AbortSignal.any([sharedSignal, ctrl.signal, timeoutSignal]);
+    try {
+      const res = await this.fetchFn(upstreamUrl, {
+        method: "GET",
+        timeoutMs: this.feedAttemptTimeoutMs,
+        signal: attemptSignal,
+        httpsOnly: true,
+        publicIpv4Only: true,
+        freshConnection: opts.freshConnection,
+        alternateIpv4: opts.alternateIpv4,
+        allowedHost: (h) => ALLOWED_FEED_HOST.test(h),
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+          Accept: "application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+        },
+      });
+      const status = res.status;
+      const contentType = res.headers.get("content-type") || "application/atom+xml; charset=utf-8";
+
+      if (status === 404) {
+        await res.body?.cancel().catch(() => {});
+        return {
+          kind: "response",
+          status: 404,
+          contentType,
+          body: "Not Found",
+          attemptElapsedMs: Date.now() - attemptStartedAt,
+        };
+      }
+      if (status >= 500) {
+        let body = "";
+        try {
+          const bodyBytes = await readBoundedResponseBytes(res, MAX_FEED_BODY_BYTES);
+          body = new TextDecoder("utf-8").decode(bodyBytes);
+        } catch {
+          // Preserve the upstream 5xx status even if its error body stream fails or exceeds bounds.
+        }
+        return {
+          kind: "response",
+          status,
+          contentType,
+          body,
+          attemptElapsedMs: Date.now() - attemptStartedAt,
+        };
+      }
+
+      const bodyBytes = await readBoundedResponseBytes(res, MAX_FEED_BODY_BYTES);
+      return {
+        kind: "response",
+        status,
+        contentType,
+        body: new TextDecoder("utf-8").decode(bodyBytes),
+        attemptElapsedMs: Date.now() - attemptStartedAt,
+      };
+    } catch (err) {
+      return {
+        kind: "error",
+        error: err,
+        attemptElapsedMs: Date.now() - attemptStartedAt,
+      };
+    }
+  }
+
+  private async handleUnhedgedOutcome(
+    feedFetch: FeedFetch,
+    ctrl1: AbortController,
+    r0: FeedAttemptOutcome,
+  ) {
+    const { sharedSignal } = feedFetch;
+    if (sharedSignal.aborted) {
+      throw getAbortError(sharedSignal);
+    }
+    if (r0.kind === "response" && r0.status < 500) {
+      this.consecutiveHedgeWins = 0;
+      return finishOutcome(r0, sharedSignal);
+    }
+    this.logOutcome(feedFetch, "RSS feed upstream attempt failed; retrying", r0, 0);
+    await sleepWithAbort(this.feedRetryBackoffMs, sharedSignal);
+    // A transport error/timeout in ipv4Fetch already rotated the sticky IPv4 A -> B, so
+    // keep alternateIpv4 false to dial B rather than wrapping back to A on two-IP hosts.
+    // An HTTP 5xx did not rotate the sticky IP, so request alternateIpv4: true there.
+    const r1 = await this.runAttempt(feedFetch, ctrl1, {
+      freshConnection: true,
+      alternateIpv4: r0.kind === "response",
+    });
+    return finishOutcome(pickBestOutcome(r0, r1), sharedSignal);
+  }
+
+  /**
+   * Starts the hedged attempt and returns the race of both attempts: it resolves with the first 200
+   * and rejects with an AggregateError of both outcomes when neither attempt gets one. Not async, so
+   * awaiting it takes the same microtask ticks as awaiting Promise.any inline.
+   */
+  private raceHedgedAttempts(
+    feedFetch: FeedFetch,
+    attempt0Promise: Promise<FeedAttemptOutcome>,
+    ctrl1: AbortController,
+    releaseHedgePermit: () => void,
+  ): Promise<{ attemptIndex: 0 | 1; outcome: FeedAttemptOutcome }> {
+    this.logger.debug("RSS feed upstream attempt slow; hedging on fresh connection", {
+      kind: feedFetch.kind,
+      id: feedFetch.id,
+      elapsedMs: this.feedHedgeDelayMs,
+    });
+    const attempt1Promise = this.runAttempt(feedFetch, ctrl1, {
+      freshConnection: true,
+      alternateIpv4: true,
+    }).finally(() => {
+      releaseHedgePermit();
+    });
+
+    let non200Count = 0;
+    const toWinning200 = (attemptIndex: 0 | 1, promise: Promise<FeedAttemptOutcome>) =>
+      promise.then((outcome) => {
+        if (outcome.kind === "response" && outcome.status === 200) {
+          return { attemptIndex, outcome };
+        }
+        if (++non200Count === 1 && !feedFetch.sharedSignal.aborted) {
+          this.logOutcome(
+            feedFetch,
+            "RSS feed upstream attempt failed; waiting on other attempt",
+            outcome,
+            attemptIndex,
+          );
+        }
+        throw outcome;
+      });
+
+    return Promise.any([
+      toWinning200(0, attempt0Promise),
+      toWinning200(1, attempt1Promise),
+    ]);
+  }
+
+  /** Aborts the attempt that lost the hedge race and updates the hedge-win streak shared by all fetches. */
+  private abortLosingAttempt(
+    attemptIndex: 0 | 1,
+    attempt0Settled: boolean,
+    ctrl0: AbortController,
+    ctrl1: AbortController,
+  ): void {
+    if (attemptIndex === 0) {
+      this.consecutiveHedgeWins = 0;
+      ctrl1.abort(new DOMException("Primary feed attempt won", "AbortError"));
+    } else {
+      const rotateStickyIp =
+        !attempt0Settled && ++this.consecutiveHedgeWins >= FEED_HEDGE_WINS_TO_ROTATE_IP;
+      if (rotateStickyIp) {
+        this.consecutiveHedgeWins = 0;
+      }
+      ctrl0.abort(
+        rotateStickyIp
+          ? new DOMException("Repeated hedge wins; rotating sticky IPv4", "TimeoutError")
+          : new DOMException("Hedged feed attempt won", "AbortError"),
+      );
+    }
+  }
+
+  private logOutcome(
+    feedFetch: FeedFetch,
+    message: string,
+    outcome: FeedAttemptOutcome,
+    attempt?: 0 | 1,
+  ): void {
+    this.logger.debug(message, {
+      kind: feedFetch.kind,
+      id: feedFetch.id,
+      ...(attempt !== undefined ? { attempt } : {}),
+      ...(outcome.kind === "response"
+        ? { status: outcome.status }
+        : { error: outcome.error instanceof Error ? outcome.error.message : String(outcome.error) }),
+      elapsedMs: outcome.attemptElapsedMs,
+    });
   }
 }
