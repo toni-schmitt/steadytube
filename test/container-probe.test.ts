@@ -1044,6 +1044,24 @@ describe("MP4 box headers and sidx on edge-case input", () => {
     expect(probe(withDeclaredSize(sidx, sidx.byteLength + 1))).toBeNull();
   });
 
+  test("sidx references that hasValidGlobalMp4Sidx rejects still give probeMp4TrackMetadata a duration", () => {
+    const hierarchical = makeSidxBox(refs, { referenceType: 1 });
+    const zeroSize = makeSidxBox([...refs, 0]);
+    const zeroDuration = makeSidxBox(refs);
+    new DataView(zeroDuration.buffer).setUint32(16, 500, false); // timescale
+    new DataView(zeroDuration.buffer).setUint32(48, 0, false); // subsegment_duration of the second reference
+    const moovBox = makeContainerBox("moov", makeMvhd(1000, 0));
+    const cases: Array<[Uint8Array, number]> = [
+      [hierarchical, 2],
+      [zeroSize, 3],
+      [zeroDuration, 2],
+    ];
+    for (const [sidx, durationSec] of cases) {
+      expect(isGlobalSidx(ftyp, moov, sidx, frag1, moof, mdat2)).toBe(false);
+      expect(probeMp4TrackMetadata(writeFile(ftyp, moovBox, sidx))).toEqual({ durationSec });
+    }
+  });
+
   test("hasValidGlobalMp4Sidx stops after 250,000 top-level boxes; probeMp4TrackMetadata has no such cap", () => {
     expect(isGlobalSidx(valid, manyFreeBoxes(250_000 - 7))).toBe(true);
     expect(isGlobalSidx(valid, manyFreeBoxes(250_000 - 6))).toBe(false);
