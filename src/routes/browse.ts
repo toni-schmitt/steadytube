@@ -158,7 +158,7 @@ export class BrowseRoutes {
         };
       });
 
-      session = await advanceSession(
+      const paging = advanceSession(
         this.searchSessions,
         this.searchInitInflight,
         sessionKey,
@@ -188,6 +188,20 @@ export class BrowseRoutes {
           })();
         },
       );
+      // Awaited here, not in a helper, so the response is built in the same microtask as the last
+      // paging check; see advanceSession.
+      let progress = paging.next();
+      while (!progress.done) {
+        let settled: unknown;
+        try {
+          settled = await progress.value;
+        } catch (err) {
+          progress = paging.throw(err);
+          continue;
+        }
+        progress = paging.next(settled);
+      }
+      session = progress.value;
 
       return Response.json(rebindBrowseItemsOrigin(session.pages[page - 1] || [], CACHE_ORIGIN, origin));
     } catch (err) {
@@ -422,7 +436,7 @@ export class BrowseRoutes {
           return { pages: [items], lastResult: searchFeed };
         });
 
-        session = await advanceSession(
+        const paging = advanceSession(
           this.searchSessions,
           this.searchInitInflight,
           sessionKey,
@@ -444,6 +458,20 @@ export class BrowseRoutes {
             })();
           },
         );
+        // Awaited here, not in a helper, so the response is built in the same microtask as the last
+        // paging check; see advanceSession.
+        let progress = paging.next();
+        while (!progress.done) {
+          let settled: unknown;
+          try {
+            settled = await progress.value;
+          } catch (err) {
+            progress = paging.throw(err);
+            continue;
+          }
+          progress = paging.next(settled);
+        }
+        session = progress.value;
 
         return Response.json(rebindBrowseItemsOrigin(session.pages[page - 1] || [], CACHE_ORIGIN, origin));
       }
@@ -579,7 +607,7 @@ export class BrowseRoutes {
 
       // Fetch continuations if caller asked past currently buffered items (serialized per session)
       const targetLen = Math.min(startOffset + pageSize, MAX_PLAYLIST_OFFSET + pageSize);
-      session = await advanceSession(
+      const paging = advanceSession(
         this.playlistSessions,
         this.playlistInitInflight,
         playlistId,
@@ -608,6 +636,20 @@ export class BrowseRoutes {
           activeSession.videos.push(...more);
         },
       );
+      // Awaited here, not in a helper, so the response is built in the same microtask as the last
+      // paging check; see advanceSession.
+      let progress = paging.next();
+      while (!progress.done) {
+        let settled: unknown;
+        try {
+          settled = await progress.value;
+        } catch (err) {
+          progress = paging.throw(err);
+          continue;
+        }
+        progress = paging.next(settled);
+      }
+      session = progress.value;
 
       const slice = session.videos.slice(startOffset, startOffset + pageSize);
       return Response.json({

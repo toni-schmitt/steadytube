@@ -90,6 +90,13 @@ export async function getOrInitSession<S>(
  * Fetches continuation steps into `session` until `targetReached(session)` holds, and returns the
  * session generation the caller should answer from.
  *
+ * A generator, not an async function: it yields every promise it would await, and the caller awaits
+ * each one in its own async frame and hands back the result with `next()` or the rejection with
+ * `throw()`, so it builds its response in the same microtask as the last check here. Behind an async
+ * function, or an async helper that drives this generator, the response would come one microtask
+ * later and overlapping requests could run in between: a page-3 request would answer from an older
+ * generation, and a playlist answer would count a batch another request appended meanwhile.
+ *
  * - `fetchStep(session)` starts one continuation fetch that updates the session, or returns
  *   `undefined` when the session has nothing left to fetch. It must start the fetch synchronously:
  *   the returned promise is stored on the session so that concurrent requests join it instead of
@@ -98,20 +105,20 @@ export async function getOrInitSession<S>(
  *   most MAX_GEN_HOPS times per call. A failed step is retried on a newer generation if there is
  *   one; otherwise its error is thrown.
  */
-export async function advanceSession<S extends { inflightContinuation?: Promise<void> }>(
+export function* advanceSession<S extends { inflightContinuation?: Promise<void> }>(
   sessions: TtlLruCache<string, S>,
   initInflight: Map<string, Promise<S>>,
   key: string,
   session: S,
   targetReached: (session: S) => boolean,
   fetchStep: (session: S) => Promise<void> | undefined,
-): Promise<S> {
+): Generator<Promise<unknown>, S, unknown> {
   for (let hops = 0; ; ) {
     let switchedGeneration = false;
     while (!targetReached(session)) {
       const activeRefresh = initInflight.get(key);
       if (activeRefresh && hops < MAX_GEN_HOPS) {
-        const refreshed = await tryAwaitRefresh(activeRefresh);
+        const refreshed = (yield tryAwaitRefresh(activeRefresh)) as S | null;
         if (refreshed) {
           session = refreshed;
           hops++;
@@ -128,10 +135,10 @@ export async function advanceSession<S extends { inflightContinuation?: Promise<
       }
       if (session.inflightContinuation) {
         try {
-          await session.inflightContinuation;
+          yield session.inflightContinuation;
         } catch (contErr) {
           if (hops < MAX_GEN_HOPS) {
-            const refreshed = await tryAwaitRefresh(initInflight.get(key));
+            const refreshed = (yield tryAwaitRefresh(initInflight.get(key))) as S | null;
             if (refreshed) {
               session = refreshed;
               hops++;
@@ -157,10 +164,10 @@ export async function advanceSession<S extends { inflightContinuation?: Promise<
       }
       activeSession.inflightContinuation = step;
       try {
-        await step;
+        yield step;
       } catch (contErr) {
         if (hops < MAX_GEN_HOPS) {
-          const refreshed = await tryAwaitRefresh(initInflight.get(key));
+          const refreshed = (yield tryAwaitRefresh(initInflight.get(key))) as S | null;
           if (refreshed) {
             session = refreshed;
             hops++;
@@ -188,7 +195,7 @@ export async function advanceSession<S extends { inflightContinuation?: Promise<
     if (hops < MAX_GEN_HOPS) {
       const trailingRefresh = initInflight.get(key);
       if (trailingRefresh) {
-        const refreshed = await tryAwaitRefresh(trailingRefresh);
+        const refreshed = (yield tryAwaitRefresh(trailingRefresh)) as S | null;
         if (refreshed) {
           session = refreshed;
           hops++;
