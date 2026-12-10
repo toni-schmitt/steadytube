@@ -921,6 +921,16 @@ describe("MP4 box headers and sidx on edge-case input", () => {
       const sidx = withTruncatedTable(makeSidxBox(refs, { version }));
       expect(isGlobalSidx(ftyp, moov, sidx, frag1, moof, mdat2)).toBe(false);
     }
+
+    // first_offset skips a gap between the sidx and the first fragment; in version 1 it is 64-bit.
+    const gap = makeMp4Box("free", 8);
+    for (const version of [0, 1]) {
+      const sidx = makeSidxBox(refs, { version, firstOffset: gap.byteLength });
+      expect(isGlobalSidx(ftyp, moov, sidx, gap, frag1, moof, mdat2)).toBe(true);
+    }
+    const farOffset = makeSidxBox(refs, { version: 1, firstOffset: gap.byteLength });
+    new DataView(farOffset.buffer).setUint32(28, 1, false); // high word of first_offset
+    expect(isGlobalSidx(ftyp, moov, farOffset, gap, frag1, moof, mdat2)).toBe(false);
   });
 
   test("probeMp4TrackMetadata top level on 64-bit, size-0, truncated and overrunning box headers", () => {
