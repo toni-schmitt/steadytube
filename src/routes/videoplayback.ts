@@ -12,7 +12,6 @@ import {
   findStreamTargetInRecord,
   formatDashLayoutKey,
   MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES,
-  parseRangeBounds,
   type ResolvedVideoRecord,
   type StreamTarget,
   type StreamTargetProgressive,
@@ -25,14 +24,18 @@ import { ipv4FetchRaw, type FetchLike } from "../net/ipv4-fetch.ts";
 import {
   classifyRequestedRange,
   getEffectiveOutboundRange,
-  parseContentRangeHeader,
   validateUpstreamSegmentResponse,
 } from "./playback-range.ts";
-import { tapStreamHash, withStallWatchdog } from "./stream-guards.ts";
+import {
+  ALLOWED_GOOGLEVIDEO_HOST,
+  buildStreamResponse,
+  fetchUpstreamSegment,
+  type PlaybackUpstreamDeps,
+  proxyDirectUpstream,
+} from "./playback-upstream.ts";
 
 export { withStallWatchdog } from "./stream-guards.ts";
 
-const ALLOWED_GOOGLEVIDEO_HOST = /^[a-z0-9-]+\.googlevideo\.com$/i;
 const MAX_RECOVERY_ATTEMPTS = 4;
 const KNOWN_WEBM_AUDIO_ITAGS = new Set([171, 172, 249, 250, 251, 338, 380, 600]);
 
@@ -148,7 +151,7 @@ export class VideoPlaybackRoute {
           upstream.searchParams.append(key, value);
         }
       });
-      return await this.proxyDirectUpstream(req, upstream.toString(), {}, "video/mp4", 1);
+      return await proxyDirectUpstream(this.upstreamDeps(), req, upstream.toString(), {}, "video/mp4", 1);
     }
 
     return Response.json({ error: "Missing video stream parameters" }, { status: 400 });
@@ -304,7 +307,7 @@ export class VideoPlaybackRoute {
     const outboundRange = getEffectiveOutboundRange(req);
     for (let attempt = 0; attempt < MAX_RECOVERY_ATTEMPTS; attempt++) {
       try {
-        const res = await this.fetchUpstreamSegment(req, current, outboundRange);
+        const res = await fetchUpstreamSegment(this.upstreamDeps(), req, current, outboundRange);
         if (res.status === 200 || res.status === 206 || res.status === 416) {
           const expectedTotal = expectedIdentity?.clen || current.clen || 0;
           const validation = validateUpstreamSegmentResponse(outboundRange, res, expectedTotal);
@@ -336,7 +339,14 @@ export class VideoPlaybackRoute {
             if (contentRange) outHeaders.set("Content-Range", contentRange);
             return new Response(null, { status: 416, headers: outHeaders });
           } else {
-            return this.buildStreamResponse(req, res, current, validation.expectedBodyBytes);
+            return buildStreamResponse(
+              this.upstreamDeps(),
+              req,
+              res,
+              current,
+              validation.expectedBodyBytes,
+              (stale) => this.resolver.markTargetStale(stale.videoId, stale.formatId, stale),
+            );
           }
         } else {
           await res.body?.cancel().catch(() => {});
@@ -468,191 +478,11 @@ export class VideoPlaybackRoute {
     return new Response("Cached stream expired; reload required", { status: 503 });
   }
 
-  private async fetchUpstreamSegment(
-    req: Request,
-    target: StreamTargetRemote,
-    outboundRange: string | null,
-  ): Promise<Response> {
-    const headers = new Headers(target.httpHeaders);
-    // Strip any extractor-provided Range/If-Range (case-insensitive) so only our
-    // validated single outboundRange (or none for HEAD/If-Range) is forwarded.
-    headers.delete("range");
-    headers.delete("if-range");
-    headers.set("Accept-Encoding", "identity");
-    if (outboundRange) {
-      headers.set("Range", outboundRange);
-    }
-    return await this.fetchRaw(target.url, {
-      method: req.method,
-      headers,
-      signal: req.signal,
-      httpsOnly: true,
-      publicIpv4Only: true,
-      allowedHost: (h) => ALLOWED_GOOGLEVIDEO_HOST.test(h),
-    });
-  }
-
-  private buildStreamResponse(
-    req: Request,
-    upstream: Response,
-    target: StreamTargetRemote,
-    expectedBodyBytes: number | null,
-  ): Response {
-    const outHeaders = new Headers();
-    outHeaders.set("Content-Type", upstream.headers.get("content-type") || target.mimeType);
-    outHeaders.set("Accept-Ranges", upstream.headers.get("accept-ranges") || "bytes");
-
-    const contentLength = upstream.headers.get("content-length");
-    if (contentLength) {
-      outHeaders.set("Content-Length", contentLength);
-    } else if (upstream.status === 206 && expectedBodyBytes !== null) {
-      outHeaders.set("Content-Length", String(expectedBodyBytes));
-    }
-
-    const contentRange = upstream.headers.get("content-range");
-    if (contentRange) outHeaders.set("Content-Range", contentRange);
-
-    outHeaders.set("Cache-Control", "private, max-age=300");
-    outHeaders.set("X-SteadyTube-Tier", String(target.tier));
-
-    if (req.method === "HEAD" || !upstream.body) {
-      return new Response(null, { status: upstream.status, headers: outHeaders });
-    }
-
-    let guardedBody = withStallWatchdog(
-      upstream.body,
-      this.config.playback.streamStallTimeoutMs,
-      req.signal,
-      () => {
-        if (req.signal.aborted) return;
-        this.resolver.markTargetStale(target.videoId, target.formatId, target);
-        this.logger.warn("Upstream stream stalled/errored mid-chunk; marked stale for recovery", {
-          videoId: target.videoId,
-          formatId: target.formatId,
-          tier: target.tier,
-        });
-      },
-      expectedBodyBytes,
-    );
-
-    // Opportunistically fingerprint exact init/index ranges as Shaka fetches them
-    if (upstream.status === 206 && target.dashRanges && contentRange) {
-      const parsedCr = parseContentRangeHeader(contentRange);
-      if (parsedCr && "start" in parsedCr) {
-        const rangeLen = parsedCr.end - parsedCr.start + 1;
-        if (rangeLen > 0 && rangeLen <= MAX_DASH_HEADER_PROBE_BYTES) {
-          const initB = parseRangeBounds(target.dashRanges.init);
-          const indexB = parseRangeBounds(target.dashRanges.index);
-          if (
-            initB &&
-            !target.dashRanges.initHash &&
-            parsedCr.start === initB.start &&
-            parsedCr.end === initB.end
-          ) {
-            const dr = target.dashRanges;
-            guardedBody = tapStreamHash(guardedBody, rangeLen, (hex) => {
-              if (!dr.initHash) dr.initHash = hex;
-            });
-          } else if (
-            indexB &&
-            !target.dashRanges.indexHash &&
-            parsedCr.start === indexB.start &&
-            parsedCr.end === indexB.end
-          ) {
-            const dr = target.dashRanges;
-            guardedBody = tapStreamHash(guardedBody, rangeLen, (hex) => {
-              if (!dr.indexHash) dr.indexHash = hex;
-            });
-          }
-        }
-      }
-    }
-
-    return new Response(guardedBody, {
-      status: upstream.status,
-      headers: outHeaders,
-    });
-  }
-
-  private async proxyDirectUpstream(
-    req: Request,
-    upstreamUrl: string,
-    extraHeaders: Record<string, string>,
-    fallbackMime: string,
-    tier: number,
-  ): Promise<Response> {
-    const outboundRange = getEffectiveOutboundRange(req);
-    const headers = new Headers(extraHeaders);
-    headers.delete("range");
-    headers.delete("if-range");
-    headers.set("Accept-Encoding", "identity");
-    if (outboundRange) headers.set("Range", outboundRange);
-
-    try {
-      const upstream = await this.fetchRaw(upstreamUrl, {
-        method: req.method,
-        headers,
-        signal: req.signal,
-        httpsOnly: true,
-        publicIpv4Only: true,
-        allowedHost: (h) => ALLOWED_GOOGLEVIDEO_HOST.test(h),
-      });
-
-      if (upstream.status !== 200 && upstream.status !== 206 && upstream.status !== 416) {
-        await upstream.body?.cancel().catch(() => {});
-        return new Response(null, { status: upstream.status });
-      }
-
-      const validation = validateUpstreamSegmentResponse(outboundRange, upstream, 0);
-      if (!validation.ok) {
-        await upstream.body?.cancel().catch(() => {});
-        return new Response("Invalid upstream segment response", { status: 502 });
-      }
-
-      const outHeaders = new Headers();
-      outHeaders.set("Content-Type", upstream.headers.get("content-type") || fallbackMime);
-      outHeaders.set("Accept-Ranges", upstream.headers.get("accept-ranges") || "bytes");
-      const cr = upstream.headers.get("content-range");
-      if (cr) outHeaders.set("Content-Range", cr);
-      outHeaders.set("X-SteadyTube-Tier", String(tier));
-
-      if (upstream.status === 416) {
-        await upstream.body?.cancel().catch(() => {});
-        outHeaders.set("Content-Length", "0");
-        return new Response(null, { status: 416, headers: outHeaders });
-      }
-
-      const cl = upstream.headers.get("content-length");
-      if (cl) {
-        outHeaders.set("Content-Length", cl);
-      } else if (upstream.status === 206 && validation.expectedBodyBytes !== null) {
-        outHeaders.set("Content-Length", String(validation.expectedBodyBytes));
-      }
-
-      if (req.method === "HEAD" || !upstream.body) {
-        return new Response(null, { status: upstream.status, headers: outHeaders });
-      }
-
-      const guardedBody = withStallWatchdog(
-        upstream.body,
-        this.config.playback.streamStallTimeoutMs,
-        req.signal,
-        () => {
-          if (req.signal.aborted) return;
-          this.logger.warn("Direct ?host= upstream stream stalled mid-chunk");
-        },
-        validation.expectedBodyBytes,
-      );
-
-      return new Response(guardedBody, {
-        status: upstream.status,
-        headers: outHeaders,
-      });
-    } catch {
-      if (req.signal.aborted) {
-        return new Response(null, { status: 499 });
-      }
-      return new Response("Upstream proxy error", { status: 502 });
-    }
+  private upstreamDeps(): PlaybackUpstreamDeps {
+    return {
+      fetchRaw: this.fetchRaw,
+      streamStallTimeoutMs: this.config.playback.streamStallTimeoutMs,
+      logger: this.logger,
+    };
   }
 }
