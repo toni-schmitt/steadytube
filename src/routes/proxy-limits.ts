@@ -1,0 +1,2 @@
+export const MAX_SEMAPHORE_QUEUE_SIZE = 256;
+export const SEMAPHORE_WAIT_TIMEOUT_MS = 15_000;
