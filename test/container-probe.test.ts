@@ -949,14 +949,16 @@ describe("MP4 box headers and sidx on edge-case input", () => {
     const avcC = makeContainerBox("avcC", new Uint8Array([1, 0x64, 0x00, 0x1f])); // version, profile, compatibility, level
     // 78 bytes of VisualSampleEntry fields precede the child boxes.
     const makeAvc1 = (...children: Uint8Array[]) => makeContainerBox("avc1", new Uint8Array(78), ...children);
-    const makeTrak = (sampleEntry: Uint8Array) => {
+    const makeTrak = (sampleEntry: Uint8Array, ...afterStsd: Uint8Array[]) => {
       const stsd = makeContainerBox("stsd", new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1]), sampleEntry); // entry_count 1
-      const stbl = makeContainerBox("stbl", stsd);
+      const stbl = makeContainerBox("stbl", stsd, ...afterStsd);
       return makeContainerBox("trak", makeContainerBox("mdia", makeHdlr("vide"), makeContainerBox("minf", stbl)));
     };
     const mvhd = makeMvhd(1000, 12_500);
+    // The trailing box leaves readable bytes after every parent box, so a child bounded by the
+    // end of the moov instead of its own parent would read on.
     const probe = (...moovChildren: Uint8Array[]) =>
-      probeMp4TrackMetadata(writeFile(ftyp, makeContainerBox("moov", ...moovChildren)));
+      probeMp4TrackMetadata(writeFile(ftyp, makeContainerBox("moov", ...moovChildren, makeMp4Box("free", 16))));
     const full = { durationSec: 12.5, isVideo: true, codec: "avc1.64001f" };
     const defaultCodec = { ...full, codec: "avc1.640028" };
     const noCodec = { durationSec: 12.5, isVideo: true };
@@ -975,6 +977,8 @@ describe("MP4 box headers and sidx on edge-case input", () => {
     const sizeZeroChain = withDeclaredSize(makeTrak(withDeclaredSize(makeAvc1(withDeclaredSize(avcC, 0)), 0)), 0);
     expect(probe(mvhd, sizeZeroChain)).toEqual(full);
     expect(probe(withDeclaredSize(mvhd, 0), makeTrak(makeAvc1(avcC)))).toEqual({ durationSec: 12.5 });
+    // A size-0 sample entry ends with its stsd: an avcC right after the stsd is not its child.
+    expect(probe(mvhd, makeTrak(withDeclaredSize(makeAvc1(), 0), avcC))).toEqual(defaultCodec);
 
     // A child past the end of its parent ends the search.
     expect(probe(mvhd, makeTrak(makeAvc1(withDeclaredSize(avcC, avcC.byteLength + 1))))).toEqual(defaultCodec);
