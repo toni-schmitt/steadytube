@@ -18,6 +18,11 @@ import {
 } from "./recovery-progressive.ts";
 import type { RemoteRecoveryOutcome } from "./recovery-remote.ts";
 import {
+  finishTier3AttemptLookup,
+  planTier3Attempts,
+  resolveVerifiedFallbackAttempt,
+} from "./recovery-tier3-attempts.ts";
+import {
   computeRepresentationRev,
   type DashRangeIdentity,
   formatDashLayoutKey,
@@ -28,7 +33,6 @@ import {
   type StreamTargetLocal,
   type StreamTargetRemote,
 } from "./stream-target.ts";
-import { findMatchingYtDlpFormatId } from "./ytdlp-formats.ts";
 import { type ProgressiveDownloadHandle, YtDlpError, type YtDlpRunner } from "./ytdlp.ts";
 
 export interface Tier3RecoveryState {
@@ -165,70 +169,6 @@ function promoteToLocalTarget(
   return localTarget;
 }
 
-async function resolveYtDlpFormatIdForMode(
-  videoId: string,
-  target: StreamTargetRemote,
-  useAuth: boolean,
-  ytDlp: YtDlpRunner,
-): Promise<string | "timeout" | null> {
-  try {
-    const ytInfo = await ytDlp.extractVideoInfo(videoId, { useAuth });
-    return findMatchingYtDlpFormatId(ytInfo.formats || [], {
-      formatId: target.ytDlpFormatId ?? target.formatId,
-      itag: target.itag,
-      clen: target.clen,
-      isDrc: target.isDrc,
-      lmt: target.lmt,
-      xtags: target.xtags,
-    });
-  } catch (err) {
-    if (err instanceof YtDlpError && err.kind === "timeout") {
-      return "timeout";
-    }
-    return null;
-  }
-}
-
-async function resolveYtDlpFormatIdForTarget(
-  videoId: string,
-  target: StreamTargetRemote,
-  config: AppConfig,
-  ytDlp: YtDlpRunner,
-): Promise<{ selector: string; useAuth: boolean } | "timeout" | null> {
-  const initialUseAuth = target.tier === 2 && config.playback.authFallback.enabled;
-  const matched = await resolveYtDlpFormatIdForMode(videoId, target, initialUseAuth, ytDlp);
-  if (matched === "timeout") return "timeout";
-  if (matched) return { selector: matched, useAuth: initialUseAuth };
-  if (!initialUseAuth && config.playback.authFallback.enabled) {
-    const authMatched = await resolveYtDlpFormatIdForMode(videoId, target, true, ytDlp);
-    if (authMatched === "timeout") return "timeout";
-    if (authMatched) return { selector: authMatched, useAuth: true };
-  }
-  return null;
-}
-
-// Verify the selector in the destination auth mode before switching download modes
-async function resolveVerifiedFallbackAttempt(
-  ctx: MidPlaybackRecoveryContext,
-  fallbackAttempt: { useAuth: boolean; selector?: string } | null,
-  ytDlp: YtDlpRunner,
-): Promise<{ useAuth: boolean; selector: string } | null> {
-  if (!fallbackAttempt) return null;
-  if (fallbackAttempt.selector) {
-    return { useAuth: fallbackAttempt.useAuth, selector: fallbackAttempt.selector };
-  }
-  const matchedSel = await resolveYtDlpFormatIdForMode(
-    ctx.videoId,
-    ctx.failedTarget,
-    fallbackAttempt.useAuth,
-    ytDlp,
-  );
-  if (!matchedSel || matchedSel === "timeout") {
-    return null;
-  }
-  return { useAuth: fallbackAttempt.useAuth, selector: matchedSel };
-}
-
 export function findAndReuseValidLocal(
   ctx: MidPlaybackRecoveryContext,
   ephemeralStore: EphemeralStore,
@@ -329,90 +269,11 @@ export async function runTier3Phase(
     return null;
   }
 
-  // Verify the real yt-dlp format_id selector per auth mode (never blindly pass synthetic
-  // InnerTube IDs, and never let a signed-in mismatch discard a verified anonymous selector)
-  const authEnabled = deps.config.playback.authFallback.enabled;
-  const anonState = remoteOutcome.anonSelector;
-  const authState = remoteOutcome.authSelector;
+  const plan = planTier3Attempts(ctx, remoteOutcome, deps.config, deps.ytDlp);
+  const attempts =
+    "lookup" in plan ? finishTier3AttemptLookup(await plan.lookup, plan.fallbackToAuth) : plan;
 
-  let primaryAttempt: { useAuth: boolean; selector: string } | null = null;
-  let fallbackAttempt: { useAuth: boolean; selector?: string } | null = null;
-  let selectorLookupTimedOut = false;
-
-  if (ctx.failedTarget.tier === 2 && authEnabled) {
-    if (authState.status === "matched") {
-      primaryAttempt = { useAuth: true, selector: authState.selector };
-    } else if (authState.status === "unchecked") {
-      if (authState.selector) {
-        primaryAttempt = { useAuth: true, selector: authState.selector };
-      } else {
-        const sel = await resolveYtDlpFormatIdForMode(
-          ctx.videoId,
-          ctx.failedTarget,
-          true,
-          deps.ytDlp,
-        );
-        if (sel === "timeout") {
-          selectorLookupTimedOut = true;
-        } else if (sel) {
-          primaryAttempt = { useAuth: true, selector: sel };
-        }
-      }
-    }
-  } else if (anonState.status === "matched") {
-    primaryAttempt = { useAuth: false, selector: anonState.selector };
-    if (authEnabled && authState.status !== "unmatched") {
-      fallbackAttempt = {
-        useAuth: true,
-        selector: authState.status === "matched" ? authState.selector : undefined,
-      };
-    }
-  } else if (authEnabled && authState.status === "matched") {
-    // Prefer a freshly matched signed-in selector over an unchecked cached anonymous one,
-    // and allow falling back to anonymous if unchecked and verified after a retryable failure
-    primaryAttempt = { useAuth: true, selector: authState.selector };
-    if (anonState.status === "unchecked") {
-      fallbackAttempt = { useAuth: false };
-    }
-  } else if (anonState.status === "unmatched") {
-    // Anon was checked and unmatched, and auth did not match -> skip Tier 3
-  } else if (anonState.selector) {
-    if (authState.status === "unmatched") {
-      const verifiedAnon = await resolveYtDlpFormatIdForMode(
-        ctx.videoId,
-        ctx.failedTarget,
-        false,
-        deps.ytDlp,
-      );
-      if (verifiedAnon === "timeout") {
-        selectorLookupTimedOut = true;
-      } else if (verifiedAnon) {
-        primaryAttempt = { useAuth: false, selector: verifiedAnon };
-      }
-    } else {
-      primaryAttempt = { useAuth: false, selector: anonState.selector };
-      if (authEnabled) {
-        fallbackAttempt = { useAuth: true };
-      }
-    }
-  } else if (authState.status !== "unmatched") {
-    const resolved = await resolveYtDlpFormatIdForTarget(
-      ctx.videoId,
-      ctx.failedTarget,
-      deps.config,
-      deps.ytDlp,
-    );
-    if (resolved === "timeout") {
-      selectorLookupTimedOut = true;
-    } else if (resolved) {
-      primaryAttempt = resolved;
-      if (!resolved.useAuth && authEnabled) {
-        fallbackAttempt = { useAuth: true };
-      }
-    }
-  }
-
-  if (selectorLookupTimedOut) {
+  if (attempts === "timeout") {
     deps.logger.warn(
       "Skipping Tier 3 mid-playback buffer after yt-dlp extraction timeout",
       { videoId: ctx.videoId, formatId: ctx.cacheFormatId, itag: ctx.itag },
@@ -420,6 +281,7 @@ export async function runTier3Phase(
     return null;
   }
 
+  const { primaryAttempt, fallbackAttempt } = attempts;
   if (!primaryAttempt) {
     deps.logger.warn(
       "Skipping Tier 3 mid-playback buffer: no byte-compatible yt-dlp format matched track",
