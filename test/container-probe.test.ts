@@ -118,6 +118,17 @@ function makeHdlr(handler: string): Uint8Array {
   return makeContainerBox("hdlr", body);
 }
 
+function makeEsds(objectTypeIndication: number, audioObjectType: number): Uint8Array {
+  // FullBox header (4) + ES_Descriptor (0x03) + DecoderConfigDescriptor (0x04) + DecSpecificInfo (0x05)
+  const dsi = new Uint8Array([0x05, 0x02, (audioObjectType & 0x1f) << 3, 0x00]);
+  const dcHeader = new Uint8Array(13);
+  dcHeader[0] = objectTypeIndication;
+  const dc = concatBytes(new Uint8Array([0x04, dcHeader.byteLength + dsi.byteLength]), dcHeader, dsi);
+  const esHeader = new Uint8Array([0x00, 0x01, 0x00]); // ES_ID=1, flags=0
+  const es = concatBytes(new Uint8Array([0x03, esHeader.byteLength + dc.byteLength]), esHeader, dc);
+  return makeContainerBox("esds", new Uint8Array(4), es);
+}
+
 function encodeEbmlSize(size: number): Uint8Array {
   if (size < 0x7f) {
     return new Uint8Array([0x80 | size]);
@@ -673,17 +684,6 @@ describe("container-probe", () => {
   });
 
   test("probeMp4TrackMetadata parses real mp4a esds objectType/AOT and does not guess mp4a.40.2 without esds", () => {
-    const makeEsds = (objectTypeIndication: number, audioObjectType: number): Uint8Array => {
-      // FullBox header (4) + ES_Descriptor (0x03) + DecoderConfigDescriptor (0x04) + DecSpecificInfo (0x05)
-      const dsi = new Uint8Array([0x05, 0x02, (audioObjectType & 0x1f) << 3, 0x00]);
-      const dcHeader = new Uint8Array(13);
-      dcHeader[0] = objectTypeIndication;
-      const dc = concatBytes(new Uint8Array([0x04, dcHeader.byteLength + dsi.byteLength]), dcHeader, dsi);
-      const esHeader = new Uint8Array([0x00, 0x01, 0x00]); // ES_ID=1, flags=0
-      const es = concatBytes(new Uint8Array([0x03, esHeader.byteLength + dc.byteLength]), esHeader, dc);
-      return makeContainerBox("esds", new Uint8Array(4), es);
-    };
-
     const makeAudioMp4 = (esdsBox?: Uint8Array): Uint8Array => {
       // AudioSampleEntry fixed body = 28 bytes (36 bytes including 8-byte box header)
       const mp4aBody = esdsBox ? concatBytes(new Uint8Array(28), esdsBox) : new Uint8Array(28);
@@ -972,6 +972,20 @@ describe("MP4 box headers and sidx on edge-case input", () => {
     // The sample entry's children are looked for at a fixed offset that assumes an 8-byte
     // header, so a 64-bit sample entry hides its avcC and the codec falls back to the default.
     expect(probe(mvhd, makeTrak(toLargesizeBox(makeAvc1(avcC))))).toEqual(defaultCodec);
+    // Each codec has its own fixed offset: VP9 and AV1 fall back to their default codec, and
+    // mp4a (28 bytes of AudioSampleEntry fields, or 44 for QuickTime version 1) loses it.
+    const vpcC = makeContainerBox("vpcC", new Uint8Array([0, 0, 0, 0, 2, 31, 0xa0])); // profile 2, level 31, 10-bit
+    const av1C = makeContainerBox("av1C", new Uint8Array([0x81, 0x48, 0x40])); // profile 2, level 8, main tier, 10-bit
+    const sampleEntries: Array<[Uint8Array, string, string | undefined]> = [
+      [makeContainerBox("vp09", new Uint8Array(78), vpcC), "vp09.02.31.10", "vp09.00.10.08"],
+      [makeContainerBox("av01", new Uint8Array(78), av1C), "av01.2.08M.10", "av01.0.04M.08"],
+      [makeContainerBox("mp4a", new Uint8Array(28), makeEsds(0x40, 5)), "mp4a.40.5", undefined],
+      [makeContainerBox("mp4a", new Uint8Array(44), makeEsds(0x40, 5)), "mp4a.40.5", undefined],
+    ];
+    for (const [entry, codec, extendedCodec] of sampleEntries) {
+      expect(probe(mvhd, makeTrak(entry))!.codec).toBe(codec);
+      expect(probe(mvhd, makeTrak(toLargesizeBox(entry)))!.codec).toBe(extendedCodec);
+    }
 
     // Size 0 extends a child to the end of its parent, which hides any later sibling.
     const sizeZeroChain = withDeclaredSize(makeTrak(withDeclaredSize(makeAvc1(withDeclaredSize(avcC, 0)), 0)), 0);
