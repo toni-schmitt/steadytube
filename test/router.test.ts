@@ -1351,36 +1351,53 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
   test("serializes concurrent channel search pagination and keeps its session generations consistent", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-chsearch-pag-"));
     try {
-      const searchCalls = new Map<string, number>();
-      const contCalls: string[] = [];
-      let refreshStarted!: () => void;
-      const refreshStartedP = new Promise<void>((r) => { refreshStarted = r; });
-      let releaseRefresh!: () => void;
-      let failingRefreshStarted!: () => void;
-      const failingRefreshStartedP = new Promise<void>((r) => { failingRefreshStarted = r; });
-      let rejectRefresh!: (err: Error) => void;
+      // Every upstream fetch has an id `${q}_g${generation}_p${page}`. A test can hold a fetch by id
+      // and later release or fail it; fetches nobody holds finish within a few microtasks.
+      const fetches: string[] = [];
+      const holds = new Map<string, { started: Promise<void>; markStarted: () => void; done: Promise<void>; release: () => void; fail: (err: Error) => void }>();
+      const hold = (id: string) => {
+        let markStarted!: () => void;
+        let release!: () => void;
+        let fail!: (err: Error) => void;
+        const started = new Promise<void>((r) => { markStarted = r; });
+        const done = new Promise<void>((res, rej) => { release = res; fail = rej; });
+        const h = { started, markStarted, done, release, fail };
+        holds.set(id, h);
+        return h;
+      };
+      const upstreamFetch = async (id: string) => {
+        fetches.push(id);
+        const h = holds.get(id);
+        if (!h) return;
+        h.markStarted();
+        await h.done;
+      };
+      const fetchesFor = (q: string) => fetches.filter((id) => id.startsWith(`${q}_`));
+      // The mocks never use timers, so one macrotask turn lets every request run until it waits on a held fetch.
+      const settle = () => new Promise((r) => setTimeout(r, 0));
 
-      const makeVideoNode = (id: string, title: string) => ({
+      const makeVideoNode = (id: string) => ({
         type: "Video",
         id,
-        title: { text: title },
+        title: { text: id },
         author: { name: "Chan", id: "UC1234567890123456789012" },
         duration: { seconds: 60 },
         view_count: { text: "1K views" },
         published: { text: "1 day ago" },
       });
 
-      // Three pages per query and generation; each video id names its query, generation and page.
+      // Three pages with one video each; "sparse" has four pages, of which pages 2 and 3 are empty.
+      const lastPage = (q: string) => (q === "sparse" ? 4 : 3);
       const makeSearchFeed = (q: string, gen: number, pageNum: number): any => ({
-        videos: [makeVideoNode(`${q}_g${gen}_p${pageNum}`, `${q} G${gen} P${pageNum}`)],
-        has_continuation: pageNum < 3,
+        videos: q === "sparse" && (pageNum === 2 || pageNum === 3) ? [] : [makeVideoNode(`${q}_g${gen}_p${pageNum}`)],
+        has_continuation: pageNum < lastPage(q),
         async getContinuation() {
-          contCalls.push(`${q}_g${gen}_p${pageNum + 1}`);
-          await new Promise((r) => setTimeout(r, 25));
+          await upstreamFetch(`${q}_g${gen}_p${pageNum + 1}`);
           return makeSearchFeed(q, gen, pageNum + 1);
         },
       });
 
+      const searchCalls = new Map<string, number>();
       const fakeInnertube = {
         async getClient() {
           return {
@@ -1390,17 +1407,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
                 async search(q: string) {
                   const gen = (searchCalls.get(q) ?? 0) + 1;
                   searchCalls.set(q, gen);
-                  if (q === "cold") {
-                    await new Promise((r) => setTimeout(r, 25));
-                  }
-                  if (q === "refresh" && gen === 2) {
-                    refreshStarted();
-                    await new Promise<void>((r) => { releaseRefresh = r; });
-                  }
-                  if (q === "flaky" && gen === 2) {
-                    failingRefreshStarted();
-                    await new Promise<void>((_, reject) => { rejectRefresh = reject; });
-                  }
+                  await upstreamFetch(`${q}_g${gen}_p1`);
                   return makeSearchFeed(q, gen, 1);
                 },
               };
@@ -1423,44 +1430,146 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         app.fetch(
           new Request(`http://127.0.0.1:8787/api/v1/channels/UC1234567890123456789012/search?q=${q}&page=${page}`),
         );
-      const firstVideoId = async (res: Response) => ((await res.json()) as any[])[0].videoId;
+      const videoIds = async (res: Response | Promise<Response>) =>
+        ((await (await res).json()) as any[]).map((v) => v.videoId);
 
-      // 1) Seed page 1, then request page 2 twice and page 3 concurrently: each continuation is fetched once
-      expect(await firstVideoId(await chSearch("cats", 1))).toBe("cats_g1_p1");
-      const [r2a, r2b, r3] = await Promise.all([chSearch("cats", 2), chSearch("cats", 2), chSearch("cats", 3)]);
-      expect(await firstVideoId(r2a)).toBe("cats_g1_p2");
-      expect(await firstVideoId(r2b)).toBe("cats_g1_p2");
-      expect(await firstVideoId(r3)).toBe("cats_g1_p3");
-      expect(contCalls.filter((c) => c.startsWith("cats_"))).toEqual(["cats_g1_p2", "cats_g1_p3"]);
+      // 1) Two page=2 requests and a page=3 request share the page 2 continuation; page 2 answers
+      //    without waiting for page 3, and every continuation is fetched once
+      expect(await videoIds(chSearch("cats", 1))).toEqual(["cats_g1_p1"]);
+      const catsP2 = hold("cats_g1_p2");
+      const catsP3 = hold("cats_g1_p3");
+      const [r2a, r2b, r3] = [chSearch("cats", 2), chSearch("cats", 2), chSearch("cats", 3)];
+      await catsP2.started;
+      await settle();
+      catsP2.release();
+      await catsP3.started;
+      await settle();
+      expect(Bun.peek.status(r2a)).toBe("fulfilled");
+      expect(Bun.peek.status(r2b)).toBe("fulfilled");
+      expect(Bun.peek.status(r3)).toBe("pending");
+      catsP3.release();
+      expect(await videoIds(r2a)).toEqual(["cats_g1_p2"]);
+      expect(await videoIds(r2b)).toEqual(["cats_g1_p2"]);
+      expect(await videoIds(r3)).toEqual(["cats_g1_p3"]);
+      expect(fetchesFor("cats")).toEqual(["cats_g1_p1", "cats_g1_p2", "cats_g1_p3"]);
 
       // 2) Cold concurrent page=2 requests share one initial search and one continuation
-      const [c2a, c2b] = await Promise.all([chSearch("cold", 2), chSearch("cold", 2)]);
-      expect(await firstVideoId(c2a)).toBe("cold_g1_p2");
-      expect(await firstVideoId(c2b)).toBe("cold_g1_p2");
-      expect(searchCalls.get("cold")).toBe(1);
-      expect(contCalls.filter((c) => c.startsWith("cold_"))).toEqual(["cold_g1_p2"]);
+      const coldInit = hold("cold_g1_p1");
+      const [c2a, c2b] = [chSearch("cold", 2), chSearch("cold", 2)];
+      await coldInit.started;
+      await settle();
+      coldInit.release();
+      expect(await videoIds(c2a)).toEqual(["cold_g1_p2"]);
+      expect(await videoIds(c2b)).toEqual(["cold_g1_p2"]);
+      expect(fetchesFor("cold")).toEqual(["cold_g1_p1", "cold_g1_p2"]);
 
-      // 3) A page=2 request that overlaps a page=1 refresh joins the refreshed generation
-      expect(await firstVideoId(await chSearch("refresh", 1))).toBe("refresh_g1_p1");
+      // 3) A page=2 request that arrives during a page=1 refresh joins the refreshed generation
+      expect(await videoIds(chSearch("refresh", 1))).toEqual(["refresh_g1_p1"]);
+      const refreshInit = hold("refresh_g2_p1");
       const refreshReq = chSearch("refresh", 1);
-      await refreshStartedP;
-      const overlapReq = chSearch("refresh", 2);
-      releaseRefresh();
-      const [refreshRes, overlapRes] = await Promise.all([refreshReq, overlapReq]);
-      expect(await firstVideoId(refreshRes)).toBe("refresh_g2_p1");
-      expect(await firstVideoId(overlapRes)).toBe("refresh_g2_p2");
+      await refreshInit.started;
+      const joinReq = chSearch("refresh", 2);
+      await settle();
+      expect(Bun.peek.status(joinReq)).toBe("pending");
+      refreshInit.release();
+      expect(await videoIds(refreshReq)).toEqual(["refresh_g2_p1"]);
+      expect(await videoIds(joinReq)).toEqual(["refresh_g2_p2"]);
+      expect(fetchesFor("refresh")).toEqual(["refresh_g1_p1", "refresh_g2_p1", "refresh_g2_p2"]);
 
-      // 4) A failing page=1 refresh does not turn a warm page=2 request into a 500
-      expect(await firstVideoId(await chSearch("flaky", 1))).toBe("flaky_g1_p1");
+      // 4) A page=2 request that arrives during a failing page=1 refresh keeps the warm generation
+      expect(await videoIds(chSearch("flaky", 1))).toEqual(["flaky_g1_p1"]);
+      const flakyInit = hold("flaky_g2_p1");
       const failingRefreshReq = chSearch("flaky", 1);
-      await failingRefreshStartedP;
-      const warmPage2Req = chSearch("flaky", 2);
-      await new Promise((r) => setTimeout(r, 15));
-      rejectRefresh(new Error("transient upstream 503"));
-      const [failedRes, warmRes] = await Promise.all([failingRefreshReq, warmPage2Req]);
-      expect(failedRes.status).toBe(500);
-      expect(warmRes.status).toBe(200);
-      expect(await firstVideoId(warmRes)).toBe("flaky_g1_p2");
+      await flakyInit.started;
+      const warmReq = chSearch("flaky", 2);
+      await settle();
+      expect(Bun.peek.status(warmReq)).toBe("pending");
+      flakyInit.fail(new Error("transient upstream 503"));
+      expect((await failingRefreshReq).status).toBe(500);
+      expect(await videoIds(warmReq)).toEqual(["flaky_g1_p2"]);
+      expect(fetchesFor("flaky")).toEqual(["flaky_g1_p1", "flaky_g2_p1", "flaky_g1_p2"]);
+
+      // 5) A refresh that starts while page 2 of the old generation is being fetched and finishes after it:
+      //    the page=2 request switches after its last step, the page=3 request inside the loop
+      expect(await videoIds(chSearch("late", 1))).toEqual(["late_g1_p1"]);
+      const lateP2 = hold("late_g1_p2");
+      const [lateA2, lateA3] = [chSearch("late", 2), chSearch("late", 3)];
+      await lateP2.started;
+      const lateInit = hold("late_g2_p1");
+      const lateRefreshReq = chSearch("late", 1);
+      await lateInit.started;
+      lateP2.release();
+      await settle();
+      expect(Bun.peek.status(lateA2)).toBe("pending");
+      expect(Bun.peek.status(lateA3)).toBe("pending");
+      lateInit.release();
+      expect(await videoIds(lateRefreshReq)).toEqual(["late_g2_p1"]);
+      expect(await videoIds(lateA2)).toEqual(["late_g2_p2"]);
+      expect(await videoIds(lateA3)).toEqual(["late_g2_p3"]);
+      expect(fetchesFor("late")).toEqual(["late_g1_p1", "late_g1_p2", "late_g2_p1", "late_g2_p2", "late_g2_p3"]);
+
+      // 6) The same, but the refresh has already finished when page 2 of the old generation arrives
+      expect(await videoIds(chSearch("stale", 1))).toEqual(["stale_g1_p1"]);
+      const staleP2 = hold("stale_g1_p2");
+      const [staleA2, staleA3] = [chSearch("stale", 2), chSearch("stale", 3)];
+      await staleP2.started;
+      await settle();
+      expect(await videoIds(chSearch("stale", 1))).toEqual(["stale_g2_p1"]);
+      staleP2.release();
+      expect(await videoIds(staleA2)).toEqual(["stale_g2_p2"]);
+      expect(await videoIds(staleA3)).toEqual(["stale_g2_p3"]);
+      expect(fetchesFor("stale")).toEqual(["stale_g1_p1", "stale_g1_p2", "stale_g2_p1", "stale_g2_p2", "stale_g2_p3"]);
+
+      // 7) Two page=2 requests share an old-generation continuation that fails after a newer generation
+      //    is cached: both switch to it and share one replacement fetch
+      expect(await videoIds(chSearch("errnew", 1))).toEqual(["errnew_g1_p1"]);
+      const errNewP2 = hold("errnew_g1_p2");
+      const [errNewA, errNewB] = [chSearch("errnew", 2), chSearch("errnew", 2)];
+      await errNewP2.started;
+      await settle();
+      expect(await videoIds(chSearch("errnew", 1))).toEqual(["errnew_g2_p1"]);
+      errNewP2.fail(new Error("expired gen1 token"));
+      expect(await videoIds(errNewA)).toEqual(["errnew_g2_p2"]);
+      expect(await videoIds(errNewB)).toEqual(["errnew_g2_p2"]);
+      expect(fetchesFor("errnew")).toEqual(["errnew_g1_p1", "errnew_g1_p2", "errnew_g2_p1", "errnew_g2_p2"]);
+
+      // 8) The same, but the continuation fails while the refresh is still running
+      expect(await videoIds(chSearch("errwait", 1))).toEqual(["errwait_g1_p1"]);
+      const errWaitP2 = hold("errwait_g1_p2");
+      const [errWaitA, errWaitB] = [chSearch("errwait", 2), chSearch("errwait", 2)];
+      await errWaitP2.started;
+      await settle();
+      const errWaitInit = hold("errwait_g2_p1");
+      const errWaitRefreshReq = chSearch("errwait", 1);
+      await errWaitInit.started;
+      errWaitP2.fail(new Error("expired gen1 token"));
+      await settle();
+      expect(Bun.peek.status(errWaitA)).toBe("pending");
+      expect(Bun.peek.status(errWaitB)).toBe("pending");
+      errWaitInit.release();
+      expect(await videoIds(errWaitRefreshReq)).toEqual(["errwait_g2_p1"]);
+      expect(await videoIds(errWaitA)).toEqual(["errwait_g2_p2"]);
+      expect(await videoIds(errWaitB)).toEqual(["errwait_g2_p2"]);
+      expect(fetchesFor("errwait")).toEqual(["errwait_g1_p1", "errwait_g1_p2", "errwait_g2_p1", "errwait_g2_p2"]);
+
+      // 9) A failing continuation with no newer generation fails both requests that share it
+      expect(await videoIds(chSearch("errfail", 1))).toEqual(["errfail_g1_p1"]);
+      const errFailP2 = hold("errfail_g1_p2");
+      const [errFailA, errFailB] = [chSearch("errfail", 2), chSearch("errfail", 2)];
+      await errFailP2.started;
+      await settle();
+      errFailP2.fail(new Error("upstream 500"));
+      expect((await errFailA).status).toBe(500);
+      expect((await errFailB).status).toBe(500);
+      expect(fetchesFor("errfail")).toEqual(["errfail_g1_p1", "errfail_g1_p2"]);
+
+      // 10) Empty continuation pages keep their page numbers, and a page past the end answers []
+      //     without another upstream fetch
+      expect(await videoIds(chSearch("sparse", 4))).toEqual(["sparse_g1_p4"]);
+      expect(await videoIds(chSearch("sparse", 2))).toEqual([]);
+      expect(await videoIds(chSearch("sparse", 3))).toEqual([]);
+      expect(await videoIds(chSearch("sparse", 5))).toEqual([]);
+      expect(fetchesFor("sparse")).toEqual(["sparse_g1_p1", "sparse_g1_p2", "sparse_g1_p3", "sparse_g1_p4"]);
 
       app.stop();
     } finally {
