@@ -1055,20 +1055,26 @@ describe("MP4 box headers and sidx on edge-case input", () => {
   });
 
   test("sidx references that hasValidGlobalMp4Sidx rejects still give probeMp4TrackMetadata a duration", () => {
-    const hierarchical = makeSidxBox(refs, { referenceType: 1 });
-    const zeroSize = makeSidxBox([...refs, 0]);
-    const zeroDuration = makeSidxBox(refs);
-    new DataView(zeroDuration.buffer).setUint32(16, 500, false); // timescale
+    // Timescale 400 against subsegment durations of 1000 keeps each expected duration apart
+    // from the reference count and from a division by the mvhd timescale.
+    const at400 = (sidx: Uint8Array) => {
+      new DataView(sidx.buffer).setUint32(16, 400, false); // timescale
+      return sidx;
+    };
+    const hierarchical = at400(makeSidxBox(refs, { referenceType: 1 }));
+    const zeroSize = at400(makeSidxBox([...refs, 0]));
+    const zeroDuration = at400(makeSidxBox(refs));
     new DataView(zeroDuration.buffer).setUint32(48, 0, false); // subsegment_duration of the second reference
     const moovBox = makeContainerBox("moov", makeMvhd(1000, 0));
     const cases: Array<[Uint8Array, number]> = [
-      [hierarchical, 2],
-      [zeroSize, 3],
-      [zeroDuration, 2],
+      [hierarchical, 5],
+      [zeroSize, 7.5],
+      [zeroDuration, 2.5],
     ];
     for (const [sidx, durationSec] of cases) {
-      expect(isGlobalSidx(ftyp, moov, sidx, frag1, moof, mdat2)).toBe(false);
-      expect(probeMp4TrackMetadata(writeFile(ftyp, moovBox, sidx))).toEqual({ durationSec });
+      const filePath = writeFile(ftyp, moovBox, sidx, frag1, moof, mdat2);
+      expect(hasValidGlobalMp4Sidx(filePath)).toBe(false);
+      expect(probeMp4TrackMetadata(filePath)).toEqual({ durationSec });
     }
   });
 
