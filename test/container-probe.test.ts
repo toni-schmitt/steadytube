@@ -1018,6 +1018,13 @@ describe("MP4 box headers and sidx on edge-case input", () => {
     expect(probe(mvhd, makeTrak(withDeclaredSize(avc1, avc1.byteLength + 1)))).toEqual(noCodec);
 
     expect(probe(mvhd, makeTrak(makeAvc1(toLargesizeBox(avcC).subarray(0, 12))))).toEqual(defaultCodec);
+    // Headers cut short at the very end of the moov end the search without reading past the
+    // moov buffer, so what was already found is kept.
+    const probeAtMoovEnd = (...moovChildren: Uint8Array[]) =>
+      probeMp4TrackMetadata(writeFile(ftyp, makeContainerBox("moov", ...moovChildren)));
+    const cutLargesize = toLargesizeBox(makeMp4Box("free", 0)).subarray(0, 12);
+    expect(probeAtMoovEnd(mvhd, cutLargesize)).toEqual({ durationSec: 12.5 });
+    expect(probeAtMoovEnd(mvhd, makeTrak(avc1.subarray(0, 3)))).toEqual(noCodec);
     expect(probe(mvhd, makeTrak(avc1.subarray(0, 7)))).toEqual(noCodec);
 
     // A sample entry declaring less than its header length is not decoded at all.
