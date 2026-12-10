@@ -3,24 +3,13 @@ import path from "node:path";
 import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
 import { CacheDirLock } from "./cache-dir-lock.ts";
-import {
-  getMetaSidecarPath,
-  isRegularFile,
-  META_SIDECAR_SUFFIX,
-  readMetaSidecar,
-  unlinkWithMetaSidecar,
-  writeMetaSidecar,
-} from "./meta-sidecar.ts";
+import { performDiskScan } from "./disk-scan.ts";
+import { unlinkWithMetaSidecar, writeMetaSidecar } from "./meta-sidecar.ts";
 import {
   serveFile,
   serveProgressive,
   type ProgressiveStreamSource,
 } from "./serve.ts";
-import {
-  activeStagingDirs,
-  extractStagingOwnerPid,
-  isPidAlive,
-} from "./staging-registry.ts";
 
 export { parseHttpRangeHeader, type ParsedByteRange } from "./http-range.ts";
 export type { ProgressiveStreamSource } from "./serve.ts";
@@ -59,8 +48,6 @@ export interface EphemeralFileEntry {
 }
 
 const CACHE_MARKER_FILENAME = ".steadytube.cache-v1";
-const KNOWN_MEDIA_FILE_RE = /\.(?:mp4|webm|m4a)$/i;
-const KNOWN_WEBM_AUDIO_ITAG_RE = /^(?:171|172|249|250|251|338|380|600)(?:\D|$)/;
 
 function sanitizeSegment(input: string, label: string): string {
   // Explicitly reject path separators and traversal sequences
@@ -682,136 +669,24 @@ export class EphemeralStore {
         }
       }
     }
-    try {
-      const videoDirs = fs.readdirSync(this.resolvedBaseDir, { withFileTypes: true });
-      const now = Date.now();
-      for (const dirent of videoDirs) {
-        if (!dirent.isDirectory()) continue;
-        if (dirent.name.startsWith(".")) continue;
-        const dirPath = path.join(this.resolvedBaseDir, dirent.name);
-        const files = fs.readdirSync(dirPath, { withFileTypes: true });
-        for (const f of files) {
-          const filePath = path.join(dirPath, f.name);
-          if (f.isDirectory()) {
-            // Delete orphaned private staging directories ONLY when we own the cache lock
-            // and the staging owner process is verified dead (and not active in this process).
-            if (canCleanStaging && f.name.startsWith(".stage-")) {
-              const resolvedStage = path.resolve(filePath);
-              if (activeStagingDirs.has(resolvedStage)) continue;
-              const ownerPid = extractStagingOwnerPid(f.name);
-              if (ownerPid !== null && ownerPid !== process.pid && isPidAlive(ownerPid)) {
-                continue;
-              }
-              try {
-                fs.rmSync(filePath, { recursive: true, force: true });
-              } catch {
-                // Ignore
-              }
-            }
-            continue;
-          }
-          if (!f.isFile()) continue;
-          if (f.name.startsWith(".")) continue;
-          // Metadata sidecars are loaded alongside their media file (or cleaned if orphaned)
-          if (f.name.endsWith(META_SIDECAR_SUFFIX)) {
-            if (canCleanStaging) {
-              const mediaPath = filePath.slice(0, -META_SIDECAR_SUFFIX.length);
-              if (!fs.existsSync(mediaPath)) {
-                try {
-                  fs.unlinkSync(filePath);
-                } catch {
-                  // Ignore
-                }
-              }
-            }
-            continue;
-          }
-          try {
-            const stat = fs.statSync(filePath);
-            // Delete orphaned staging/temp files and expired entries on startup
-            const isStaging =
-              f.name.endsWith(".part") ||
-              f.name.endsWith(".ytdl") ||
-              f.name.endsWith(".downloading") ||
-              /\.tmp\.[^.]+$/.test(f.name) ||
-              f.name.endsWith(".tmp") ||
-              /-Frag\d+/.test(f.name) ||
-              f.name.endsWith(".dash.mp4");
-            if (isStaging) {
-              if (!canCleanStaging) continue;
-              const ownerPid = extractStagingOwnerPid(f.name);
-              if (ownerPid !== null && ownerPid !== process.pid && isPidAlive(ownerPid)) {
-                continue;
-              }
-              if (!unlinkWithMetaSidecar(filePath)) {
-                const resolved = path.resolve(filePath);
-                this.failedUnlinkEntries.set(resolved, {
-                  key: this.makeKey(dirent.name, f.name.replace(/\.[^.]+$/, "")),
-                  filePath: resolved,
-                  size: stat.size,
-                  mimeType: "application/octet-stream",
-                  createdAt: stat.birthtimeMs || stat.mtimeMs,
-                  lastAccessedAt: stat.atimeMs || stat.mtimeMs,
-                });
-              }
-              continue;
-            }
-            if (!KNOWN_MEDIA_FILE_RE.test(f.name) && !isRegularFile(getMetaSidecarPath(filePath))) {
-              continue;
-            }
-            if (now - stat.mtimeMs >= this.ttlMs) {
-              if (canCleanStaging) {
-                if (!unlinkWithMetaSidecar(filePath)) {
-                  const resolved = path.resolve(filePath);
-                  this.failedUnlinkEntries.set(resolved, {
-                    key: this.makeKey(dirent.name, f.name.replace(/\.[^.]+$/, "")),
-                    filePath: resolved,
-                    size: stat.size,
-                    mimeType: "application/octet-stream",
-                    createdAt: stat.birthtimeMs || stat.mtimeMs,
-                    lastAccessedAt: stat.atimeMs || stat.mtimeMs,
-                  });
-                }
-              }
-              continue;
-            }
-            const formatId = f.name.replace(/\.[^.]+$/, "");
-            const key = this.makeKey(dirent.name, formatId);
-            if (this.retiredPaths.has(path.resolve(filePath))) {
-              continue;
-            }
-            const meta = readMetaSidecar(filePath);
-            const logicalFid = meta?.formatId || formatId;
-            const inferredMime = f.name.endsWith(".webm")
-              ? KNOWN_WEBM_AUDIO_ITAG_RE.test(logicalFid) || logicalFid.startsWith("tier3-a-")
-                ? "audio/webm"
-                : "video/webm"
-              : f.name.endsWith(".m4a")
-                ? "audio/mp4"
-                : "video/mp4";
-            const mimeType = meta?.mimeType || inferredMime;
-            if (!preservePinnedExisting || !this.entries.has(key)) {
-              this.entries.set(key, {
-                key,
-                filePath,
-                size: stat.size,
-                mimeType,
-                createdAt: stat.birthtimeMs || stat.mtimeMs,
-                lastAccessedAt: stat.atimeMs || stat.mtimeMs,
-                meta,
-              });
-            }
-          } catch {
-            // Ignore unreadable file
-          }
-        }
+    const { discoveredEntries, failedUnlinkEntries, completed } = performDiskScan({
+      resolvedBaseDir: this.resolvedBaseDir,
+      canCleanStaging,
+      ttlMs: this.ttlMs,
+      retiredPaths: this.retiredPaths,
+      makeKey: (videoId, formatId) => this.makeKey(videoId, formatId),
+    });
+    for (const entry of failedUnlinkEntries) {
+      this.failedUnlinkEntries.set(entry.filePath, entry);
+    }
+    for (const entry of discoveredEntries) {
+      if (!preservePinnedExisting || !this.entries.has(entry.key)) {
+        this.entries.set(entry.key, entry);
       }
-      if (canCleanStaging) {
-        this.cleanup();
-        this.pruneEmptySubdirs();
-      }
-    } catch {
-      // Base dir empty or inaccessible
+    }
+    if (completed && canCleanStaging) {
+      this.cleanup();
+      this.pruneEmptySubdirs();
     }
   }
 
