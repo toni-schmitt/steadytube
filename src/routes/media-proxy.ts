@@ -1,6 +1,3 @@
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import type { AppConfig } from "../config.ts";
 import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
@@ -15,6 +12,7 @@ import { getAbortError, sleepWithAbort } from "../net/abort.ts";
 import { runSharedCached, type SharedInflightEntry } from "./shared-inflight.ts";
 import { ImageProxyRoutes } from "./image-proxy.ts";
 import { MAX_SEMAPHORE_QUEUE_SIZE, SEMAPHORE_WAIT_TIMEOUT_MS } from "./proxy-limits.ts";
+import { FeedFamilyHistory, VALID_FEED_ID, type FeedKind } from "./feed-families.ts";
 
 interface CachedFeed {
   status: number;
@@ -22,7 +20,6 @@ interface CachedFeed {
   body: string;
 }
 
-const VALID_FEED_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const ALLOWED_FEED_HOST = /^(?:www\.)?youtube\.com$/i;
 // RSS feeds are tiny (~4-40 KiB) and normally finish in ~350 ms (p99 ~1 s).
 // Hedge slow/stalled attempts on a fresh connection + alternate IPv4 after 2.5 s so a single
@@ -32,37 +29,12 @@ const FEED_ATTEMPT_TIMEOUT_MS = 10_000;
 const FEED_HEDGE_DELAY_MS = 2_500;
 const FEED_RETRY_BACKOFF_MS = 250;
 const FEED_HEDGE_WINS_TO_ROTATE_IP = 3;
-const SLOW_FEED_THRESHOLD_MS = 1_000;
-const FEED_FAMILIES_FILENAME = "rss-families.json";
-const FEED_FAMILIES_SAVE_DEBOUNCE_MS = 2_000;
 const MAX_FEED_BODY_BYTES = 5 * 1024 * 1024; // 5 MiB cap for Atom/XML RSS feeds
 const MAX_FEED_CACHE_BYTES = 32 * 1024 * 1024; // 32 MiB total RAM cap for RSS feed cache
 
-// Requests within one refresh arrive ~70 ms apart; a feed family idle this long starts a new refresh.
-const FEED_REFRESH_GAP_MS = 60_000;
-// Feeds no refresh has asked for in this long (e.g. unsubscribed channels) stop being prefetched.
-const FEED_REMEMBER_MS = 30 * 24 * 60 * 60 * 1000;
-const FEED_REMEMBER_MAX = 2000;
 // A channel's own playlists: "UU" (all uploads) or "UU" + two letters (UULF videos, UUSH shorts,
 // UULV live, ...) followed by the 22 characters that follow "UC" in its channel id.
 const CHANNEL_PLAYLIST_ID = /^UU(?:[A-Z]{2})?([A-Za-z0-9_-]{22})$/;
-
-type FeedKind = "playlist" | "channel";
-
-interface RememberedFeed {
-  requestedAt: number;
-  slowMs: number;
-}
-
-interface FeedFamilyState {
-  lastRequestAt: number;
-  ids: Map<string, RememberedFeed>;
-}
-
-interface PersistedFeedFamilies {
-  version: 1;
-  families: Record<string, Array<{ id: string; requestedAt: number; slowMs?: number }>>;
-}
 
 type FeedAttemptOutcome =
   | {
@@ -91,7 +63,7 @@ export class MediaProxyRoutes {
   private readonly feedCache: TtlLruCache<string, CachedFeed>;
   private readonly feedInflight = new Map<string, SharedInflightEntry<CachedFeed>>();
   private readonly feedSemaphore: Semaphore;
-  private readonly feedFamilies = new Map<string, FeedFamilyState>();
+  private readonly feedFamilyHistory: FeedFamilyHistory;
   private readonly prefetchQueue: Array<{ kind: FeedKind; id: string }> = [];
   private readonly prefetchQueuedKeys = new Set<string>();
   private prefetchWorkers = 0;
@@ -102,12 +74,6 @@ export class MediaProxyRoutes {
   private readonly feedHedgeDelayMs: number;
   private readonly feedAttemptTimeoutMs: number;
   private readonly feedRetryBackoffMs: number;
-  private readonly persistFeedFamilies: boolean;
-  private readonly canPersistFeedFamilies: () => boolean;
-  private readonly feedFamiliesPath: string;
-  private feedFamiliesDirty = false;
-  private feedFamiliesSaveTimer: ReturnType<typeof setTimeout> | null = null;
-  private stopped = false;
 
   constructor(
     private readonly config: AppConfig,
@@ -119,10 +85,7 @@ export class MediaProxyRoutes {
     this.feedHedgeDelayMs = options.feedHedgeDelayMs ?? FEED_HEDGE_DELAY_MS;
     this.feedAttemptTimeoutMs = options.feedAttemptTimeoutMs ?? FEED_ATTEMPT_TIMEOUT_MS;
     this.feedRetryBackoffMs = options.feedRetryBackoffMs ?? FEED_RETRY_BACKOFF_MS;
-    this.persistFeedFamilies = options.persistFeedFamilies ?? true;
-    this.canPersistFeedFamilies = options.canPersistFeedFamilies ?? (() => true);
     this.maxConcurrentFeedHedges = Math.max(1, Math.floor(config.rss.maxConcurrentUpstream / 4));
-    this.feedFamiliesPath = path.join(config.cacheDir, FEED_FAMILIES_FILENAME);
     this.imageProxy = new ImageProxyRoutes(config, fetchRawFn, logger);
     this.feedCache = new TtlLruCache<string, CachedFeed>(
       2000,
@@ -133,18 +96,16 @@ export class MediaProxyRoutes {
       },
     );
     this.feedSemaphore = new Semaphore(config.rss.maxConcurrentUpstream, MAX_SEMAPHORE_QUEUE_SIZE);
-    if (this.persistFeedFamilies) {
-      this.loadFeedFamiliesFromDisk();
-    }
+    this.feedFamilyHistory = new FeedFamilyHistory(
+      config,
+      logger,
+      options.persistFeedFamilies ?? true,
+      options.canPersistFeedFamilies ?? (() => true),
+    );
   }
 
   stop(): void {
-    this.stopped = true;
-    if (this.feedFamiliesSaveTimer) {
-      clearTimeout(this.feedFamiliesSaveTimer);
-      this.feedFamiliesSaveTimer = null;
-    }
-    this.flushFeedFamilies();
+    this.feedFamilyHistory.stop();
   }
 
   handleVideoThumbnail(
@@ -184,7 +145,9 @@ export class MediaProxyRoutes {
     try {
       // Started before the prefetch so the triggering request is first in the semaphore queue.
       const pending = this.loadFeed(kind, id, reqSignal);
-      this.prefetchFeedFamily(kind, id);
+      for (const candidateId of this.feedFamilyHistory.prefetchFeedFamily(kind, id)) {
+        this.queuePrefetch(kind, candidateId);
+      }
       const entry = await pending;
 
       return new Response(method === "HEAD" ? null : entry.body, {
@@ -215,228 +178,6 @@ export class MediaProxyRoutes {
         status: 502,
         headers: { "Content-Type": "text/plain; charset=utf-8" },
       });
-    }
-  }
-
-  private getFeedFamilyKey(kind: FeedKind, id: string): string {
-    // UULF/UUSH/UULV are a channel's videos/shorts/live playlists, each refreshed by its own FreeTube tab.
-    return kind === "playlist" && id.startsWith("UU") ? id.slice(0, 4) : kind;
-  }
-
-  private readFeedFamiliesFile(): Map<string, Map<string, RememberedFeed>> {
-    const parsedFamilies = new Map<string, Map<string, RememberedFeed>>();
-    if (!fs.existsSync(this.feedFamiliesPath)) return parsedFamilies;
-    const raw = fs.readFileSync(this.feedFamiliesPath, "utf8");
-    const parsed = JSON.parse(raw) as Partial<PersistedFeedFamilies>;
-    if (!parsed || parsed.version !== 1 || !parsed.families || typeof parsed.families !== "object") {
-      return parsedFamilies;
-    }
-    const now = Date.now();
-    for (const [familyKey, entries] of Object.entries(parsed.families)) {
-      if (!familyKey || familyKey.length > 32 || !Array.isArray(entries)) continue;
-      const ids = new Map<string, RememberedFeed>();
-      for (const item of entries) {
-        if (!item || typeof item !== "object") continue;
-        if (typeof item.id !== "string" || !VALID_FEED_ID.test(item.id)) continue;
-        if (typeof item.requestedAt !== "number" || !Number.isFinite(item.requestedAt)) continue;
-        if (now - item.requestedAt > FEED_REMEMBER_MS) continue;
-        const slowMs =
-          typeof item.slowMs === "number" && Number.isFinite(item.slowMs) && item.slowMs > 0
-            ? Math.min(Math.round(item.slowMs), 60_000)
-            : 0;
-        ids.delete(item.id);
-        ids.set(item.id, { requestedAt: item.requestedAt, slowMs });
-        if (ids.size > FEED_REMEMBER_MAX) {
-          ids.delete(ids.keys().next().value!);
-        }
-      }
-      if (ids.size > 0) {
-        parsedFamilies.set(familyKey, ids);
-      }
-    }
-    return parsedFamilies;
-  }
-
-  private loadFeedFamiliesFromDisk(): void {
-    try {
-      const parsedFamilies = this.readFeedFamiliesFile();
-      for (const [familyKey, ids] of parsedFamilies) {
-        // Initialize lastRequestAt to 0 so the very first refresh after a restart prefetches immediately.
-        this.feedFamilies.set(familyKey, { lastRequestAt: 0, ids });
-      }
-    } catch (err) {
-      this.logger.debug("Ignoring unreadable persisted RSS feed families file", {
-        path: this.feedFamiliesPath,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
-  private scheduleSaveFeedFamilies(): void {
-    this.feedFamiliesDirty = true;
-    if (!this.persistFeedFamilies || this.stopped) return;
-    if (this.feedFamiliesSaveTimer) return;
-    this.feedFamiliesSaveTimer = setTimeout(() => {
-      this.feedFamiliesSaveTimer = null;
-      this.flushFeedFamilies();
-    }, FEED_FAMILIES_SAVE_DEBOUNCE_MS);
-    this.feedFamiliesSaveTimer.unref?.();
-  }
-
-  private flushFeedFamilies(): void {
-    if (!this.persistFeedFamilies || !this.feedFamiliesDirty) return;
-    // Only the instance owning the cache directory lock may write rss-families.json,
-    // preventing standby instances from clobbering the primary's remembered feed history.
-    // Keep feedFamiliesDirty set so a standby that later acquires the lock reconciles and flushes.
-    if (!this.canPersistFeedFamilies()) return;
-    this.feedFamiliesDirty = false;
-
-    const now = Date.now();
-    let diskFamilies = new Map<string, Map<string, RememberedFeed>>();
-    try {
-      diskFamilies = this.readFeedFamiliesFile();
-    } catch {
-      // Ignore unreadable prior file and overwrite cleanly below.
-    }
-
-    const allFamilyKeys = new Set<string>([...diskFamilies.keys(), ...this.feedFamilies.keys()]);
-    const families: PersistedFeedFamilies["families"] = {};
-
-    for (const familyKey of allFamilyKeys) {
-      const combined = new Map<string, RememberedFeed>();
-      const diskIds = diskFamilies.get(familyKey);
-      if (diskIds) {
-        for (const [id, meta] of diskIds) {
-          if (now - meta.requestedAt <= FEED_REMEMBER_MS) {
-            combined.set(id, { ...meta });
-          }
-        }
-      }
-      const memFamily = this.feedFamilies.get(familyKey);
-      if (memFamily) {
-        for (const [id, memMeta] of memFamily.ids) {
-          if (now - memMeta.requestedAt > FEED_REMEMBER_MS) continue;
-          const prev = combined.get(id);
-          if (!prev) {
-            combined.set(id, { ...memMeta });
-          } else {
-            const requestedAt = Math.max(prev.requestedAt, memMeta.requestedAt);
-            const slowMs =
-              memMeta.requestedAt >= prev.requestedAt
-                ? (memMeta.slowMs > 0 ? memMeta.slowMs : prev.slowMs)
-                : (prev.slowMs > 0 ? prev.slowMs : memMeta.slowMs);
-            combined.set(id, { requestedAt, slowMs });
-          }
-        }
-      }
-      if (combined.size === 0) continue;
-
-      // Sort least-recently-requested first so the cap evicts the stalest entries consistently.
-      const sorted = Array.from(combined.entries()).sort((a, b) => a[1].requestedAt - b[1].requestedAt);
-      const bounded = sorted.length > FEED_REMEMBER_MAX ? sorted.slice(-FEED_REMEMBER_MAX) : sorted;
-
-      if (!this.stopped) {
-        this.feedFamilies.set(familyKey, {
-          lastRequestAt: memFamily?.lastRequestAt ?? 0,
-          ids: new Map(bounded),
-        });
-      }
-
-      families[familyKey] = bounded.map(([id, meta]) => ({
-        id,
-        requestedAt: meta.requestedAt,
-        ...(meta.slowMs > 0 ? { slowMs: meta.slowMs } : {}),
-      }));
-    }
-
-    const payload: PersistedFeedFamilies = { version: 1, families };
-    const tmpPath = `${this.feedFamiliesPath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-    try {
-      fs.mkdirSync(this.config.cacheDir, { recursive: true });
-      fs.writeFileSync(tmpPath, JSON.stringify(payload), { mode: 0o600 });
-      fs.renameSync(tmpPath, this.feedFamiliesPath);
-    } catch (err) {
-      try {
-        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-      } catch {
-        // Ignore temp cleanup errors
-      }
-      this.logger.debug("Failed to persist RSS feed families", {
-        path: this.feedFamiliesPath,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
-  private recordFeedLatency(kind: FeedKind, id: string, elapsedMs: number): void {
-    const family = this.feedFamilies.get(this.getFeedFamilyKey(kind, id));
-    if (!family) return;
-    const entry = family.ids.get(id);
-    if (!entry) return;
-    const measured = Math.max(0, Math.min(Math.round(elapsedMs), 60_000));
-    // Jump immediately on slow measurements, decay gradually on fast ones so intermittently slow
-    // channels (e.g. 3+ s when cold on YouTube's edge, 350 ms when warm) keep getting prefetched first.
-    const nextSlowMs =
-      measured > entry.slowMs ? measured : Math.round(entry.slowMs * 0.7 + measured * 0.3);
-    if (nextSlowMs !== entry.slowMs) {
-      entry.slowMs = nextSlowMs;
-      this.scheduleSaveFeedFamilies();
-    }
-  }
-
-  /**
-   * FreeTube sends a whole subscription refresh at once, but Chromium only opens ~6 connections
-   * per host, so ~300 feeds at ~370 ms upstream each take 20+ s. On the first request of a
-   * refresh, fetch every feed of the same family that earlier refreshes asked for, at full
-   * upstream concurrency; FreeTube's queued requests then join those fetches or hit the cache.
-   */
-  private prefetchFeedFamily(kind: FeedKind, id: string): void {
-    const familyKey = this.getFeedFamilyKey(kind, id);
-    const now = Date.now();
-    let family = this.feedFamilies.get(familyKey);
-    if (!family) {
-      family = { lastRequestAt: 0, ids: new Map() };
-      this.feedFamilies.set(familyKey, family);
-    }
-    const startsRefresh = now - family.lastRequestAt > FEED_REFRESH_GAP_MS;
-    family.lastRequestAt = now;
-    // Re-insert so Map order stays least-recently-requested first for the size cap.
-    const existing = family.ids.get(id);
-    family.ids.delete(id);
-    family.ids.set(id, { requestedAt: now, slowMs: existing?.slowMs ?? 0 });
-    if (family.ids.size > FEED_REMEMBER_MAX) family.ids.delete(family.ids.keys().next().value!);
-    this.scheduleSaveFeedFamilies();
-    if (!startsRefresh) return;
-
-    const candidates: Array<{ id: string; slowMs: number }> = [];
-    for (const [knownId, meta] of family.ids) {
-      if (now - meta.requestedAt > FEED_REMEMBER_MS) {
-        family.ids.delete(knownId);
-        this.scheduleSaveFeedFamilies();
-        continue;
-      }
-      if (knownId !== id) {
-        candidates.push({ id: knownId, slowMs: meta.slowMs });
-      }
-    }
-
-    // Start the slowest known feeds (e.g. 2-4 s channels) immediately at t=0 so they run in
-    // parallel with the bulk of the refresh instead of adding seconds to the tail, while capping
-    // promotions to 25% of workers so FreeTube's front-of-list requests still get prefetched first.
-    const maxPromotedSlow = Math.max(1, Math.floor(this.config.rss.maxConcurrentUpstream / 4));
-    const promotedSlow = candidates
-      .filter((c) => c.slowMs >= SLOW_FEED_THRESHOLD_MS)
-      .sort((a, b) => b.slowMs - a.slowMs)
-      .slice(0, maxPromotedSlow);
-    const promotedSet = new Set(promotedSlow.map((c) => c.id));
-
-    for (const item of promotedSlow) {
-      this.queuePrefetch(kind, item.id);
-    }
-    for (const item of candidates) {
-      if (!promotedSet.has(item.id)) {
-        this.queuePrefetch(kind, item.id);
-      }
     }
   }
 
@@ -808,7 +549,7 @@ export class MediaProxyRoutes {
             const result = await this.fetchFeedUpstream(kind, id, upstreamUrl, sharedSignal);
 
             if (result.status === 200) {
-              this.recordFeedLatency(kind, id, result.attemptElapsedMs);
+              this.feedFamilyHistory.recordFeedLatency(kind, id, result.attemptElapsedMs);
               return {
                 value: { status: 200, contentType: result.contentType, body: result.body },
                 ttlMs: this.config.rss.cacheTtlSec * 1000,
@@ -816,7 +557,7 @@ export class MediaProxyRoutes {
               };
             }
             if (result.status === 404) {
-              this.recordFeedLatency(kind, id, result.attemptElapsedMs);
+              this.feedFamilyHistory.recordFeedLatency(kind, id, result.attemptElapsedMs);
               // FreeTube falls back to the channel feed when a channel's UU… playlist 404s; start it now
               // so it is ready when FreeTube asks, instead of costing another upstream round trip then.
               const channelSuffix = kind === "playlist" ? CHANNEL_PLAYLIST_ID.exec(id)?.[1] : undefined;
