@@ -14,6 +14,7 @@ import {
   MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES,
   parseRangeBounds,
   type StreamTarget,
+  type StreamTargetProgressive,
   type StreamTargetRemote,
   type VideoResolver,
 } from "../media/video-resolver.ts";
@@ -195,21 +196,9 @@ export class VideoPlaybackRoute {
     let current: StreamTargetRemote;
     if (target.kind === "progressive") {
       if (target.source.getStatus() !== "failed") {
-        const progRes = await this.ephemeralStore.serveProgressive(
-          target.source,
-          req,
-          this.config.playback.streamStallTimeoutMs,
-        );
-        if (
-          progRes.status !== 503 ||
-          req.signal.aborted ||
-          target.source.getStatus() !== "failed" ||
-          !target.fallbackRemote
-        ) {
-          return progRes;
-        }
-        // Progressive download failed while waiting for initial bytes -> recover via fallbackRemote
-        current = target.fallbackRemote;
+        const served = await this.serveProgressiveOrFallback(target, req);
+        if (served instanceof Response) return served;
+        current = served;
       } else if (target.fallbackRemote) {
         current = target.fallbackRemote;
       } else {
@@ -255,53 +244,10 @@ export class VideoPlaybackRoute {
 
     // If a previous body stalled on this target, immediately escalate before trying it again
     if (current.stale) {
-      let preRecovered: StreamTarget | null = null;
-      try {
-        preRecovered = await raceWithAbort(
-          this.resolver.recoverFormatMidPlayback(
-            current.videoId,
-            current.formatId,
-            current.itag,
-            origin,
-            current,
-            { requestedRange: classifyRequestedRange(req, expectedIdentity?.clen || current.clen) },
-          ),
-          req.signal,
-        );
-      } catch {
-        if (req.signal.aborted) {
-          return new Response(null, { status: 499 });
-        }
-      }
-      if (req.signal.aborted) {
-        return new Response(null, { status: 499 });
-      }
-      if (preRecovered) {
-        if (!doesTargetMatchRequestIdentity(preRecovered, expectedIdentity)) {
-          return new Response("Stream representation changed; reload required", { status: 410 });
-        }
-        if (preRecovered.kind === "local") {
-          return this.serveLocalTargetOr503(preRecovered, req);
-        }
-        if (preRecovered.kind === "progressive") {
-          const progRes = await this.ephemeralStore.serveProgressive(
-            preRecovered.source,
-            req,
-            this.config.playback.streamStallTimeoutMs,
-          );
-          if (
-            progRes.status !== 503 ||
-            req.signal.aborted ||
-            preRecovered.source.getStatus() !== "failed" ||
-            !preRecovered.fallbackRemote
-          ) {
-            return progRes;
-          }
-          current = preRecovered.fallbackRemote;
-        } else {
-          current = preRecovered;
-        }
-      }
+      const recovered = await this.recoverTarget(req, current, origin, expectedIdentity);
+      if (recovered instanceof Response) return recovered;
+      // Nothing recovered: a stale target only stalled before, so it is still worth trying.
+      if (recovered) current = recovered;
     }
 
     // Try current remote target over IPv4; transparently recover on 403/410/429/5xx/network/protocol error
@@ -376,58 +322,87 @@ export class VideoPlaybackRoute {
         });
       }
 
-      let recovered: StreamTarget | null = null;
-      try {
-        recovered = await raceWithAbort(
-          this.resolver.recoverFormatMidPlayback(
-            current.videoId,
-            current.formatId,
-            current.itag,
-            origin,
-            current,
-            { requestedRange: classifyRequestedRange(req, expectedIdentity?.clen || current.clen) },
-          ),
-          req.signal,
-        );
-      } catch {
-        if (req.signal.aborted) {
-          return new Response(null, { status: 499 });
-        }
-      }
-
-      if (req.signal.aborted) {
-        return new Response(null, { status: 499 });
-      }
+      const recovered = await this.recoverTarget(req, current, origin, expectedIdentity);
+      if (recovered instanceof Response) return recovered;
       if (!recovered) {
         return new Response("Upstream stream unavailable", { status: 503 });
-      }
-      if (!doesTargetMatchRequestIdentity(recovered, expectedIdentity)) {
-        return new Response("Stream representation changed; reload required", { status: 410 });
-      }
-      if (recovered.kind === "local") {
-        return this.serveLocalTargetOr503(recovered, req);
-      }
-      if (recovered.kind === "progressive") {
-        const progRes = await this.ephemeralStore.serveProgressive(
-          recovered.source,
-          req,
-          this.config.playback.streamStallTimeoutMs,
-        );
-        if (
-          progRes.status !== 503 ||
-          req.signal.aborted ||
-          recovered.source.getStatus() !== "failed" ||
-          !recovered.fallbackRemote
-        ) {
-          return progRes;
-        }
-        current = recovered.fallbackRemote;
-        continue;
       }
       current = recovered;
     }
 
     return new Response("Upstream stream exhausted", { status: 502 });
+  }
+
+  /**
+   * Asks the resolver to replace `current` and serves the replacement when it is local or
+   * progressive. Returns the remote target to continue with, the response to send, or null
+   * when nothing was recovered.
+   */
+  private async recoverTarget(
+    req: Request,
+    current: StreamTargetRemote,
+    origin: string,
+    expectedIdentity: ExpectedTargetIdentity | undefined,
+  ): Promise<Response | StreamTargetRemote | null> {
+    let recovered: StreamTarget | null = null;
+    try {
+      recovered = await raceWithAbort(
+        this.resolver.recoverFormatMidPlayback(
+          current.videoId,
+          current.formatId,
+          current.itag,
+          origin,
+          current,
+          { requestedRange: classifyRequestedRange(req, expectedIdentity?.clen || current.clen) },
+        ),
+        req.signal,
+      );
+    } catch {
+      if (req.signal.aborted) {
+        return new Response(null, { status: 499 });
+      }
+    }
+
+    if (req.signal.aborted) {
+      return new Response(null, { status: 499 });
+    }
+    if (!recovered) {
+      return null;
+    }
+    if (!doesTargetMatchRequestIdentity(recovered, expectedIdentity)) {
+      return new Response("Stream representation changed; reload required", { status: 410 });
+    }
+    if (recovered.kind === "local") {
+      return this.serveLocalTargetOr503(recovered, req);
+    }
+    if (recovered.kind === "progressive") {
+      return this.serveProgressiveOrFallback(recovered, req);
+    }
+    return recovered;
+  }
+
+  /**
+   * Serves a progressive target. When its download failed before the first byte and it has a
+   * remote fallback, returns that fallback instead, for the caller to continue with.
+   */
+  private async serveProgressiveOrFallback(
+    target: StreamTargetProgressive,
+    req: Request,
+  ): Promise<Response | StreamTargetRemote> {
+    const progRes = await this.ephemeralStore.serveProgressive(
+      target.source,
+      req,
+      this.config.playback.streamStallTimeoutMs,
+    );
+    if (
+      progRes.status !== 503 ||
+      req.signal.aborted ||
+      target.source.getStatus() !== "failed" ||
+      !target.fallbackRemote
+    ) {
+      return progRes;
+    }
+    return target.fallbackRemote;
   }
 
   private serveLocalTargetOr503(
