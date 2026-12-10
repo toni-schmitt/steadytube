@@ -1,10 +1,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { dlopen, FFIType } from "bun:ffi";
 import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
 import { parseHttpRangeHeader } from "./http-range.ts";
+import { tryOsFlockExNb } from "./os-flock.ts";
 
 export { parseHttpRangeHeader, type ParsedByteRange } from "./http-range.ts";
 
@@ -58,44 +58,7 @@ const LOCK_FILENAME = ".steadytube.lock";
 const FLOCK_FILENAME = ".steadytube.flock";
 const CACHE_MARKER_FILENAME = ".steadytube.cache-v1";
 const KNOWN_MEDIA_FILE_RE = /\.(?:mp4|webm|m4a)$/i;
-const LOCK_EX_NB = 2 | 4; // POSIX LOCK_EX | LOCK_NB on macOS and Linux
 const KNOWN_WEBM_AUDIO_ITAG_RE = /^(?:171|172|249|250|251|338|380|600)(?:\D|$)/;
-
-type FlockFn = (fd: number, operation: number) => number;
-let cachedFlockFn: FlockFn | null | undefined;
-
-function getOsFlockFn(): FlockFn | null {
-  if (cachedFlockFn !== undefined) return cachedFlockFn;
-  const candidates =
-    process.platform === "darwin"
-      ? ["libSystem.B.dylib"]
-      : process.platform === "linux"
-        ? ["libc.so.6", "libc.so"]
-        : [];
-  for (const libName of candidates) {
-    try {
-      const lib = dlopen(libName, {
-        flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
-      });
-      cachedFlockFn = (fd: number, op: number) => lib.symbols.flock(fd, op);
-      return cachedFlockFn;
-    } catch {
-      // Try next candidate
-    }
-  }
-  cachedFlockFn = null;
-  return null;
-}
-
-function tryOsFlockExNb(fd: number): boolean | null {
-  const fn = getOsFlockFn();
-  if (!fn) return null;
-  try {
-    return fn(fd, LOCK_EX_NB) === 0;
-  } catch {
-    return null;
-  }
-}
 
 // Process-local tracking so a second store instance in the same process never deletes
 // live staging directories or active temp artifacts.
