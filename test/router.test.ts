@@ -1350,20 +1350,34 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
 
   test("serializes concurrent channel search pagination and keeps its session generations consistent", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-chsearch-pag-"));
+    // Every upstream fetch has an id `${q}_g${generation}_p${page}`. A test can hold a fetch by id
+    // and later release or fail it; fetches nobody holds finish within a few microtasks.
+    const holds = new Map<string, { id: string; started: Promise<void>; markStarted: () => void; done: Promise<void>; release: () => void; fail: (err: Error) => void }>();
+    let app: ReturnType<typeof createApp> | undefined;
     try {
-      // Every upstream fetch has an id `${q}_g${generation}_p${page}`. A test can hold a fetch by id
-      // and later release or fail it; fetches nobody holds finish within a few microtasks.
       const fetches: string[] = [];
-      const holds = new Map<string, { started: Promise<void>; markStarted: () => void; done: Promise<void>; release: () => void; fail: (err: Error) => void }>();
       const hold = (id: string) => {
         let markStarted!: () => void;
         let release!: () => void;
         let fail!: (err: Error) => void;
         const started = new Promise<void>((r) => { markStarted = r; });
         const done = new Promise<void>((res, rej) => { release = res; fail = rej; });
-        const h = { started, markStarted, done, release, fail };
+        const h = { id, started, markStarted, done, release, fail };
         holds.set(id, h);
         return h;
+      };
+      // Fails instead of hanging when the code under test never issues a fetch the test waits for, so the
+      // finally block still releases every hold and stops the app.
+      const waitStarted = async (h: { id: string; started: Promise<void> }) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`upstream fetch ${h.id} never started`)), 1000);
+        });
+        try {
+          await Promise.race([h.started, timeout]);
+        } finally {
+          clearTimeout(timer);
+        }
       };
       const upstreamFetch = async (id: string) => {
         fetches.push(id);
@@ -1375,6 +1389,13 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       const fetchesFor = (q: string) => fetches.filter((id) => id.startsWith(`${q}_`));
       // The mocks never use timers, so one macrotask turn lets every request run until it waits on a held fetch.
       const settle = () => new Promise((r) => setTimeout(r, 0));
+      // Each request calls getChannel() once on its way in and only awaits microtasks after that until it
+      // reaches the session code, so an arrival counted after settle() is waiting on the held fetch.
+      let channelCalls = 0;
+      const countArrivals = () => {
+        const before = channelCalls;
+        return () => channelCalls - before;
+      };
 
       const makeVideoNode = (id: string) => ({
         type: "Video",
@@ -1402,6 +1423,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         async getClient() {
           return {
             async getChannel() {
+              channelCalls++;
               return {
                 metadata: { title: "Chan", external_id: "UC1234567890123456789012" },
                 async search(q: string) {
@@ -1417,7 +1439,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         reset() {},
       } as unknown as AnonymousInnertubeProvider;
 
-      const app = createApp(makeTestConfig(tmpDir, false), {
+      app = createApp(makeTestConfig(tmpDir, false), {
         logger: noopLogger,
         innertube: fakeInnertube,
         ytDlp: {
@@ -1427,22 +1449,27 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         },
       });
       const chSearch = (q: string, page: number) =>
-        app.fetch(
+        app!.fetch(
           new Request(`http://127.0.0.1:8787/api/v1/channels/UC1234567890123456789012/search?q=${q}&page=${page}`),
         );
-      const videoIds = async (res: Response | Promise<Response>) =>
-        ((await (await res).json()) as any[]).map((v) => v.videoId);
+      const videoIds = async (res: Response | Promise<Response>) => {
+        const settled = await res;
+        expect(settled.status).toBe(200);
+        return ((await settled.json()) as any[]).map((v) => v.videoId);
+      };
 
       // 1) Two page=2 requests and a page=3 request share the page 2 continuation; page 2 answers
       //    without waiting for page 3, and every continuation is fetched once
       expect(await videoIds(chSearch("cats", 1))).toEqual(["cats_g1_p1"]);
       const catsP2 = hold("cats_g1_p2");
       const catsP3 = hold("cats_g1_p3");
+      const catsArrivals = countArrivals();
       const [r2a, r2b, r3] = [chSearch("cats", 2), chSearch("cats", 2), chSearch("cats", 3)];
-      await catsP2.started;
+      await waitStarted(catsP2);
       await settle();
+      expect(catsArrivals()).toBe(3);
       catsP2.release();
-      await catsP3.started;
+      await waitStarted(catsP3);
       await settle();
       expect(Bun.peek.status(r2a)).toBe("fulfilled");
       expect(Bun.peek.status(r2b)).toBe("fulfilled");
@@ -1455,9 +1482,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
 
       // 2) Cold concurrent page=2 requests share one initial search and one continuation
       const coldInit = hold("cold_g1_p1");
+      const coldArrivals = countArrivals();
       const [c2a, c2b] = [chSearch("cold", 2), chSearch("cold", 2)];
-      await coldInit.started;
+      await waitStarted(coldInit);
       await settle();
+      expect(coldArrivals()).toBe(2);
       coldInit.release();
       expect(await videoIds(c2a)).toEqual(["cold_g1_p2"]);
       expect(await videoIds(c2b)).toEqual(["cold_g1_p2"]);
@@ -1467,9 +1496,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       expect(await videoIds(chSearch("refresh", 1))).toEqual(["refresh_g1_p1"]);
       const refreshInit = hold("refresh_g2_p1");
       const refreshReq = chSearch("refresh", 1);
-      await refreshInit.started;
+      await waitStarted(refreshInit);
+      const joinArrivals = countArrivals();
       const joinReq = chSearch("refresh", 2);
       await settle();
+      expect(joinArrivals()).toBe(1);
       expect(Bun.peek.status(joinReq)).toBe("pending");
       refreshInit.release();
       expect(await videoIds(refreshReq)).toEqual(["refresh_g2_p1"]);
@@ -1480,9 +1511,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       expect(await videoIds(chSearch("flaky", 1))).toEqual(["flaky_g1_p1"]);
       const flakyInit = hold("flaky_g2_p1");
       const failingRefreshReq = chSearch("flaky", 1);
-      await flakyInit.started;
+      await waitStarted(flakyInit);
+      const warmArrivals = countArrivals();
       const warmReq = chSearch("flaky", 2);
       await settle();
+      expect(warmArrivals()).toBe(1);
       expect(Bun.peek.status(warmReq)).toBe("pending");
       flakyInit.fail(new Error("transient upstream 503"));
       expect((await failingRefreshReq).status).toBe(500);
@@ -1493,11 +1526,14 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       //    the page=2 request switches after its last step, the page=3 request inside the loop
       expect(await videoIds(chSearch("late", 1))).toEqual(["late_g1_p1"]);
       const lateP2 = hold("late_g1_p2");
+      const lateArrivals = countArrivals();
       const [lateA2, lateA3] = [chSearch("late", 2), chSearch("late", 3)];
-      await lateP2.started;
+      await waitStarted(lateP2);
+      await settle();
+      expect(lateArrivals()).toBe(2);
       const lateInit = hold("late_g2_p1");
       const lateRefreshReq = chSearch("late", 1);
-      await lateInit.started;
+      await waitStarted(lateInit);
       lateP2.release();
       await settle();
       expect(Bun.peek.status(lateA2)).toBe("pending");
@@ -1511,9 +1547,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       // 6) The same, but the refresh has already finished when page 2 of the old generation arrives
       expect(await videoIds(chSearch("stale", 1))).toEqual(["stale_g1_p1"]);
       const staleP2 = hold("stale_g1_p2");
+      const staleArrivals = countArrivals();
       const [staleA2, staleA3] = [chSearch("stale", 2), chSearch("stale", 3)];
-      await staleP2.started;
+      await waitStarted(staleP2);
       await settle();
+      expect(staleArrivals()).toBe(2);
       expect(await videoIds(chSearch("stale", 1))).toEqual(["stale_g2_p1"]);
       staleP2.release();
       expect(await videoIds(staleA2)).toEqual(["stale_g2_p2"]);
@@ -1524,9 +1562,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       //    is cached: both switch to it and share one replacement fetch
       expect(await videoIds(chSearch("errnew", 1))).toEqual(["errnew_g1_p1"]);
       const errNewP2 = hold("errnew_g1_p2");
+      const errNewArrivals = countArrivals();
       const [errNewA, errNewB] = [chSearch("errnew", 2), chSearch("errnew", 2)];
-      await errNewP2.started;
+      await waitStarted(errNewP2);
       await settle();
+      expect(errNewArrivals()).toBe(2);
       expect(await videoIds(chSearch("errnew", 1))).toEqual(["errnew_g2_p1"]);
       errNewP2.fail(new Error("expired gen1 token"));
       expect(await videoIds(errNewA)).toEqual(["errnew_g2_p2"]);
@@ -1536,12 +1576,14 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       // 8) The same, but the continuation fails while the refresh is still running
       expect(await videoIds(chSearch("errwait", 1))).toEqual(["errwait_g1_p1"]);
       const errWaitP2 = hold("errwait_g1_p2");
+      const errWaitArrivals = countArrivals();
       const [errWaitA, errWaitB] = [chSearch("errwait", 2), chSearch("errwait", 2)];
-      await errWaitP2.started;
+      await waitStarted(errWaitP2);
       await settle();
+      expect(errWaitArrivals()).toBe(2);
       const errWaitInit = hold("errwait_g2_p1");
       const errWaitRefreshReq = chSearch("errwait", 1);
-      await errWaitInit.started;
+      await waitStarted(errWaitInit);
       errWaitP2.fail(new Error("expired gen1 token"));
       await settle();
       expect(Bun.peek.status(errWaitA)).toBe("pending");
@@ -1555,9 +1597,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       // 9) A failing continuation with no newer generation fails both requests that share it
       expect(await videoIds(chSearch("errfail", 1))).toEqual(["errfail_g1_p1"]);
       const errFailP2 = hold("errfail_g1_p2");
+      const errFailArrivals = countArrivals();
       const [errFailA, errFailB] = [chSearch("errfail", 2), chSearch("errfail", 2)];
-      await errFailP2.started;
+      await waitStarted(errFailP2);
       await settle();
+      expect(errFailArrivals()).toBe(2);
       errFailP2.fail(new Error("upstream 500"));
       expect((await errFailA).status).toBe(500);
       expect((await errFailB).status).toBe(500);
@@ -1570,9 +1614,10 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       expect(await videoIds(chSearch("sparse", 3))).toEqual([]);
       expect(await videoIds(chSearch("sparse", 5))).toEqual([]);
       expect(fetchesFor("sparse")).toEqual(["sparse_g1_p1", "sparse_g1_p2", "sparse_g1_p3", "sparse_g1_p4"]);
-
-      app.stop();
     } finally {
+      // A failed assertion can leave fetches held; release them so no request outlives the app.
+      for (const h of holds.values()) h.release();
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
