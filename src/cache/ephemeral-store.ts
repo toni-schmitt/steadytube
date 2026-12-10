@@ -1,8 +1,8 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
+import { CacheDirLock } from "./cache-dir-lock.ts";
 import {
   getMetaSidecarPath,
   isRegularFile,
@@ -11,7 +11,6 @@ import {
   unlinkWithMetaSidecar,
   writeMetaSidecar,
 } from "./meta-sidecar.ts";
-import { tryOsFlockExNb } from "./os-flock.ts";
 import {
   serveFile,
   serveProgressive,
@@ -59,13 +58,9 @@ export interface EphemeralFileEntry {
   meta?: EphemeralEntryMeta;
 }
 
-const LOCK_FILENAME = ".steadytube.lock";
-const FLOCK_FILENAME = ".steadytube.flock";
 const CACHE_MARKER_FILENAME = ".steadytube.cache-v1";
 const KNOWN_MEDIA_FILE_RE = /\.(?:mp4|webm|m4a)$/i;
 const KNOWN_WEBM_AUDIO_ITAG_RE = /^(?:171|172|249|250|251|338|380|600)(?:\D|$)/;
-
-const activeStoreLocks = new Map<string, symbol>();
 
 function sanitizeSegment(input: string, label: string): string {
   // Explicitly reject path separators and traversal sequences
@@ -105,10 +100,7 @@ export class EphemeralStore {
   private readonly retiredPaths = new Set<string>();
   private readonly pinnedCounts = new Map<string, number>();
   private readonly reservedBytesByKey = new Map<string, number>();
-  private readonly lockToken = Symbol("ephemeral-store-lock");
-  private readonly lockId = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`;
-  private lockFd: number | null = null;
-  private ownsCleanupLock = false;
+  private readonly cleanupLock: CacheDirLock;
   private initialized = false;
   private closed = false;
   private periodicCleanupIntervalMs: number | null = null;
@@ -123,6 +115,7 @@ export class EphemeralStore {
   ) {
     this.adoptUnmarked = Boolean(options.adoptUnmarked);
     this.resolvedBaseDir = path.resolve(this.baseDir);
+    this.cleanupLock = new CacheDirLock(this.resolvedBaseDir);
     this.ensureOwnedCacheDir();
     if (!options.deferScan) {
       this.initialize();
@@ -207,7 +200,7 @@ export class EphemeralStore {
   }
 
   hasExclusiveLock(): boolean {
-    return this.ownsCleanupLock && !this.closed;
+    return this.cleanupLock.isOwned() && !this.closed;
   }
 
   isClosed(): boolean {
@@ -249,26 +242,14 @@ export class EphemeralStore {
   close(): void {
     this.closed = true;
     this.stopPeriodicCleanup();
-    this.releaseCleanupLock();
+    this.cleanupLock.release();
   }
 
   private tryAcquireCleanupLock(isInitialScan = false): boolean {
     if (this.closed) return false;
-    if (this.ownsCleanupLock) return true;
-    const existingToken = activeStoreLocks.get(this.resolvedBaseDir);
-    if (existingToken && existingToken !== this.lockToken) {
-      return false;
-    }
-
-    const lockPath = path.join(this.resolvedBaseDir, LOCK_FILENAME);
-    const flockPath = path.join(this.resolvedBaseDir, FLOCK_FILENAME);
-    const tmpPath = `${lockPath}.tmp-${this.lockId}`;
-    const payload = JSON.stringify({ pid: process.pid, lockId: this.lockId, ts: Date.now() });
-
-    const finalizeOwnership = (heldFd: number | null): boolean => {
-      this.lockFd = heldFd;
-      activeStoreLocks.set(this.resolvedBaseDir, this.lockToken);
-      this.ownsCleanupLock = true;
+    const result = this.cleanupLock.tryAcquire();
+    if (result === "failed") return false;
+    if (result === "acquired") {
       if (this.adoptUnmarked) {
         try {
           this.ensureCacheMarker();
@@ -287,180 +268,8 @@ export class EphemeralStore {
           this.startPeriodicCleanup(this.periodicCleanupIntervalMs);
         }
       }
-      return true;
-    };
-
-    // Primary path (macOS & Linux): kernel-enforced exclusive flock on a never-unlinked inode.
-    // The OS guarantees mutual exclusion across processes and releases instantly on crash/exit,
-    // eliminating stale-lock reclaim races and timer-based guard theft.
-    let openedFlockFd: number | null = null;
-    try {
-      openedFlockFd = fs.openSync(flockPath, "a+");
-      const osLocked = tryOsFlockExNb(openedFlockFd);
-      if (osLocked === false) {
-        fs.closeSync(openedFlockFd);
-        return false;
-      }
-      if (osLocked === true) {
-        try {
-          const tmpFd = fs.openSync(tmpPath, "wx");
-          try {
-            fs.writeFileSync(tmpFd, payload);
-          } finally {
-            fs.closeSync(tmpFd);
-          }
-          fs.renameSync(tmpPath, lockPath);
-        } catch {
-          try {
-            if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-          } catch {
-            // Ignore
-          }
-          try {
-            fs.closeSync(openedFlockFd);
-          } catch {
-            // Ignore
-          }
-          return false;
-        }
-        return finalizeOwnership(openedFlockFd);
-      }
-      // OS flock unavailable on this platform; close and fall back to serialized guard directory
-      fs.closeSync(openedFlockFd);
-      openedFlockFd = null;
-    } catch {
-      if (openedFlockFd !== null) {
-        try {
-          fs.closeSync(openedFlockFd);
-        } catch {
-          // Ignore
-        }
-      }
-      return false;
     }
-
-    // Fallback path (non-macOS/Linux): serialize BOTH publication and stale reclamation through
-    // one shared guard directory with PID-checked owner metadata.
-    const guardDir = `${lockPath}.guard`;
-    const guardOwnerPath = path.join(guardDir, "owner");
-
-    const isLockFileStale = (): boolean => {
-      try {
-        const raw = fs.readFileSync(lockPath, "utf8");
-        const parsed = JSON.parse(raw) as { pid?: number; lockId?: string };
-        if (typeof parsed.pid === "number" && parsed.pid > 0) {
-          if (parsed.pid !== process.pid && isPidAlive(parsed.pid)) return false;
-          if (parsed.pid === process.pid && activeStoreLocks.has(this.resolvedBaseDir)) return false;
-          return true;
-        }
-      } catch {
-        // Fall through to age check
-      }
-      try {
-        return Date.now() - fs.statSync(lockPath).mtimeMs > 2000;
-      } catch {
-        return false;
-      }
-    };
-
-    const isGuardDirStale = (): boolean => {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(guardOwnerPath, "utf8")) as { pid?: number };
-        if (typeof parsed.pid === "number" && parsed.pid > 0) {
-          return parsed.pid !== process.pid && !isPidAlive(parsed.pid);
-        }
-      } catch {
-        // Owner file missing/unwritten yet: only stale if guard dir aged >5s
-        try {
-          return Date.now() - fs.statSync(guardDir).mtimeMs > 5000;
-        } catch {
-          return false;
-        }
-      }
-      return false;
-    };
-
-    let holdsGuard = false;
-    try {
-      try {
-        fs.mkdirSync(guardDir);
-        holdsGuard = true;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code === "EEXIST" && isGuardDirStale()) {
-          try {
-            if (fs.existsSync(guardOwnerPath)) fs.unlinkSync(guardOwnerPath);
-            fs.rmdirSync(guardDir);
-            fs.mkdirSync(guardDir);
-            holdsGuard = true;
-          } catch {
-            return false;
-          }
-        }
-      }
-      if (!holdsGuard) return false;
-      fs.writeFileSync(guardOwnerPath, payload);
-
-      if (fs.existsSync(lockPath)) {
-        if (!isLockFileStale()) return false;
-        fs.unlinkSync(lockPath);
-      }
-      const fd = fs.openSync(tmpPath, "wx");
-      try {
-        fs.writeFileSync(fd, payload);
-      } finally {
-        fs.closeSync(fd);
-      }
-      fs.linkSync(tmpPath, lockPath);
-      const verified = JSON.parse(fs.readFileSync(lockPath, "utf8")) as { lockId?: string };
-      if (verified.lockId !== this.lockId) return false;
-      return finalizeOwnership(null);
-    } catch {
-      return false;
-    } finally {
-      try {
-        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-      } catch {
-        // Ignore
-      }
-      if (holdsGuard) {
-        try {
-          if (fs.existsSync(guardOwnerPath)) fs.unlinkSync(guardOwnerPath);
-          fs.rmdirSync(guardDir);
-        } catch {
-          // Ignore
-        }
-      }
-    }
-  }
-
-  private releaseCleanupLock(): void {
-    if (!this.ownsCleanupLock && this.lockFd === null) return;
-    this.ownsCleanupLock = false;
-    const lockPath = path.join(this.resolvedBaseDir, LOCK_FILENAME);
-    try {
-      if (fs.existsSync(lockPath)) {
-        const raw = fs.readFileSync(lockPath, "utf8");
-        const parsed = JSON.parse(raw) as { lockId?: string };
-        // Remove owner metadata BEFORE releasing the kernel flock
-        if (parsed.lockId === this.lockId) {
-          fs.unlinkSync(lockPath);
-        }
-      }
-    } catch {
-      // Ignore
-    }
-    if (this.lockFd !== null) {
-      const fd = this.lockFd;
-      this.lockFd = null;
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Ignore
-      }
-    }
-    if (activeStoreLocks.get(this.resolvedBaseDir) === this.lockToken) {
-      activeStoreLocks.delete(this.resolvedBaseDir);
-    }
+    return true;
   }
 
   private assertContainedPath(candidatePath: string): string {
@@ -501,13 +310,13 @@ export class EphemeralStore {
         for (const entry of retired) {
           this.retiredPaths.delete(entry.filePath);
           if (liveEntry && liveEntry.filePath === entry.filePath) continue;
-          if (this.ownsCleanupLock) {
+          if (this.cleanupLock.isOwned()) {
             if (!unlinkWithMetaSidecar(entry.filePath)) {
               this.failedUnlinkEntries.set(entry.filePath, entry);
             }
           }
         }
-        if (this.ownsCleanupLock) {
+        if (this.cleanupLock.isOwned()) {
           this.pruneEmptySubdirs();
         }
       }
@@ -557,7 +366,7 @@ export class EphemeralStore {
    */
   reserveBytes(key: string, bytes: number): boolean {
     if (this.closed) return false;
-    if (!this.ownsCleanupLock && !this.tryAcquireCleanupLock()) {
+    if (!this.cleanupLock.isOwned() && !this.tryAcquireCleanupLock()) {
       return false;
     }
     const needed = Math.max(0, Math.ceil(bytes));
@@ -614,7 +423,7 @@ export class EphemeralStore {
    */
   getAvailableBudgetFor(key: string): number {
     if (this.closed) return 0;
-    if (!this.ownsCleanupLock && !this.tryAcquireCleanupLock()) {
+    if (!this.cleanupLock.isOwned() && !this.tryAcquireCleanupLock()) {
       return 0;
     }
     const existingForKey = this.reservedBytesByKey.get(key) ?? 0;
@@ -652,7 +461,7 @@ export class EphemeralStore {
         list.push(prev);
         this.retiredEntriesByKey.set(key, list);
         this.retiredPaths.add(prev.filePath);
-      } else if (this.ownsCleanupLock) {
+      } else if (this.cleanupLock.isOwned()) {
         // Unpinned replacement at a different path: unlink previous file so it is never orphaned
         this.removeEntry(key, prev);
       }
@@ -662,7 +471,7 @@ export class EphemeralStore {
       mimeType,
       ...(meta ?? {}),
     };
-    if (this.ownsCleanupLock) {
+    if (this.cleanupLock.isOwned()) {
       writeMetaSidecar(safePath, mergedMeta);
     }
     const entry: EphemeralFileEntry = {
@@ -697,7 +506,7 @@ export class EphemeralStore {
       this.retiredPaths.add(entry.filePath);
       return;
     }
-    if (!this.ownsCleanupLock) {
+    if (!this.cleanupLock.isOwned()) {
       this.entries.delete(key);
       return;
     }
@@ -765,7 +574,7 @@ export class EphemeralStore {
 
   cleanup(extraReservedBytes = this.getReservedBytes()): { removedCount: number; freedBytes: number } {
     // Never evict or unlink files from disk unless this instance owns the exclusive cacheDir lock.
-    if (!this.ownsCleanupLock || this.closed) {
+    if (!this.cleanupLock.isOwned() || this.closed) {
       return { removedCount: 0, freedBytes: 0 };
     }
     const now = Date.now();
@@ -836,7 +645,7 @@ export class EphemeralStore {
 
   private removeEntry(key: string, entry: EphemeralFileEntry): number {
     this.entries.delete(key);
-    if (!this.ownsCleanupLock) {
+    if (!this.cleanupLock.isOwned()) {
       return 0;
     }
     if (!unlinkWithMetaSidecar(entry.filePath)) {
