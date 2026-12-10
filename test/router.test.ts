@@ -1348,6 +1348,126 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     }
   });
 
+  test("serializes concurrent channel search pagination and keeps its session generations consistent", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-chsearch-pag-"));
+    try {
+      const searchCalls = new Map<string, number>();
+      const contCalls: string[] = [];
+      let refreshStarted!: () => void;
+      const refreshStartedP = new Promise<void>((r) => { refreshStarted = r; });
+      let releaseRefresh!: () => void;
+      let failingRefreshStarted!: () => void;
+      const failingRefreshStartedP = new Promise<void>((r) => { failingRefreshStarted = r; });
+      let rejectRefresh!: (err: Error) => void;
+
+      const makeVideoNode = (id: string, title: string) => ({
+        type: "Video",
+        id,
+        title: { text: title },
+        author: { name: "Chan", id: "UC1234567890123456789012" },
+        duration: { seconds: 60 },
+        view_count: { text: "1K views" },
+        published: { text: "1 day ago" },
+      });
+
+      // Three pages per query and generation; each video id names its query, generation and page.
+      const makeSearchFeed = (q: string, gen: number, pageNum: number): any => ({
+        videos: [makeVideoNode(`${q}_g${gen}_p${pageNum}`, `${q} G${gen} P${pageNum}`)],
+        has_continuation: pageNum < 3,
+        async getContinuation() {
+          contCalls.push(`${q}_g${gen}_p${pageNum + 1}`);
+          await new Promise((r) => setTimeout(r, 25));
+          return makeSearchFeed(q, gen, pageNum + 1);
+        },
+      });
+
+      const fakeInnertube = {
+        async getClient() {
+          return {
+            async getChannel() {
+              return {
+                metadata: { title: "Chan", external_id: "UC1234567890123456789012" },
+                async search(q: string) {
+                  const gen = (searchCalls.get(q) ?? 0) + 1;
+                  searchCalls.set(q, gen);
+                  if (q === "cold") {
+                    await new Promise((r) => setTimeout(r, 25));
+                  }
+                  if (q === "refresh" && gen === 2) {
+                    refreshStarted();
+                    await new Promise<void>((r) => { releaseRefresh = r; });
+                  }
+                  if (q === "flaky" && gen === 2) {
+                    failingRefreshStarted();
+                    await new Promise<void>((_, reject) => { rejectRefresh = reject; });
+                  }
+                  return makeSearchFeed(q, gen, 1);
+                },
+              };
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
+
+      const app = createApp(makeTestConfig(tmpDir, false), {
+        logger: noopLogger,
+        innertube: fakeInnertube,
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo() { throw new Error("unused"); },
+          async downloadFormat() { throw new Error("unused"); },
+        },
+      });
+      const chSearch = (q: string, page: number) =>
+        app.fetch(
+          new Request(`http://127.0.0.1:8787/api/v1/channels/UC1234567890123456789012/search?q=${q}&page=${page}`),
+        );
+      const firstVideoId = async (res: Response) => ((await res.json()) as any[])[0].videoId;
+
+      // 1) Seed page 1, then request page 2 twice and page 3 concurrently: each continuation is fetched once
+      expect(await firstVideoId(await chSearch("cats", 1))).toBe("cats_g1_p1");
+      const [r2a, r2b, r3] = await Promise.all([chSearch("cats", 2), chSearch("cats", 2), chSearch("cats", 3)]);
+      expect(await firstVideoId(r2a)).toBe("cats_g1_p2");
+      expect(await firstVideoId(r2b)).toBe("cats_g1_p2");
+      expect(await firstVideoId(r3)).toBe("cats_g1_p3");
+      expect(contCalls.filter((c) => c.startsWith("cats_"))).toEqual(["cats_g1_p2", "cats_g1_p3"]);
+
+      // 2) Cold concurrent page=2 requests share one initial search and one continuation
+      const [c2a, c2b] = await Promise.all([chSearch("cold", 2), chSearch("cold", 2)]);
+      expect(await firstVideoId(c2a)).toBe("cold_g1_p2");
+      expect(await firstVideoId(c2b)).toBe("cold_g1_p2");
+      expect(searchCalls.get("cold")).toBe(1);
+      expect(contCalls.filter((c) => c.startsWith("cold_"))).toEqual(["cold_g1_p2"]);
+
+      // 3) A page=2 request that overlaps a page=1 refresh joins the refreshed generation
+      expect(await firstVideoId(await chSearch("refresh", 1))).toBe("refresh_g1_p1");
+      const refreshReq = chSearch("refresh", 1);
+      await refreshStartedP;
+      const overlapReq = chSearch("refresh", 2);
+      releaseRefresh();
+      const [refreshRes, overlapRes] = await Promise.all([refreshReq, overlapReq]);
+      expect(await firstVideoId(refreshRes)).toBe("refresh_g2_p1");
+      expect(await firstVideoId(overlapRes)).toBe("refresh_g2_p2");
+
+      // 4) A failing page=1 refresh does not turn a warm page=2 request into a 500
+      expect(await firstVideoId(await chSearch("flaky", 1))).toBe("flaky_g1_p1");
+      const failingRefreshReq = chSearch("flaky", 1);
+      await failingRefreshStartedP;
+      const warmPage2Req = chSearch("flaky", 2);
+      await new Promise((r) => setTimeout(r, 15));
+      rejectRefresh(new Error("transient upstream 503"));
+      const [failedRes, warmRes] = await Promise.all([failingRefreshReq, warmPage2Req]);
+      expect(failedRes.status).toBe(500);
+      expect(warmRes.status).toBe(200);
+      expect(await firstVideoId(warmRes)).toBe("flaky_g1_p2");
+
+      app.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   test("media proxy enforces body timeout signals and rejects oversized RSS/image responses", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-media-bounds-"));
     try {
