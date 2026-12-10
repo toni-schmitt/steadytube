@@ -19,11 +19,10 @@ import {
 } from "../innertube/mappers.ts";
 import { CommentRoutes } from "./browse-comments.ts";
 import {
+  advanceSession,
   type CachedPlaylistSession,
   type CachedSearchSession,
-  getOrInitPlaylistSession,
-  getOrInitSearchSession,
-  tryAwaitRefresh,
+  getOrInitSession,
 } from "./paged-session.ts";
 import { getNextSearchPage, mapSearchFilters } from "./search-filters.ts";
 
@@ -122,28 +121,6 @@ export class BrowseRoutes {
     this.commentRoutes = new CommentRoutes(innertube, logger);
   }
 
-  // These three delegates are not async: an extra async layer resolves a few microtasks
-  // later and changes which session generation overlapping page requests join.
-  private tryAwaitRefresh<T>(refreshPromise: Promise<T> | undefined): Promise<T | null> {
-    return tryAwaitRefresh(refreshPromise);
-  }
-
-  private getOrInitSearchSession(
-    sessionKey: string,
-    forceRefresh: boolean,
-    initFn: () => Promise<CachedSearchSession>,
-  ): Promise<CachedSearchSession> {
-    return getOrInitSearchSession(this.searchSessions, this.searchInitInflight, sessionKey, forceRefresh, initFn);
-  }
-
-  private getOrInitPlaylistSession(
-    playlistId: string,
-    forceRefresh: boolean,
-    initFn: () => Promise<CachedPlaylistSession>,
-  ): Promise<CachedPlaylistSession> {
-    return getOrInitPlaylistSession(this.playlistSessions, this.playlistInitInflight, playlistId, forceRefresh, initFn);
-  }
-
   /**
    * GET /api/v1/search?q=...&page=1&sort_by=...&date=...&duration=...&type=...
    */
@@ -165,7 +142,7 @@ export class BrowseRoutes {
 
     try {
       const client = await this.innertube.getClient();
-      let session = await this.getOrInitSearchSession(sessionKey, page === 1, async () => {
+      let session = await getOrInitSession(this.searchSessions, this.searchInitInflight, sessionKey, page === 1, async () => {
         const res: any = await client.search(
           q,
           Object.keys(filters).length > 0 ? filters : undefined,
@@ -181,56 +158,17 @@ export class BrowseRoutes {
         };
       });
 
-      const MAX_GEN_HOPS = 3;
-      for (let hops = 0; ; ) {
-        let switchedGeneration = false;
-        while (session.pages.length < page) {
-          const activeRefresh = this.searchInitInflight.get(sessionKey);
-          if (activeRefresh && hops < MAX_GEN_HOPS) {
-            const refreshed = await this.tryAwaitRefresh(activeRefresh);
-            if (refreshed) {
-              session = refreshed;
-              hops++;
-              switchedGeneration = true;
-              break;
-            }
+      session = await advanceSession(
+        this.searchSessions,
+        this.searchInitInflight,
+        sessionKey,
+        session,
+        (s) => s.pages.length >= page,
+        (activeSession) => {
+          if (!activeSession.lastResult?.has_continuation) {
+            return undefined;
           }
-          const currentCached = this.searchSessions.get(sessionKey);
-          if (currentCached && currentCached !== session && hops < MAX_GEN_HOPS) {
-            session = currentCached;
-            hops++;
-            switchedGeneration = true;
-            break;
-          }
-          if (session.inflightContinuation) {
-            try {
-              await session.inflightContinuation;
-            } catch (contErr) {
-              if (hops < MAX_GEN_HOPS) {
-                const refreshed = await this.tryAwaitRefresh(this.searchInitInflight.get(sessionKey));
-                if (refreshed) {
-                  session = refreshed;
-                  hops++;
-                  switchedGeneration = true;
-                  break;
-                }
-                const newerCached = this.searchSessions.get(sessionKey);
-                if (newerCached && newerCached !== session) {
-                  session = newerCached;
-                  hops++;
-                  switchedGeneration = true;
-                  break;
-                }
-              }
-              throw contErr;
-            }
-            continue;
-          }
-          if (!session.lastResult?.has_continuation) {
-            break;
-          }
-          const activeSession = session;
-          const step = (async () => {
+          return (async () => {
             let current = activeSession.lastResult;
             let mapped: Array<Record<string, unknown>> = [];
             for (let emptyAttempt = 0; emptyAttempt <= MAX_CONSECUTIVE_EMPTY_SEARCH_PAGES; emptyAttempt++) {
@@ -248,55 +186,8 @@ export class BrowseRoutes {
             activeSession.lastResult = current;
             activeSession.pages.push(mapped);
           })();
-          activeSession.inflightContinuation = step;
-          try {
-            await step;
-          } catch (contErr) {
-            if (hops < MAX_GEN_HOPS) {
-              const refreshed = await this.tryAwaitRefresh(this.searchInitInflight.get(sessionKey));
-              if (refreshed) {
-                session = refreshed;
-                hops++;
-                switchedGeneration = true;
-                break;
-              }
-              const newerCached = this.searchSessions.get(sessionKey);
-              if (newerCached && newerCached !== session) {
-                session = newerCached;
-                hops++;
-                switchedGeneration = true;
-                break;
-              }
-            }
-            throw contErr;
-          } finally {
-            if (activeSession.inflightContinuation === step) {
-              activeSession.inflightContinuation = undefined;
-            }
-          }
-        }
-        if (switchedGeneration) continue;
-        // Re-check after completing continuations in case page=1 started/installed a newer generation;
-        // if an optional refresh fails, keep serving our already-filled healthy warm session.
-        if (hops < MAX_GEN_HOPS) {
-          const trailingRefresh = this.searchInitInflight.get(sessionKey);
-          if (trailingRefresh) {
-            const refreshed = await this.tryAwaitRefresh(trailingRefresh);
-            if (refreshed) {
-              session = refreshed;
-              hops++;
-              continue;
-            }
-          }
-          const latestCached = this.searchSessions.get(sessionKey);
-          if (latestCached && latestCached !== session) {
-            session = latestCached;
-            hops++;
-            continue;
-          }
-        }
-        break;
-      }
+        },
+      );
 
       return Response.json(rebindBrowseItemsOrigin(session.pages[page - 1] || [], CACHE_ORIGIN, origin));
     } catch (err) {
@@ -521,7 +412,7 @@ export class BrowseRoutes {
           return Response.json([]);
         }
         const sessionKey = `chsearch:${channelId}:${q}`;
-        let session = await this.getOrInitSearchSession(sessionKey, page === 1, async () => {
+        let session = await getOrInitSession(this.searchSessions, this.searchInitInflight, sessionKey, page === 1, async () => {
           const searchFeed: any = await channel.search(q);
           const items = (searchFeed.videos || searchFeed.posts || [])
             .map((n: unknown) =>
@@ -531,56 +422,17 @@ export class BrowseRoutes {
           return { pages: [items], lastResult: searchFeed };
         });
 
-        const MAX_GEN_HOPS = 3;
-        for (let hops = 0; ; ) {
-          let switchedGeneration = false;
-          while (session.pages.length < page) {
-            const activeRefresh = this.searchInitInflight.get(sessionKey);
-            if (activeRefresh && hops < MAX_GEN_HOPS) {
-              const refreshed = await this.tryAwaitRefresh(activeRefresh);
-              if (refreshed) {
-                session = refreshed;
-                hops++;
-                switchedGeneration = true;
-                break;
-              }
+        session = await advanceSession(
+          this.searchSessions,
+          this.searchInitInflight,
+          sessionKey,
+          session,
+          (s) => s.pages.length >= page,
+          (activeSession) => {
+            if (!activeSession.lastResult?.has_continuation) {
+              return undefined;
             }
-            const currentCached = this.searchSessions.get(sessionKey);
-            if (currentCached && currentCached !== session && hops < MAX_GEN_HOPS) {
-              session = currentCached;
-              hops++;
-              switchedGeneration = true;
-              break;
-            }
-            if (session.inflightContinuation) {
-              try {
-                await session.inflightContinuation;
-              } catch (contErr) {
-                if (hops < MAX_GEN_HOPS) {
-                  const refreshed = await this.tryAwaitRefresh(this.searchInitInflight.get(sessionKey));
-                  if (refreshed) {
-                    session = refreshed;
-                    hops++;
-                    switchedGeneration = true;
-                    break;
-                  }
-                  const newerCached = this.searchSessions.get(sessionKey);
-                  if (newerCached && newerCached !== session) {
-                    session = newerCached;
-                    hops++;
-                    switchedGeneration = true;
-                    break;
-                  }
-                }
-                throw contErr;
-              }
-              continue;
-            }
-            if (!session.lastResult?.has_continuation) {
-              break;
-            }
-            const activeSession = session;
-            const step = (async () => {
+            return (async () => {
               const next: any = await activeSession.lastResult.getContinuation();
               const more = (next.videos || next.posts || [])
                 .map((n: unknown) =>
@@ -590,53 +442,8 @@ export class BrowseRoutes {
               activeSession.pages.push(more);
               activeSession.lastResult = next;
             })();
-            activeSession.inflightContinuation = step;
-            try {
-              await step;
-            } catch (contErr) {
-              if (hops < MAX_GEN_HOPS) {
-                const refreshed = await this.tryAwaitRefresh(this.searchInitInflight.get(sessionKey));
-                if (refreshed) {
-                  session = refreshed;
-                  hops++;
-                  switchedGeneration = true;
-                  break;
-                }
-                const newerCached = this.searchSessions.get(sessionKey);
-                if (newerCached && newerCached !== session) {
-                  session = newerCached;
-                  hops++;
-                  switchedGeneration = true;
-                  break;
-                }
-              }
-              throw contErr;
-            } finally {
-              if (activeSession.inflightContinuation === step) {
-                activeSession.inflightContinuation = undefined;
-              }
-            }
-          }
-          if (switchedGeneration) continue;
-          if (hops < MAX_GEN_HOPS) {
-            const trailingRefresh = this.searchInitInflight.get(sessionKey);
-            if (trailingRefresh) {
-              const refreshed = await this.tryAwaitRefresh(trailingRefresh);
-              if (refreshed) {
-                session = refreshed;
-                hops++;
-                continue;
-              }
-            }
-            const latestCached = this.searchSessions.get(sessionKey);
-            if (latestCached && latestCached !== session) {
-              session = latestCached;
-              hops++;
-              continue;
-            }
-          }
-          break;
-        }
+          },
+        );
 
         return Response.json(rebindBrowseItemsOrigin(session.pages[page - 1] || [], CACHE_ORIGIN, origin));
       }
@@ -730,7 +537,7 @@ export class BrowseRoutes {
 
     try {
       const client = await this.innertube.getClient();
-      let session = await this.getOrInitPlaylistSession(playlistId, startOffset === 0, async () => {
+      let session = await getOrInitSession(this.playlistSessions, this.playlistInitInflight, playlistId, startOffset === 0, async () => {
         const pl: any = await client.getPlaylist(playlistId);
         const info = pl.info || {};
         const authorName = textOf(info.author?.name || "");
@@ -772,125 +579,35 @@ export class BrowseRoutes {
 
       // Fetch continuations if caller asked past currently buffered items (serialized per session)
       const targetLen = Math.min(startOffset + pageSize, MAX_PLAYLIST_OFFSET + pageSize);
-      const MAX_GEN_HOPS = 3;
-      for (let hops = 0; ; ) {
-        let switchedGeneration = false;
-        while (
-          session.videos.length < targetLen &&
-          !session.exhausted &&
-          (session.inflightContinuation || session.lastFeed?.has_continuation)
-        ) {
-          const activeRefresh = this.playlistInitInflight.get(playlistId);
-          if (activeRefresh && hops < MAX_GEN_HOPS) {
-            const refreshed = await this.tryAwaitRefresh(activeRefresh);
-            if (refreshed) {
-              session = refreshed;
-              hops++;
-              switchedGeneration = true;
-              break;
+      session = await advanceSession(
+        this.playlistSessions,
+        this.playlistInitInflight,
+        playlistId,
+        session,
+        (s) => !(s.videos.length < targetLen && !s.exhausted && (s.inflightContinuation || s.lastFeed?.has_continuation)),
+        async (activeSession) => {
+          const next: any = await activeSession.lastFeed.getContinuation();
+          const more = (next.items || [])
+            .map((v: unknown) =>
+              mapYoutubeiVideoNode(v, CACHE_ORIGIN, {
+                author: activeSession.meta.author,
+                authorId: activeSession.meta.authorId,
+              }),
+            )
+            .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
+          activeSession.lastFeed = next;
+          if (more.length === 0) {
+            const emptyCount = (activeSession.consecutiveEmptyPages ?? 0) + 1;
+            activeSession.consecutiveEmptyPages = emptyCount;
+            if (!next?.has_continuation || emptyCount >= MAX_CONSECUTIVE_EMPTY_PLAYLIST_PAGES) {
+              activeSession.exhausted = true;
             }
+            return;
           }
-          const currentCached = this.playlistSessions.get(playlistId);
-          if (currentCached && currentCached !== session && hops < MAX_GEN_HOPS) {
-            session = currentCached;
-            hops++;
-            switchedGeneration = true;
-            break;
-          }
-          if (session.inflightContinuation) {
-            try {
-              await session.inflightContinuation;
-            } catch (contErr) {
-              if (hops < MAX_GEN_HOPS) {
-                const refreshed = await this.tryAwaitRefresh(this.playlistInitInflight.get(playlistId));
-                if (refreshed) {
-                  session = refreshed;
-                  hops++;
-                  switchedGeneration = true;
-                  break;
-                }
-                const newerCached = this.playlistSessions.get(playlistId);
-                if (newerCached && newerCached !== session) {
-                  session = newerCached;
-                  hops++;
-                  switchedGeneration = true;
-                  break;
-                }
-              }
-              throw contErr;
-            }
-            continue;
-          }
-          const activeSession = session;
-          const step = (async () => {
-            const next: any = await activeSession.lastFeed.getContinuation();
-            const more = (next.items || [])
-              .map((v: unknown) =>
-                mapYoutubeiVideoNode(v, CACHE_ORIGIN, {
-                  author: activeSession.meta.author,
-                  authorId: activeSession.meta.authorId,
-                }),
-              )
-              .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
-            activeSession.lastFeed = next;
-            if (more.length === 0) {
-              const emptyCount = (activeSession.consecutiveEmptyPages ?? 0) + 1;
-              activeSession.consecutiveEmptyPages = emptyCount;
-              if (!next?.has_continuation || emptyCount >= MAX_CONSECUTIVE_EMPTY_PLAYLIST_PAGES) {
-                activeSession.exhausted = true;
-              }
-              return;
-            }
-            activeSession.consecutiveEmptyPages = 0;
-            activeSession.videos.push(...more);
-          })();
-          activeSession.inflightContinuation = step;
-          try {
-            await step;
-          } catch (contErr) {
-            if (hops < MAX_GEN_HOPS) {
-              const refreshed = await this.tryAwaitRefresh(this.playlistInitInflight.get(playlistId));
-              if (refreshed) {
-                session = refreshed;
-                hops++;
-                switchedGeneration = true;
-                break;
-              }
-              const newerCached = this.playlistSessions.get(playlistId);
-              if (newerCached && newerCached !== session) {
-                session = newerCached;
-                hops++;
-                switchedGeneration = true;
-                break;
-              }
-            }
-            throw contErr;
-          } finally {
-            if (activeSession.inflightContinuation === step) {
-              activeSession.inflightContinuation = undefined;
-            }
-          }
-        }
-        if (switchedGeneration) continue;
-        if (hops < MAX_GEN_HOPS) {
-          const trailingRefresh = this.playlistInitInflight.get(playlistId);
-          if (trailingRefresh) {
-            const refreshed = await this.tryAwaitRefresh(trailingRefresh);
-            if (refreshed) {
-              session = refreshed;
-              hops++;
-              continue;
-            }
-          }
-          const latestCached = this.playlistSessions.get(playlistId);
-          if (latestCached && latestCached !== session) {
-            session = latestCached;
-            hops++;
-            continue;
-          }
-        }
-        break;
-      }
+          activeSession.consecutiveEmptyPages = 0;
+          activeSession.videos.push(...more);
+        },
+      );
 
       const slice = session.videos.slice(startOffset, startOffset + pageSize);
       return Response.json({
