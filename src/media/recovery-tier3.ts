@@ -667,10 +667,10 @@ export async function runTier3Phase(
       const onStagingBytes = (bytes: number) =>
         deps.ephemeralStore.reserveBytes(reserveKey, Math.max(ctx.failedTarget.clen, bytes));
 
-      deps.ephemeralStore.pin(storeKey);
-
       // Non-DASH targets carrying rev/xtags cannot verify container hashes; require exact clen
       // and never switch auth mode without re-verifying that auth mode serves the same metadata.
+      // Checked before the pin because only the try below unpins: a return after the pin would
+      // leave the store key pinned for good, so a later file under it could never be evicted.
       if (
         !ctx.failedTarget.dashRanges &&
         (ctx.failedTarget.rev || ctx.failedTarget.xtags) &&
@@ -678,6 +678,8 @@ export async function runTier3Phase(
       ) {
         return null;
       }
+
+      deps.ephemeralStore.pin(storeKey);
 
       try {
         try {

@@ -3,9 +3,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EphemeralStore } from "../src/cache/ephemeral-store.ts";
+import { TtlLruCache } from "../src/cache/memory-cache.ts";
 import type { AppConfig } from "../src/config.ts";
 import { noopLogger } from "../src/logger.ts";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
+import { DiskWorkTracker } from "../src/media/disk-work.ts";
+import { createRecoveryContext } from "../src/media/recovery-identity.ts";
+import { createTier3RecoveryState, runTier3Phase } from "../src/media/recovery-tier3.ts";
 import {
   YtDlpError,
   type ProgressiveDownloadHandle,
@@ -414,6 +418,75 @@ describe("Mid-playback recovery state machine", () => {
     expect(deduped1.length).toBe(2);
     expect(deduped1[0]!.url).toContain("c=VISIONOS");
     expect(deduped1[1]!.url).toContain("c=VISIONOS");
+  });
+
+  test("Tier 3 fallback that skips a non-DASH rev/xtags target without exact clen leaves its store key unpinned", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-tier3-pin-"));
+    try {
+      const config = makeTestConfig(tmpDir);
+      const ephemeralStore = new EphemeralStore(tmpDir, 50 * 1024 * 1024, 3_600_000);
+      const ytDlp = {
+        async extractVideoInfo() {
+          throw new Error("selector is already matched");
+        },
+        async downloadFormat() {
+          throw new Error("must not download without an exact clen to verify rev/xtags");
+        },
+      } as unknown as YtDlpRunner;
+      const diskWork = new DiskWorkTracker(ephemeralStore, ytDlp);
+      const videoId = "abc123XYZ99";
+      for (const identity of [{ rev: "1700000111" }, { xtags: "acont=original" }]) {
+        const ctx = createRecoveryContext(
+          videoId,
+          "140",
+          140,
+          "http://127.0.0.1:8787",
+          {
+            kind: "remote",
+            videoId,
+            formatId: "140",
+            itag: 140,
+            url: "https://rr1---test.googlevideo.com/videoplayback?itag=140",
+            mimeType: "audio/mp4",
+            clen: 0,
+            ...identity,
+            expireSec: 1_999_999_999,
+            httpHeaders: {},
+            tier: 1,
+            resolvedBy: "innertube",
+            resolvedAt: Date.now(),
+          },
+          ephemeralStore,
+        );
+        const target = await runTier3Phase(
+          ctx,
+          {
+            target: null,
+            anonSelector: { status: "matched", selector: "140" },
+            authSelector: { status: "unmatched" },
+            sawIncompatibleRefresh: false,
+            timedOut: false,
+          },
+          {
+            config,
+            cache: new TtlLruCache(10, 60_000),
+            ytDlp,
+            ephemeralStore,
+            diskWork,
+            logger: noopLogger,
+            metrics: { totalRequests: 0, tier1Hits: 0, tier2Hits: 0, tier3Hits: 0, midPlaybackRecoveries: 0 },
+            ...createTier3RecoveryState(),
+            invalidateVideoIfTargetMatches: () => {},
+            markNeedsMetadataRefresh: () => {},
+          },
+        );
+        expect(target).toBeNull();
+        // A pin left behind would keep a later file under this key from ever being evicted
+        expect(ephemeralStore.isPinned(ctx.baseStoreKey)).toBe(false);
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   test("clears stale flag after failed/skipped Tier 3 and skips oversized streams exceeding maxCacheBytes", async () => {
