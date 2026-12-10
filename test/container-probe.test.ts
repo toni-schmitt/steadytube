@@ -925,6 +925,10 @@ describe("MP4 box headers and sidx on edge-case input", () => {
     // The high 32 bits of a largesize count, so this moov runs past the end of the file.
     expect(probe(ftyp, toLargesizeBox(moovBox, 2 ** 32 + moovBox.byteLength + 8))).toBeNull();
     expect(probe(ftyp, toLargesizeBox(moovBox, 15))).toBeNull();
+    // A largesize below 16 stops the walk. The low word of this largesize is the size field of
+    // the real 12-byte box after it, so a walk that skipped 12 bytes would reach the moov.
+    const shortLarge = toLargesizeBox(makeMp4Box("free", 0), 12).subarray(0, 12);
+    expect(probe(ftyp, shortLarge, makeMp4Box("free", 4), moovBox)).toBeNull();
 
     // Size 0 extends the box to the end of the file: a size-0 moov is read whole, and a
     // size-0 box before the moov hides it.
@@ -979,6 +983,10 @@ describe("MP4 box headers and sidx on edge-case input", () => {
 
     expect(probe(mvhd, makeTrak(makeAvc1(toLargesizeBox(avcC).subarray(0, 12))))).toEqual(defaultCodec);
     expect(probe(mvhd, makeTrak(avc1.subarray(0, 7)))).toEqual(noCodec);
+
+    // A sample entry declaring less than its header length is not decoded at all.
+    expect(probe(mvhd, makeTrak(withDeclaredSize(avc1, 7)))).toEqual(noCodec);
+    expect(probe(mvhd, makeTrak(toLargesizeBox(avc1, 15)))).toEqual(noCodec);
   });
 
   test("probeMp4TrackMetadata sidx duration fallback across sidx versions and box headers", () => {
