@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -36,6 +36,86 @@ function concatBytes(...arrays: Uint8Array[]): Uint8Array<ArrayBuffer> {
     offset += a.byteLength;
   }
   return out;
+}
+
+function makeContainerBox(type: string, ...children: Uint8Array[]): Uint8Array {
+  const payload = concatBytes(...children);
+  const out = new Uint8Array(8 + payload.byteLength);
+  new DataView(out.buffer).setUint32(0, out.byteLength, false);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  out.set(payload, 8);
+  return out;
+}
+
+// Re-encodes a box built with a 32-bit size in the 64-bit form: size field 1, then
+// `largesize` (by default the new box's real length) in the 8 bytes after the type.
+function toLargesizeBox(box: Uint8Array, largesize = box.byteLength + 8): Uint8Array {
+  const out = new Uint8Array(box.byteLength + 8);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, 1, false);
+  out.set(box.subarray(4, 8), 4);
+  view.setBigUint64(8, BigInt(largesize), false);
+  out.set(box.subarray(8), 16);
+  return out;
+}
+
+// Copy of a box built with a 32-bit size whose size field declares `size` instead of its
+// real length: 0 means "extends to the end of the file", a larger value runs past its bytes.
+function withDeclaredSize(box: Uint8Array, size: number): Uint8Array {
+  const out = box.slice();
+  new DataView(out.buffer).setUint32(0, size, false);
+  return out;
+}
+
+// Each reference gets subsegment_duration 1000 at timescale 1000 (one second). Any version
+// other than 0 is written in the version 1 layout (64-bit earliest_presentation_time and first_offset).
+function makeSidxBox(
+  refSizes: number[],
+  opts?: { version?: number; firstOffset?: number; referenceType?: 0 | 1 },
+): Uint8Array {
+  const version = opts?.version ?? 0;
+  const fixedLen = version === 0 ? 24 : 32;
+  const total = 8 + fixedLen + refSizes.length * 12;
+  const buf = new Uint8Array(total);
+  const view = new DataView(buf.buffer);
+  view.setUint32(0, total, false);
+  buf.set([0x73, 0x69, 0x64, 0x78], 4); // "sidx"
+  buf[8] = version;
+  view.setUint32(12, 1, false); // reference_ID
+  view.setUint32(16, 1000, false); // timescale
+  const firstOff = opts?.firstOffset ?? 0;
+  let refCountPos: number;
+  if (version === 0) {
+    view.setUint32(20, 0, false); // earliest_presentation_time
+    view.setUint32(24, firstOff, false); // first_offset
+    refCountPos = 30;
+  } else {
+    view.setUint32(28, 0, false);
+    view.setUint32(32, firstOff, false);
+    refCountPos = 38;
+  }
+  view.setUint16(refCountPos, refSizes.length, false);
+  const refTypeBit = (opts?.referenceType ?? 0) << 31;
+  for (let i = 0; i < refSizes.length; i++) {
+    const pos = refCountPos + 2 + i * 12;
+    view.setUint32(pos, (refTypeBit | (refSizes[i]! & 0x7fffffff)) >>> 0, false);
+    view.setUint32(pos + 4, 1000, false);
+  }
+  return buf;
+}
+
+function makeMvhd(timescale: number, duration: number): Uint8Array {
+  const body = new Uint8Array(100);
+  const v = new DataView(body.buffer);
+  v.setUint32(12, timescale, false);
+  v.setUint32(16, duration, false);
+  return makeContainerBox("mvhd", body);
+}
+
+function makeHdlr(handler: string): Uint8Array {
+  const body = new Uint8Array(24);
+  for (let i = 0; i < 4; i++) body[8 + i] = handler.charCodeAt(i);
+  return makeContainerBox("hdlr", body);
 }
 
 function encodeEbmlSize(size: number): Uint8Array {
@@ -148,41 +228,6 @@ describe("container-probe", () => {
   });
 
   test("hasValidGlobalMp4Sidx accepts single global sidx and rejects per-fragment or partial sidx", () => {
-    const makeSidxBox = (
-      refSizes: number[],
-      opts?: { version?: 0 | 1; firstOffset?: number; referenceType?: 0 | 1 },
-    ): Uint8Array => {
-      const version = opts?.version ?? 0;
-      const fixedLen = version === 0 ? 24 : 32;
-      const total = 8 + fixedLen + refSizes.length * 12;
-      const buf = new Uint8Array(total);
-      const view = new DataView(buf.buffer);
-      view.setUint32(0, total, false);
-      buf.set([0x73, 0x69, 0x64, 0x78], 4); // "sidx"
-      buf[8] = version;
-      view.setUint32(12, 1, false); // reference_ID
-      view.setUint32(16, 1000, false); // timescale
-      const firstOff = opts?.firstOffset ?? 0;
-      let refCountPos: number;
-      if (version === 0) {
-        view.setUint32(20, 0, false); // earliest_presentation_time
-        view.setUint32(24, firstOff, false); // first_offset
-        refCountPos = 30;
-      } else {
-        view.setUint32(28, 0, false);
-        view.setUint32(32, firstOff, false);
-        refCountPos = 38;
-      }
-      view.setUint16(refCountPos, refSizes.length, false);
-      const refTypeBit = (opts?.referenceType ?? 0) << 31;
-      for (let i = 0; i < refSizes.length; i++) {
-        const pos = refCountPos + 2 + i * 12;
-        view.setUint32(pos, (refTypeBit | (refSizes[i]! & 0x7fffffff)) >>> 0, false);
-        view.setUint32(pos + 4, 1000, false);
-      }
-      return buf;
-    };
-
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-sidx-"));
     try {
       const ftyp = makeMp4Box("ftyp", 16);
@@ -628,29 +673,6 @@ describe("container-probe", () => {
   });
 
   test("probeMp4TrackMetadata parses real mp4a esds objectType/AOT and does not guess mp4a.40.2 without esds", () => {
-    const makeContainerBox = (type: string, ...children: Uint8Array[]): Uint8Array => {
-      const payload = concatBytes(...children);
-      const out = new Uint8Array(8 + payload.byteLength);
-      new DataView(out.buffer).setUint32(0, out.byteLength, false);
-      for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
-      out.set(payload, 8);
-      return out;
-    };
-
-    const makeMvhd = (timescale: number, duration: number): Uint8Array => {
-      const body = new Uint8Array(100);
-      const v = new DataView(body.buffer);
-      v.setUint32(12, timescale, false);
-      v.setUint32(16, duration, false);
-      return makeContainerBox("mvhd", body);
-    };
-
-    const makeHdlr = (handler: string): Uint8Array => {
-      const body = new Uint8Array(24);
-      for (let i = 0; i < 4; i++) body[8 + i] = handler.charCodeAt(i);
-      return makeContainerBox("hdlr", body);
-    };
-
     const makeEsds = (objectTypeIndication: number, audioObjectType: number): Uint8Array => {
       // FullBox header (4) + ES_Descriptor (0x03) + DecoderConfigDescriptor (0x04) + DecSpecificInfo (0x05)
       const dsi = new Uint8Array([0x05, 0x02, (audioObjectType & 0x1f) << 3, 0x00]);
@@ -773,5 +795,199 @@ describe("container-probe", () => {
     expect(seenHeaders["Range"]).toBe("bytes=0-16383");
     expect(seenHeaders["Accept-Encoding"]).toBe("identity");
     expect(seenHeaders["User-Agent"]).toBe("TestUA");
+  });
+});
+
+// Pins how each MP4 box-header and sidx decoding site treats malformed input. Where two sites
+// disagree on the same input, each keeps its own expectation, so changing either one shows up here.
+describe("MP4 box headers and sidx on edge-case input", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-mp4-edges-"));
+  afterAll(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  let fileCount = 0;
+  const writeFile = (...parts: Uint8Array[]): string => {
+    const filePath = path.join(tmpDir, `${fileCount++}.mp4`);
+    fs.writeFileSync(filePath, concatBytes(...parts));
+    return filePath;
+  };
+  const manyFreeBoxes = (count: number): Uint8Array => {
+    const out = new Uint8Array(count * 8);
+    const view = new DataView(out.buffer);
+    for (let i = 0; i < count; i++) {
+      view.setUint32(i * 8, 8, false);
+      out.set([0x66, 0x72, 0x65, 0x65], i * 8 + 4); // "free"
+    }
+    return out;
+  };
+
+  const ftyp = makeMp4Box("ftyp", 16);
+  // A fragmented file with one global sidx that hasValidGlobalMp4Sidx accepts: 7 top-level boxes.
+  const moov = makeMp4Box("moov", 120);
+  const moof = makeMp4Box("moof", 40);
+  const mdat1 = makeMp4Box("mdat", 100);
+  const mdat2 = makeMp4Box("mdat", 120);
+  const frag1 = concatBytes(moof, mdat1);
+  const refs = [frag1.byteLength, moof.byteLength + mdat2.byteLength];
+  const head = concatBytes(ftyp, moov, makeSidxBox(refs));
+  const isGlobalSidx = (...parts: Uint8Array[]) => hasValidGlobalMp4Sidx(writeFile(...parts));
+
+  test("parseMp4DashRanges on 64-bit, size-0, truncated and overrunning box headers", () => {
+    const moovBox = makeMp4Box("moov", 100); // 24..131 after ftyp
+    const sidx = makeMp4Box("sidx", 40);
+    const free = makeMp4Box("free", 8);
+
+    expect(parseMp4DashRanges(concatBytes(ftyp, toLargesizeBox(moovBox), toLargesizeBox(sidx)))).toMatchObject({
+      init: "0-139",
+      index: "140-195",
+    });
+    // The high 32 bits of a largesize count: a sidx declared past 4 GiB keeps its full end.
+    expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, toLargesizeBox(sidx, 2 ** 32 + 56)))!.index).toBe(
+      `132-${132 + 2 ** 32 + 56 - 1}`,
+    );
+    // A declared size below the header length stops the walk.
+    expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, toLargesizeBox(sidx, 15)))).toBeNull();
+    expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, withDeclaredSize(sidx, 7)))).toBeNull();
+
+    // Size 0 stops the walk; the box is not extended to the end of the buffer.
+    expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, withDeclaredSize(sidx, 0)))).toBeNull();
+
+    // A header cut short, either under 8 bytes or a size-1 header without its full largesize.
+    expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, sidx.subarray(0, 7)))).toBeNull();
+    expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, toLargesizeBox(sidx).subarray(0, 15)))).toBeNull();
+
+    // A box past the end of the buffer ends the walk, so a sidx after it is not found...
+    expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, withDeclaredSize(free, 1000), sidx))).toBeNull();
+    // ...but a moov past the end still yields its declared end when the sidx came first.
+    expect(parseMp4DashRanges(concatBytes(ftyp, sidx, withDeclaredSize(moovBox, 1000)))).toMatchObject({
+      init: "0-1071",
+      index: "24-71",
+    });
+  });
+
+  test("hasValidGlobalMp4Sidx on 64-bit, size-0, truncated and overrunning box headers", () => {
+    expect(isGlobalSidx(head, frag1, moof, mdat2)).toBe(true);
+
+    // Every top-level box in the 64-bit form, sidx body included, in both sidx versions.
+    const frag1Large = concatBytes(toLargesizeBox(moof), toLargesizeBox(mdat1));
+    const frag2Large = concatBytes(toLargesizeBox(moof), toLargesizeBox(mdat2));
+    for (const version of [0, 1]) {
+      const sidx = toLargesizeBox(makeSidxBox([frag1Large.byteLength, frag2Large.byteLength], { version }));
+      expect(isGlobalSidx(toLargesizeBox(ftyp), toLargesizeBox(moov), sidx, frag1Large, frag2Large)).toBe(true);
+    }
+
+    // The high 32 bits of a largesize count, and a largesize below 16 is rejected.
+    const mdat2Large = toLargesizeBox(mdat2);
+    const headLarge = concatBytes(ftyp, moov, makeSidxBox([frag1.byteLength, moof.byteLength + mdat2Large.byteLength]));
+    expect(isGlobalSidx(headLarge, frag1, moof, mdat2Large)).toBe(true);
+    expect(isGlobalSidx(headLarge, frag1, moof, toLargesizeBox(mdat2, 2 ** 32 + mdat2Large.byteLength))).toBe(false);
+    expect(isGlobalSidx(headLarge, frag1, moof, toLargesizeBox(mdat2, 15))).toBe(false);
+
+    // Size 0 extends the box to the end of the file: fine on the last box, but on the first
+    // mdat it swallows the second fragment and the sidx references no longer line up.
+    expect(isGlobalSidx(head, frag1, moof, withDeclaredSize(mdat2, 0))).toBe(true);
+    expect(isGlobalSidx(head, moof, withDeclaredSize(mdat1, 0), moof, mdat2)).toBe(false);
+
+    expect(isGlobalSidx(head, frag1, moof, withDeclaredSize(mdat2, mdat2.byteLength + 1))).toBe(false);
+
+    // At the end of the file, fewer than 8 trailing bytes are ignored, while a size-1 header
+    // cut before its largesize is rejected.
+    expect(isGlobalSidx(head, frag1, moof, mdat2, new Uint8Array(7))).toBe(true);
+    expect(isGlobalSidx(head, frag1, moof, mdat2, toLargesizeBox(makeMp4Box("free", 0)).subarray(0, 12))).toBe(false);
+  });
+
+  test("hasValidGlobalMp4Sidx accepts sidx versions 0 and 1 and rejects any other", () => {
+    expect(isGlobalSidx(ftyp, moov, makeSidxBox(refs, { version: 0 }), frag1, moof, mdat2)).toBe(true);
+    expect(isGlobalSidx(ftyp, moov, makeSidxBox(refs, { version: 1 }), frag1, moof, mdat2)).toBe(true);
+    expect(isGlobalSidx(ftyp, moov, makeSidxBox(refs, { version: 2 }), frag1, moof, mdat2)).toBe(false);
+  });
+
+  test("probeMp4TrackMetadata top level on 64-bit, size-0, truncated and overrunning box headers", () => {
+    const moovBox = makeContainerBox("moov", makeMvhd(1000, 12_500));
+    const probe = (...parts: Uint8Array[]) => probeMp4TrackMetadata(writeFile(...parts));
+    const free = makeMp4Box("free", 8);
+
+    expect(probe(ftyp, moovBox)).toEqual({ durationSec: 12.5 });
+    expect(probe(ftyp, toLargesizeBox(moovBox))).toEqual({ durationSec: 12.5 });
+    // The high 32 bits of a largesize count, so this moov runs past the end of the file.
+    expect(probe(ftyp, toLargesizeBox(moovBox, 2 ** 32 + moovBox.byteLength + 8))).toBeNull();
+    expect(probe(ftyp, toLargesizeBox(moovBox, 15))).toBeNull();
+
+    // Size 0 extends the box to the end of the file: a size-0 moov is read whole, and a
+    // size-0 box before the moov hides it.
+    expect(probe(ftyp, withDeclaredSize(moovBox, 0))).toEqual({ durationSec: 12.5 });
+    expect(probe(ftyp, withDeclaredSize(free, 0), moovBox)).toBeNull();
+
+    expect(probe(ftyp, withDeclaredSize(moovBox, moovBox.byteLength + 1))).toBeNull();
+
+    // A broken box after the moov ends the walk but keeps the moov, where
+    // hasValidGlobalMp4Sidx rejects the whole file.
+    expect(probe(ftyp, moovBox, withDeclaredSize(free, 1000))).toEqual({ durationSec: 12.5 });
+    expect(probe(ftyp, moovBox, new Uint8Array(7))).toEqual({ durationSec: 12.5 });
+    expect(probe(ftyp, moovBox, toLargesizeBox(makeMp4Box("free", 0)).subarray(0, 12))).toEqual({ durationSec: 12.5 });
+  });
+
+  test("probeMp4TrackMetadata child boxes on 64-bit, size-0, truncated and overrunning box headers", () => {
+    const avcC = makeContainerBox("avcC", new Uint8Array([1, 0x64, 0x00, 0x1f])); // version, profile, compatibility, level
+    // 78 bytes of VisualSampleEntry fields precede the child boxes.
+    const makeAvc1 = (...children: Uint8Array[]) => makeContainerBox("avc1", new Uint8Array(78), ...children);
+    const makeTrak = (sampleEntry: Uint8Array) => {
+      const stsd = makeContainerBox("stsd", new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1]), sampleEntry); // entry_count 1
+      const stbl = makeContainerBox("stbl", stsd);
+      return makeContainerBox("trak", makeContainerBox("mdia", makeHdlr("vide"), makeContainerBox("minf", stbl)));
+    };
+    const mvhd = makeMvhd(1000, 12_500);
+    const probe = (...moovChildren: Uint8Array[]) =>
+      probeMp4TrackMetadata(writeFile(ftyp, makeContainerBox("moov", ...moovChildren)));
+    const full = { durationSec: 12.5, isVideo: true, codec: "avc1.64001f" };
+    const defaultCodec = { ...full, codec: "avc1.640028" };
+    const noCodec = { durationSec: 12.5, isVideo: true };
+
+    expect(probe(mvhd, makeTrak(makeAvc1(avcC)))).toEqual(full);
+
+    expect(probe(toLargesizeBox(mvhd), toLargesizeBox(makeTrak(makeAvc1(toLargesizeBox(avcC)))))).toEqual(full);
+    // The high 32 bits of a largesize count: this mvhd runs past the moov, which ends the
+    // search before the trak as well.
+    expect(probe(toLargesizeBox(mvhd, 2 ** 32 + mvhd.byteLength + 8), makeTrak(makeAvc1(avcC)))).toBeNull();
+    // The sample entry's children are looked for at a fixed offset that assumes an 8-byte
+    // header, so a 64-bit sample entry hides its avcC and the codec falls back to the default.
+    expect(probe(mvhd, makeTrak(toLargesizeBox(makeAvc1(avcC))))).toEqual(defaultCodec);
+
+    // Size 0 extends a child to the end of its parent, which hides any later sibling.
+    const sizeZeroChain = withDeclaredSize(makeTrak(withDeclaredSize(makeAvc1(withDeclaredSize(avcC, 0)), 0)), 0);
+    expect(probe(mvhd, sizeZeroChain)).toEqual(full);
+    expect(probe(withDeclaredSize(mvhd, 0), makeTrak(makeAvc1(avcC)))).toEqual({ durationSec: 12.5 });
+
+    // A child past the end of its parent ends the search.
+    expect(probe(mvhd, makeTrak(makeAvc1(withDeclaredSize(avcC, avcC.byteLength + 1))))).toEqual(defaultCodec);
+    const avc1 = makeAvc1(avcC);
+    expect(probe(mvhd, makeTrak(withDeclaredSize(avc1, avc1.byteLength + 1)))).toEqual(noCodec);
+
+    expect(probe(mvhd, makeTrak(makeAvc1(toLargesizeBox(avcC).subarray(0, 12))))).toEqual(defaultCodec);
+    expect(probe(mvhd, makeTrak(avc1.subarray(0, 7)))).toEqual(noCodec);
+  });
+
+  test("probeMp4TrackMetadata sidx duration fallback across sidx versions and box headers", () => {
+    // An mvhd duration of 0, as with empty_moov, makes the probe sum the sidx subsegment durations.
+    const moovBox = makeContainerBox("moov", makeMvhd(1000, 0));
+    const probe = (sidx: Uint8Array) => probeMp4TrackMetadata(writeFile(ftyp, moovBox, sidx));
+    const sidx = makeSidxBox([100, 200]);
+
+    expect(probe(sidx)).toEqual({ durationSec: 2 });
+    expect(probe(makeSidxBox([100, 200], { version: 1 }))).toEqual({ durationSec: 2 });
+    // No version check: any version other than 0 is read with the version 1 layout.
+    expect(probe(makeSidxBox([100, 200], { version: 2 }))).toEqual({ durationSec: 2 });
+
+    expect(probe(toLargesizeBox(sidx))).toEqual({ durationSec: 2 });
+    expect(probe(withDeclaredSize(sidx, 0))).toEqual({ durationSec: 2 });
+    // A sidx past the end of the file ends the walk before the sidx is recorded.
+    expect(probe(withDeclaredSize(sidx, sidx.byteLength + 1))).toBeNull();
+  });
+
+  test("hasValidGlobalMp4Sidx stops after 250,000 top-level boxes; probeMp4TrackMetadata has no such cap", () => {
+    const valid = concatBytes(head, frag1, moof, mdat2);
+    expect(isGlobalSidx(valid, manyFreeBoxes(250_000 - 7))).toBe(true);
+    expect(isGlobalSidx(valid, manyFreeBoxes(250_000 - 6))).toBe(false);
+
+    const moovBox = makeContainerBox("moov", makeMvhd(1000, 12_500));
+    expect(probeMp4TrackMetadata(writeFile(ftyp, manyFreeBoxes(250_000), moovBox))).toEqual({ durationSec: 12.5 });
   });
 });
