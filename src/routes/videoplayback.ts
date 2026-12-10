@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import type { AppConfig } from "../config.ts";
 import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
@@ -26,6 +25,9 @@ import {
   parseContentRangeHeader,
   validateUpstreamSegmentResponse,
 } from "./playback-range.ts";
+import { tapStreamHash, withStallWatchdog } from "./stream-guards.ts";
+
+export { withStallWatchdog } from "./stream-guards.ts";
 
 const ALLOWED_GOOGLEVIDEO_HOST = /^[a-z0-9-]+\.googlevideo\.com$/i;
 const MAX_RECOVERY_ATTEMPTS = 4;
@@ -33,45 +35,6 @@ const KNOWN_WEBM_AUDIO_ITAGS = new Set([171, 172, 249, 250, 251, 338, 380, 600])
 
 function isRecoverableStatus(status: number): boolean {
   return status === 403 || status === 404 || status === 410 || status === 429 || status >= 500;
-}
-
-/**
- * Pass-through incremental SHA-256 tap for small init/index byte ranges so
- * mid-playback Tier 3 recovery can verify not just range bounds but also
- * exact init/index bytes against what Shaka already parsed.
- */
-function tapStreamHash(
-  source: ReadableStream<Uint8Array>,
-  expectedLength: number,
-  onDigest: (hex: string) => void,
-): ReadableStream<Uint8Array> {
-  const reader = source.getReader();
-  const hash = crypto.createHash("sha256");
-  let seen = 0;
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const { done, value } = await reader.read();
-        if (done) {
-          if (seen === expectedLength) {
-            onDigest(hash.digest("hex"));
-          }
-          controller.close();
-          return;
-        }
-        if (value && value.byteLength > 0) {
-          seen += value.byteLength;
-          hash.update(value);
-          controller.enqueue(value);
-        }
-      } catch (err) {
-        controller.error(err);
-      }
-    },
-    async cancel(reason) {
-      await reader.cancel(reason).catch(() => {});
-    },
-  });
 }
 
 function getSignalAbortError(signal: AbortSignal | undefined): Error {
@@ -101,163 +64,6 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined):
         reject(err);
       },
     );
-  });
-}
-
-/**
- * Wraps an upstream ReadableStream with a per-chunk stall watchdog and optional
- * exact `expectedBodyBytes` enforcement so truncated EOFs or over-length upstream
- * bodies fail cleanly and mark the cached target stale for recovery on retry.
- *
- * Client-initiated aborts (`signal.aborted` or stream `cancel()`) never invoke
- * `onStall`, avoiding false stale-marking when FreeTube/Shaka cancels a seek,
- * quality switch, or timed-out segment fetch.
- */
-export function withStallWatchdog(
-  source: ReadableStream<Uint8Array>,
-  stallTimeoutMs: number,
-  signal: AbortSignal | undefined,
-  onStall: () => void,
-  expectedBodyBytes?: number | null,
-): ReadableStream<Uint8Array> {
-  const reader = source.getReader();
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let stalled = false;
-  let cancelled = false;
-  let clientAborted = Boolean(signal?.aborted);
-  let stallReported = false;
-  let totalRead = 0;
-
-  const clearTimer = () => {
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
-  };
-
-  const reportStallOnce = () => {
-    if (stallReported || cancelled || clientAborted || signal?.aborted) return;
-    stallReported = true;
-    onStall();
-  };
-
-  const getAbortError = () =>
-    signal?.reason instanceof Error
-      ? signal.reason
-      : new DOMException("The operation was aborted.", "AbortError");
-
-  const onSignalAbort = () => {
-    clientAborted = true;
-    clearTimer();
-    reader.cancel(getAbortError()).catch(() => {});
-  };
-
-  const cleanup = () => {
-    clearTimer();
-    signal?.removeEventListener("abort", onSignalAbort);
-  };
-
-  if (signal && !signal.aborted) {
-    signal.addEventListener("abort", onSignalAbort, { once: true });
-  }
-
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      if (cancelled) {
-        cleanup();
-        return;
-      }
-      if (clientAborted || signal?.aborted) {
-        cleanup();
-        await reader.cancel(getAbortError()).catch(() => {});
-        try {
-          controller.error(getAbortError());
-        } catch {
-          // Already closed
-        }
-        return;
-      }
-
-      clearTimer();
-      timer = setTimeout(() => {
-        if (cancelled || clientAborted || signal?.aborted) {
-          cleanup();
-          return;
-        }
-        stalled = true;
-        cleanup();
-        reportStallOnce();
-        reader.cancel(new Error("Upstream stream stalled")).catch(() => {});
-        try {
-          controller.error(new Error(`Upstream stream stalled for ${stallTimeoutMs}ms`));
-        } catch {
-          // Already closed
-        }
-      }, stallTimeoutMs);
-
-      try {
-        const { done, value } = await reader.read();
-        clearTimer();
-        if (stalled || cancelled) return;
-        if (clientAborted || signal?.aborted) {
-          cleanup();
-          try {
-            controller.error(getAbortError());
-          } catch {
-            // Already closed
-          }
-          return;
-        }
-        if (done) {
-          cleanup();
-          if (
-            expectedBodyBytes !== null &&
-            expectedBodyBytes !== undefined &&
-            totalRead < expectedBodyBytes
-          ) {
-            reportStallOnce();
-            controller.error(
-              new Error(`Upstream stream truncated early (${totalRead} < ${expectedBodyBytes} bytes)`),
-            );
-            return;
-          }
-          controller.close();
-        } else if (value) {
-          totalRead += value.byteLength;
-          if (
-            expectedBodyBytes !== null &&
-            expectedBodyBytes !== undefined &&
-            totalRead > expectedBodyBytes
-          ) {
-            cleanup();
-            reportStallOnce();
-            await reader.cancel(new Error("Upstream stream exceeded expected byte length")).catch(() => {});
-            controller.error(
-              new Error(`Upstream stream exceeded expected length (${totalRead} > ${expectedBodyBytes} bytes)`),
-            );
-            return;
-          }
-          controller.enqueue(value);
-        }
-      } catch (err) {
-        cleanup();
-        if (!stalled && !cancelled) {
-          if (!clientAborted && !signal?.aborted) {
-            reportStallOnce();
-          }
-          try {
-            controller.error(clientAborted || signal?.aborted ? getAbortError() : err);
-          } catch {
-            // Already closed
-          }
-        }
-      }
-    },
-    async cancel(reason) {
-      cancelled = true;
-      cleanup();
-      await reader.cancel(reason).catch(() => {});
-    },
   });
 }
 
