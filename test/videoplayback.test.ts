@@ -422,14 +422,16 @@ describe("Mid-playback recovery state machine", () => {
 
   test("Tier 3 fallback that skips a non-DASH rev/xtags target without exact clen leaves its store key unpinned", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-tier3-pin-"));
+    const ephemeralStore = new EphemeralStore(tmpDir, 50 * 1024 * 1024, 3_600_000);
     try {
       const config = makeTestConfig(tmpDir);
-      const ephemeralStore = new EphemeralStore(tmpDir, 50 * 1024 * 1024, 3_600_000);
+      let downloadCalls = 0;
       const ytDlp = {
         async extractVideoInfo() {
           throw new Error("selector is already matched");
         },
         async downloadFormat() {
+          downloadCalls++;
           throw new Error("must not download without an exact clen to verify rev/xtags");
         },
       } as unknown as YtDlpRunner;
@@ -481,10 +483,13 @@ describe("Mid-playback recovery state machine", () => {
           },
         );
         expect(target).toBeNull();
+        // The rev/xtags guard skipped the download; a failed download would also unpin the key
+        expect(downloadCalls).toBe(0);
         // A pin left behind would keep a later file under this key from ever being evicted
         expect(ephemeralStore.isPinned(ctx.baseStoreKey)).toBe(false);
       }
     } finally {
+      ephemeralStore.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
