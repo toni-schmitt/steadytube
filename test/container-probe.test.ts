@@ -967,10 +967,10 @@ describe("MP4 box headers and sidx on edge-case input", () => {
     const avcC = makeContainerBox("avcC", new Uint8Array([1, 0x64, 0x00, 0x1f])); // version, profile, compatibility, level
     // 78 bytes of VisualSampleEntry fields precede the child boxes.
     const makeAvc1 = (...children: Uint8Array[]) => makeContainerBox("avc1", new Uint8Array(78), ...children);
-    const makeTrak = (sampleEntry: Uint8Array, ...afterStsd: Uint8Array[]) => {
+    const makeTrak = (sampleEntry: Uint8Array, handler = "vide", ...afterStsd: Uint8Array[]) => {
       const stsd = makeContainerBox("stsd", new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1]), sampleEntry); // entry_count 1
       const stbl = makeContainerBox("stbl", stsd, ...afterStsd);
-      return makeContainerBox("trak", makeContainerBox("mdia", makeHdlr("vide"), makeContainerBox("minf", stbl)));
+      return makeContainerBox("trak", makeContainerBox("mdia", makeHdlr(handler), makeContainerBox("minf", stbl)));
     };
     const mvhd = makeMvhd(1000, 12_500);
     // The trailing box leaves readable bytes after every parent box, so a child bounded by the
@@ -994,15 +994,15 @@ describe("MP4 box headers and sidx on edge-case input", () => {
     // mp4a (28 bytes of AudioSampleEntry fields, or 44 for QuickTime version 1) loses it.
     const vpcC = makeContainerBox("vpcC", new Uint8Array([0, 0, 0, 0, 2, 31, 0xa0])); // profile 2, level 31, 10-bit
     const av1C = makeContainerBox("av1C", new Uint8Array([0x81, 0x48, 0x40])); // profile 2, level 8, main tier, 10-bit
-    const sampleEntries: Array<[Uint8Array, string, string | undefined]> = [
-      [makeContainerBox("vp09", new Uint8Array(78), vpcC), "vp09.02.31.10", "vp09.00.10.08"],
-      [makeContainerBox("av01", new Uint8Array(78), av1C), "av01.2.08M.10", "av01.0.04M.08"],
-      [makeContainerBox("mp4a", new Uint8Array(28), makeEsds(0x40, 5)), "mp4a.40.5", undefined],
-      [makeContainerBox("mp4a", new Uint8Array(44), makeEsds(0x40, 5)), "mp4a.40.5", undefined],
+    const sampleEntries: Array<[Uint8Array, string, string, string | undefined]> = [
+      [makeContainerBox("vp09", new Uint8Array(78), vpcC), "vide", "vp09.02.31.10", "vp09.00.10.08"],
+      [makeContainerBox("av01", new Uint8Array(78), av1C), "vide", "av01.2.08M.10", "av01.0.04M.08"],
+      [makeContainerBox("mp4a", new Uint8Array(28), makeEsds(0x40, 5)), "soun", "mp4a.40.5", undefined],
+      [makeContainerBox("mp4a", new Uint8Array(44), makeEsds(0x40, 5)), "soun", "mp4a.40.5", undefined],
     ];
-    for (const [entry, codec, extendedCodec] of sampleEntries) {
-      expect(probe(mvhd, makeTrak(entry))!.codec).toBe(codec);
-      expect(probe(mvhd, makeTrak(toLargesizeBox(entry)))!.codec).toBe(extendedCodec);
+    for (const [entry, handler, codec, extendedCodec] of sampleEntries) {
+      expect(probe(mvhd, makeTrak(entry, handler))!.codec).toBe(codec);
+      expect(probe(mvhd, makeTrak(toLargesizeBox(entry), handler))!.codec).toBe(extendedCodec);
     }
 
     // Size 0 extends a child to the end of its parent, which hides any later sibling.
@@ -1010,7 +1010,7 @@ describe("MP4 box headers and sidx on edge-case input", () => {
     expect(probe(mvhd, sizeZeroChain)).toEqual(full);
     expect(probe(withDeclaredSize(mvhd, 0), makeTrak(makeAvc1(avcC)))).toEqual({ durationSec: 12.5 });
     // A size-0 sample entry ends with its stsd: an avcC right after the stsd is not its child.
-    expect(probe(mvhd, makeTrak(withDeclaredSize(makeAvc1(), 0), avcC))).toEqual(defaultCodec);
+    expect(probe(mvhd, makeTrak(withDeclaredSize(makeAvc1(), 0), "vide", avcC))).toEqual(defaultCodec);
 
     // A child past the end of its parent ends the search.
     // The box after the sample entry inside its stsd makes the avcC overrun cross only the
