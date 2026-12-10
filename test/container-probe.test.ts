@@ -933,11 +933,12 @@ describe("MP4 box headers and sidx on edge-case input", () => {
 
     expect(probe(ftyp, withDeclaredSize(moovBox, moovBox.byteLength + 1))).toBeNull();
 
-    // A broken box after the moov ends the walk but keeps the moov, where
-    // hasValidGlobalMp4Sidx rejects the whole file.
+    // A box past the end of the file or a size-1 header cut before its largesize, after the
+    // moov, ends the walk but keeps the moov, where hasValidGlobalMp4Sidx rejects the whole file.
     expect(probe(ftyp, moovBox, withDeclaredSize(free, 1000))).toEqual({ durationSec: 12.5 });
-    expect(probe(ftyp, moovBox, new Uint8Array(7))).toEqual({ durationSec: 12.5 });
     expect(probe(ftyp, moovBox, toLargesizeBox(makeMp4Box("free", 0)).subarray(0, 12))).toEqual({ durationSec: 12.5 });
+    // Fewer than 8 trailing bytes are ignored, as in hasValidGlobalMp4Sidx.
+    expect(probe(ftyp, moovBox, new Uint8Array(7))).toEqual({ durationSec: 12.5 });
   });
 
   test("probeMp4TrackMetadata child boxes on 64-bit, size-0, truncated and overrunning box headers", () => {
