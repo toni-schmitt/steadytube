@@ -5,8 +5,17 @@ import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
 import { parseHttpRangeHeader } from "./http-range.ts";
 import { tryOsFlockExNb } from "./os-flock.ts";
+import {
+  activeStagingDirs,
+  extractStagingOwnerPid,
+  isPidAlive,
+} from "./staging-registry.ts";
 
 export { parseHttpRangeHeader, type ParsedByteRange } from "./http-range.ts";
+export {
+  registerActiveStagingDir,
+  unregisterActiveStagingDir,
+} from "./staging-registry.ts";
 
 export interface EphemeralEntryMeta {
   /** Logical client formatId (e.g. "137" or "tier3-v-137") */
@@ -60,35 +69,7 @@ const CACHE_MARKER_FILENAME = ".steadytube.cache-v1";
 const KNOWN_MEDIA_FILE_RE = /\.(?:mp4|webm|m4a)$/i;
 const KNOWN_WEBM_AUDIO_ITAG_RE = /^(?:171|172|249|250|251|338|380|600)(?:\D|$)/;
 
-// Process-local tracking so a second store instance in the same process never deletes
-// live staging directories or active temp artifacts.
-const activeStagingDirs = new Set<string>();
 const activeStoreLocks = new Map<string, symbol>();
-
-export function registerActiveStagingDir(dirPath: string): void {
-  activeStagingDirs.add(path.resolve(dirPath));
-}
-
-export function unregisterActiveStagingDir(dirPath: string): void {
-  activeStagingDirs.delete(path.resolve(dirPath));
-}
-
-function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException)?.code === "EPERM";
-  }
-}
-
-function extractStagingOwnerPid(name: string): number | null {
-  const m = /^\.stage-(\d+)-/.exec(name) || /\.pid-(\d+)\.dash\.mp4$/.exec(name);
-  if (!m) return null;
-  const pid = Number(m[1]);
-  return Number.isInteger(pid) && pid > 0 ? pid : null;
-}
 
 function sanitizeSegment(input: string, label: string): string {
   // Explicitly reject path separators and traversal sequences
