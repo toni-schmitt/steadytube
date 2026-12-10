@@ -1,5 +1,3 @@
-import type { DashByteRanges } from "../media/container-probe.ts";
-
 export type { AdaptiveFormatOutput } from "../media/dash-manifest.ts";
 export {
   buildMimeTypeFromYtDlp,
@@ -47,5 +45,3 @@ export {
 } from "./search-results.ts";
 export { buildStoryboardWebVtt } from "./storyboard-vtt.ts";
 export { mapYoutubeiVideoNode } from "./video-card.ts";
-
-export type { DashByteRanges };
