@@ -18,6 +18,13 @@ import {
   textOf,
 } from "../innertube/mappers.ts";
 import { CommentRoutes } from "./browse-comments.ts";
+import {
+  type CachedPlaylistSession,
+  type CachedSearchSession,
+  getOrInitPlaylistSession,
+  getOrInitSearchSession,
+  tryAwaitRefresh,
+} from "./paged-session.ts";
 import { getNextSearchPage, mapSearchFilters } from "./search-filters.ts";
 
 export { mapSearchFilters } from "./search-filters.ts";
@@ -42,34 +49,6 @@ const SUPPORTED_CHANNEL_TABS = new Set([
   "posts",
   "search",
 ]);
-
-interface CachedSearchSession {
-  pages: Array<Array<Record<string, unknown>>>;
-  lastResult: any;
-  seenKeys?: Set<string>;
-  inflightContinuation?: Promise<void>;
-}
-
-interface CachedPlaylistSession {
-  meta: {
-    title: string;
-    playlistId: string;
-    author: string;
-    authorId: string;
-    authorUrl: string;
-    authorThumbnails: Array<{ url: string; width: number; height: number }>;
-    description: string;
-    descriptionHtml: string;
-    videoCount: number;
-    viewCount: number;
-    updated: number;
-  };
-  videos: Array<Record<string, unknown>>;
-  lastFeed: any;
-  exhausted?: boolean;
-  consecutiveEmptyPages?: number;
-  inflightContinuation?: Promise<void>;
-}
 
 interface ChannelTabContinuation {
   kind: "videos" | "playlists";
@@ -144,12 +123,7 @@ export class BrowseRoutes {
   }
 
   private async tryAwaitRefresh<T>(refreshPromise: Promise<T> | undefined): Promise<T | null> {
-    if (!refreshPromise) return null;
-    try {
-      return await refreshPromise;
-    } catch {
-      return null;
-    }
+    return tryAwaitRefresh(refreshPromise);
   }
 
   private async getOrInitSearchSession(
@@ -157,38 +131,7 @@ export class BrowseRoutes {
     forceRefresh: boolean,
     initFn: () => Promise<CachedSearchSession>,
   ): Promise<CachedSearchSession> {
-    // Always join an active refresh first so overlapping page 1 + page 2 requests stay
-    // on the same result generation rather than mixing stale and fresh sessions.
-    // If an optional refresh fails while a healthy warm session exists, non-refresh
-    // callers keep serving the warm session instead of failing with 500.
-    const inflight = this.searchInitInflight.get(sessionKey);
-    if (inflight) {
-      if (!forceRefresh) {
-        const existing = this.searchSessions.get(sessionKey);
-        if (existing) {
-          const refreshed = await this.tryAwaitRefresh(inflight);
-          return refreshed ?? existing;
-        }
-      }
-      return inflight;
-    }
-    if (!forceRefresh) {
-      const existing = this.searchSessions.get(sessionKey);
-      if (existing) return existing;
-    }
-
-    const promise = initFn()
-      .then((session) => {
-        this.searchSessions.set(sessionKey, session);
-        return session;
-      })
-      .finally(() => {
-        if (this.searchInitInflight.get(sessionKey) === promise) {
-          this.searchInitInflight.delete(sessionKey);
-        }
-      });
-    this.searchInitInflight.set(sessionKey, promise);
-    return promise;
+    return getOrInitSearchSession(this.searchSessions, this.searchInitInflight, sessionKey, forceRefresh, initFn);
   }
 
   private async getOrInitPlaylistSession(
@@ -196,34 +139,7 @@ export class BrowseRoutes {
     forceRefresh: boolean,
     initFn: () => Promise<CachedPlaylistSession>,
   ): Promise<CachedPlaylistSession> {
-    const inflight = this.playlistInitInflight.get(playlistId);
-    if (inflight) {
-      if (!forceRefresh) {
-        const existing = this.playlistSessions.get(playlistId);
-        if (existing) {
-          const refreshed = await this.tryAwaitRefresh(inflight);
-          return refreshed ?? existing;
-        }
-      }
-      return inflight;
-    }
-    if (!forceRefresh) {
-      const existing = this.playlistSessions.get(playlistId);
-      if (existing) return existing;
-    }
-
-    const promise = initFn()
-      .then((session) => {
-        this.playlistSessions.set(playlistId, session);
-        return session;
-      })
-      .finally(() => {
-        if (this.playlistInitInflight.get(playlistId) === promise) {
-          this.playlistInitInflight.delete(playlistId);
-        }
-      });
-    this.playlistInitInflight.set(playlistId, promise);
-    return promise;
+    return getOrInitPlaylistSession(this.playlistSessions, this.playlistInitInflight, playlistId, forceRefresh, initFn);
   }
 
   /**
