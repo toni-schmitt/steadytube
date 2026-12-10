@@ -1717,7 +1717,10 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       expect(fetchesFor("fourth").slice(4)).toEqual(["fourth_g2_p1", "fourth_g2_p2", "fourth_g2_p3", "fourth_g2_p4"]);
 
       // 4) Channel search pages one continuation per result page, so three consecutive empty result
-      //    pages end its session; the empty pages keep their page numbers
+      //    pages end its session, also when each comes from a separate request; the empty pages keep
+      //    their page numbers
+      expect(await chSearch("chsparse", 2)).toEqual([]);
+      expect(await chSearch("chsparse", 3)).toEqual([]);
       expect(await chSearch("chsparse", 4)).toEqual([]);
       expect(await chSearch("chsparse", 2)).toEqual([]);
       expect(await chSearch("chsparse", 5)).toEqual([]);
