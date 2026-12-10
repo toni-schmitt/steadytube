@@ -833,6 +833,9 @@ describe("MP4 box headers and sidx on edge-case input", () => {
   const head = concatBytes(ftyp, moov, makeSidxBox(refs));
   const valid = concatBytes(head, frag1, moof, mdat2);
   const isGlobalSidx = (...parts: Uint8Array[]) => hasValidGlobalMp4Sidx(writeFile(...parts));
+  // The sidx minus its last byte, which belongs to the SAP word of the last reference: the
+  // reference table then runs past the box although no field either reader uses is missing.
+  const withTruncatedTable = (sidx: Uint8Array) => withDeclaredSize(sidx.subarray(0, -1), sidx.byteLength - 1);
 
   test("parseMp4DashRanges on 64-bit, size-0, truncated and overrunning box headers", () => {
     const moovBox = makeMp4Box("moov", 100); // 24..131 after ftyp
@@ -909,10 +912,15 @@ describe("MP4 box headers and sidx on edge-case input", () => {
     expect(isGlobalSidx(head, frag1, moof, mdat2, toLargesizeBox(makeMp4Box("free", 0)).subarray(0, 12))).toBe(false);
   });
 
-  test("hasValidGlobalMp4Sidx accepts sidx versions 0 and 1 and rejects any other", () => {
+  test("hasValidGlobalMp4Sidx sidx body across versions", () => {
     expect(isGlobalSidx(ftyp, moov, makeSidxBox(refs, { version: 0 }), frag1, moof, mdat2)).toBe(true);
     expect(isGlobalSidx(ftyp, moov, makeSidxBox(refs, { version: 1 }), frag1, moof, mdat2)).toBe(true);
     expect(isGlobalSidx(ftyp, moov, makeSidxBox(refs, { version: 2 }), frag1, moof, mdat2)).toBe(false);
+
+    for (const version of [0, 1]) {
+      const sidx = withTruncatedTable(makeSidxBox(refs, { version }));
+      expect(isGlobalSidx(ftyp, moov, sidx, frag1, moof, mdat2)).toBe(false);
+    }
   });
 
   test("probeMp4TrackMetadata top level on 64-bit, size-0, truncated and overrunning box headers", () => {
@@ -1020,6 +1028,8 @@ describe("MP4 box headers and sidx on edge-case input", () => {
 
     expect(probe(toLargesizeBox(sidx))).toEqual({ durationSec: 2 });
     expect(probe(withDeclaredSize(sidx, 0))).toEqual({ durationSec: 2 });
+    expect(probe(withTruncatedTable(sidx))).toBeNull();
+    expect(probe(withTruncatedTable(makeSidxBox([100, 200], { version: 1 })))).toBeNull();
     // A sidx past the end of the file ends the walk before the sidx is recorded.
     expect(probe(withDeclaredSize(sidx, sidx.byteLength + 1))).toBeNull();
   });
