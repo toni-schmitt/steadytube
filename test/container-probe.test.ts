@@ -843,15 +843,24 @@ describe("MP4 box headers and sidx on edge-case input", () => {
       index: "140-195",
     });
     // The high 32 bits of a largesize count: a sidx declared past 4 GiB keeps its full end.
-    expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, toLargesizeBox(sidx, 2 ** 32 + 56)))!.index).toBe(
-      `132-${132 + 2 ** 32 + 56 - 1}`,
-    );
+    expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, toLargesizeBox(sidx, 2 ** 32 + 56)))).toMatchObject({
+      index: `132-${132 + 2 ** 32 + 56 - 1}`,
+      indexStart: 132,
+      indexEnd: 132 + 2 ** 32 + 56 - 1,
+    });
     // A declared size below the header length stops the walk.
     expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, toLargesizeBox(sidx, 15)))).toBeNull();
     expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, withDeclaredSize(sidx, 7)))).toBeNull();
 
-    // Size 0 stops the walk; the box is not extended to the end of the buffer.
+    // Size 0 stops the walk: the box is neither extended to the end of the buffer nor skipped.
     expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, withDeclaredSize(sidx, 0)))).toBeNull();
+    expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, withDeclaredSize(makeMp4Box("free", 0), 0), sidx))).toBeNull();
+
+    // Only the sidx header is read: its version is not checked, and its body need not be in the buffer.
+    const sidxV2 = makeSidxBox([100, 200], { version: 2 }); // 64 bytes
+    const v2Ranges = { init: "0-131", index: "132-195", initEnd: 131, indexStart: 132, indexEnd: 195 };
+    expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, sidxV2))).toMatchObject(v2Ranges);
+    expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, sidxV2.subarray(0, 8)))).toMatchObject(v2Ranges);
 
     // A header cut short, either under 8 bytes or a size-1 header without its full largesize.
     expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, sidx.subarray(0, 7)))).toBeNull();
