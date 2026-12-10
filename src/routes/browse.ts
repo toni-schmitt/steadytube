@@ -122,11 +122,13 @@ export class BrowseRoutes {
     this.commentRoutes = new CommentRoutes(innertube, logger);
   }
 
-  private async tryAwaitRefresh<T>(refreshPromise: Promise<T> | undefined): Promise<T | null> {
+  // These three delegates are not async: an extra async layer resolves a few microtasks
+  // later and changes which session generation overlapping page requests join.
+  private tryAwaitRefresh<T>(refreshPromise: Promise<T> | undefined): Promise<T | null> {
     return tryAwaitRefresh(refreshPromise);
   }
 
-  private async getOrInitSearchSession(
+  private getOrInitSearchSession(
     sessionKey: string,
     forceRefresh: boolean,
     initFn: () => Promise<CachedSearchSession>,
@@ -134,7 +136,7 @@ export class BrowseRoutes {
     return getOrInitSearchSession(this.searchSessions, this.searchInitInflight, sessionKey, forceRefresh, initFn);
   }
 
-  private async getOrInitPlaylistSession(
+  private getOrInitPlaylistSession(
     playlistId: string,
     forceRefresh: boolean,
     initFn: () => Promise<CachedPlaylistSession>,
