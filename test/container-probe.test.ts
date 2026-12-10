@@ -862,7 +862,7 @@ describe("MP4 box headers and sidx on edge-case input", () => {
 
     // Only the sidx header is read: its version is not checked, and its body need not be in the buffer.
     const sidxV2 = makeSidxBox([100, 200], { version: 2 }); // 64 bytes
-    const v2Ranges = { init: "0-131", index: "132-195", initEnd: 131, indexStart: 132, indexEnd: 195 };
+    const v2Ranges = { init: "0-131", index: "132-195", initStart: 0, initEnd: 131, indexStart: 132, indexEnd: 195 };
     expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, sidxV2))).toMatchObject(v2Ranges);
     expect(parseMp4DashRanges(concatBytes(ftyp, moovBox, sidxV2.subarray(0, 8)))).toMatchObject(v2Ranges);
 
