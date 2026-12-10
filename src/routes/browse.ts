@@ -165,13 +165,13 @@ export class BrowseRoutes {
         session,
         (s) => s.pages.length >= page,
         (activeSession) => {
-          if (!activeSession.lastResult?.has_continuation) {
+          if (activeSession.exhausted || !activeSession.lastResult?.has_continuation) {
             return undefined;
           }
           return (async () => {
             let current = activeSession.lastResult;
             let mapped: Array<Record<string, unknown>> = [];
-            for (let emptyAttempt = 0; emptyAttempt <= MAX_CONSECUTIVE_EMPTY_SEARCH_PAGES; emptyAttempt++) {
+            for (let emptyAttempt = 0; emptyAttempt < MAX_CONSECUTIVE_EMPTY_SEARCH_PAGES; emptyAttempt++) {
               if (!current?.has_continuation) break;
               const next: any = await getNextSearchPage(current);
               current = next;
@@ -185,6 +185,9 @@ export class BrowseRoutes {
             }
             activeSession.lastResult = current;
             activeSession.pages.push(mapped);
+            if (mapped.length === 0) {
+              activeSession.exhausted = true;
+            }
           })();
         },
       );
@@ -443,7 +446,7 @@ export class BrowseRoutes {
           session,
           (s) => s.pages.length >= page,
           (activeSession) => {
-            if (!activeSession.lastResult?.has_continuation) {
+            if (activeSession.exhausted || !activeSession.lastResult?.has_continuation) {
               return undefined;
             }
             return (async () => {
@@ -455,6 +458,15 @@ export class BrowseRoutes {
                 .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
               activeSession.pages.push(more);
               activeSession.lastResult = next;
+              if (more.length === 0) {
+                const emptyCount = (activeSession.consecutiveEmptyPages ?? 0) + 1;
+                activeSession.consecutiveEmptyPages = emptyCount;
+                if (emptyCount >= MAX_CONSECUTIVE_EMPTY_SEARCH_PAGES) {
+                  activeSession.exhausted = true;
+                }
+                return;
+              }
+              activeSession.consecutiveEmptyPages = 0;
             })();
           },
         );
