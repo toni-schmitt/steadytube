@@ -831,6 +831,7 @@ describe("MP4 box headers and sidx on edge-case input", () => {
   const frag1 = concatBytes(moof, mdat1);
   const refs = [frag1.byteLength, moof.byteLength + mdat2.byteLength];
   const head = concatBytes(ftyp, moov, makeSidxBox(refs));
+  const valid = concatBytes(head, frag1, moof, mdat2);
   const isGlobalSidx = (...parts: Uint8Array[]) => hasValidGlobalMp4Sidx(writeFile(...parts));
 
   test("parseMp4DashRanges on 64-bit, size-0, truncated and overrunning box headers", () => {
@@ -886,19 +887,21 @@ describe("MP4 box headers and sidx on edge-case input", () => {
       expect(isGlobalSidx(toLargesizeBox(ftyp), toLargesizeBox(moov), sidx, frag1Large, frag2Large)).toBe(true);
     }
 
-    // The high 32 bits of a largesize count, and a largesize below 16 is rejected.
-    const mdat2Large = toLargesizeBox(mdat2);
-    const headLarge = concatBytes(ftyp, moov, makeSidxBox([frag1.byteLength, moof.byteLength + mdat2Large.byteLength]));
-    expect(isGlobalSidx(headLarge, frag1, moof, mdat2Large)).toBe(true);
-    expect(isGlobalSidx(headLarge, frag1, moof, toLargesizeBox(mdat2, 2 ** 32 + mdat2Large.byteLength))).toBe(false);
-    expect(isGlobalSidx(headLarge, frag1, moof, toLargesizeBox(mdat2, 15))).toBe(false);
+    // A header-only box after the last fragment, which no sidx reference covers, is accepted
+    // when well-formed, so each rejection below comes from the header check alone.
+    const free = makeMp4Box("free", 0);
+    expect(isGlobalSidx(valid, free)).toBe(true);
+    expect(isGlobalSidx(valid, toLargesizeBox(free))).toBe(true);
+    // The high 32 bits of a largesize count.
+    expect(isGlobalSidx(valid, toLargesizeBox(free, 2 ** 32 + 16))).toBe(false);
+    expect(isGlobalSidx(valid, toLargesizeBox(free, 15))).toBe(false);
+    expect(isGlobalSidx(valid, withDeclaredSize(free, 7))).toBe(false);
+    expect(isGlobalSidx(valid, withDeclaredSize(free, 9))).toBe(false);
 
     // Size 0 extends the box to the end of the file: fine on the last box, but on the first
     // mdat it swallows the second fragment and the sidx references no longer line up.
     expect(isGlobalSidx(head, frag1, moof, withDeclaredSize(mdat2, 0))).toBe(true);
     expect(isGlobalSidx(head, moof, withDeclaredSize(mdat1, 0), moof, mdat2)).toBe(false);
-
-    expect(isGlobalSidx(head, frag1, moof, withDeclaredSize(mdat2, mdat2.byteLength + 1))).toBe(false);
 
     // At the end of the file, fewer than 8 trailing bytes are ignored, while a size-1 header
     // cut before its largesize is rejected.
@@ -995,7 +998,6 @@ describe("MP4 box headers and sidx on edge-case input", () => {
   });
 
   test("hasValidGlobalMp4Sidx stops after 250,000 top-level boxes; probeMp4TrackMetadata has no such cap", () => {
-    const valid = concatBytes(head, frag1, moof, mdat2);
     expect(isGlobalSidx(valid, manyFreeBoxes(250_000 - 7))).toBe(true);
     expect(isGlobalSidx(valid, manyFreeBoxes(250_000 - 6))).toBe(false);
 
