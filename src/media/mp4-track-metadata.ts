@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import {
   MAX_SIDX_BOX_BYTES,
+  decodeMp4BoxHeader,
   findChildBox,
   readMp4BoxHeader,
 } from "./mp4-dash-index.ts";
@@ -177,17 +178,11 @@ export function probeMp4TrackMetadata(filePath: string): ProbedMp4TrackMetadata 
     while (offset + 8 <= fileSize) {
       const toRead = Math.min(16, fileSize - offset);
       const n = fs.readSync(fd, hdr, 0, toRead, offset);
-      if (n < 8) break;
-      let size = hdrView.getUint32(0, false);
-      const type = String.fromCharCode(hdr[4]!, hdr[5]!, hdr[6]!, hdr[7]!);
-      let headerSize = 8;
-      if (size === 1) {
-        if (n < 16) break;
-        size = hdrView.getUint32(8, false) * 0x100000000 + hdrView.getUint32(12, false);
-        headerSize = 16;
-      } else if (size === 0) {
-        size = fileSize - offset;
-      }
+      const box = decodeMp4BoxHeader(hdr, hdrView, 0, n);
+      if (!box) break;
+      const { type, headerSize } = box;
+      // Only a 32-bit size of 0 means "to the end of the file"; a largesize of 0 is invalid.
+      const size = box.size === 0 && headerSize === 8 ? fileSize - offset : box.size;
       if (!Number.isFinite(size) || size < headerSize || offset + size > fileSize) break;
       if (type === "moov" && moovOffset < 0) {
         moovOffset = offset;
