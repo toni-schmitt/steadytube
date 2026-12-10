@@ -4,6 +4,14 @@ import path from "node:path";
 import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
 import { parseHttpRangeHeader } from "./http-range.ts";
+import {
+  getMetaSidecarPath,
+  isRegularFile,
+  META_SIDECAR_SUFFIX,
+  readMetaSidecar,
+  unlinkWithMetaSidecar,
+  writeMetaSidecar,
+} from "./meta-sidecar.ts";
 import { tryOsFlockExNb } from "./os-flock.ts";
 import {
   activeStagingDirs,
@@ -88,71 +96,6 @@ export interface EphemeralStoreOptions {
   deferScan?: boolean;
   /** Adopt an existing non-empty unmarked directory (used only for the unconfigured default cacheDir) */
   adoptUnmarked?: boolean;
-}
-
-const META_SIDECAR_SUFFIX = ".meta.json";
-
-function getMetaSidecarPath(filePath: string): string {
-  return `${filePath}${META_SIDECAR_SUFFIX}`;
-}
-
-function readMetaSidecar(filePath: string): EphemeralEntryMeta | undefined {
-  const metaPath = getMetaSidecarPath(filePath);
-  try {
-    if (!fs.existsSync(metaPath)) return undefined;
-    const raw = fs.readFileSync(metaPath, "utf8");
-    const parsed = JSON.parse(raw) as EphemeralEntryMeta;
-    return parsed && typeof parsed === "object" ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function writeMetaSidecar(filePath: string, meta?: EphemeralEntryMeta): void {
-  const metaPath = getMetaSidecarPath(filePath);
-  if (!meta) {
-    try {
-      if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
-    } catch {
-      // Ignore
-    }
-    return;
-  }
-  const tmpPath = `${metaPath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  try {
-    fs.writeFileSync(tmpPath, JSON.stringify(meta));
-    fs.renameSync(tmpPath, metaPath);
-  } catch {
-    try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore
-    }
-  }
-}
-
-function unlinkWithMetaSidecar(filePath: string): boolean {
-  let mediaRemoved = true;
-  try {
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-  } catch {
-    mediaRemoved = !fs.existsSync(filePath);
-  }
-  const metaPath = getMetaSidecarPath(filePath);
-  try {
-    if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
-  } catch {
-    // Ignore sidecar unlink errors
-  }
-  return mediaRemoved && !fs.existsSync(filePath);
-}
-
-function isRegularFile(filePath: string): boolean {
-  try {
-    return fs.lstatSync(filePath).isFile();
-  } catch {
-    return false;
-  }
 }
 
 function hasValidCacheMarker(dir: string): boolean {
