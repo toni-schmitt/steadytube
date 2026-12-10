@@ -1,10 +1,5 @@
 import fs from "node:fs";
-import path from "node:path";
-import {
-  registerActiveStagingDir,
-  unregisterActiveStagingDir,
-  type ProgressiveStreamSource,
-} from "../cache/ephemeral-store.ts";
+import type { ProgressiveStreamSource } from "../cache/ephemeral-store.ts";
 import { Semaphore } from "../cache/memory-cache.ts";
 import type { AppConfig } from "../config.ts";
 import type { Logger } from "../logger.ts";
@@ -19,6 +14,12 @@ import {
   YtDlpError,
   type YtDlpVideoInfo,
 } from "./ytdlp-command.ts";
+import {
+  createStagingLocation,
+  getDirectoryBytes,
+  removeStagingDir,
+  type StagingContext,
+} from "./ytdlp-staging.ts";
 
 export {
   killProcessGroupSync,
@@ -89,57 +90,6 @@ export interface YtDlpRunner {
   isBgutilAvailable(): Promise<boolean>;
   stop?(): void;
   awaitShutdown?(timeoutMs?: number): Promise<void>;
-}
-
-interface StagingContext {
-  stagingSeq: number;
-}
-
-function getDirectoryBytes(dirPath: string): number {
-  let total = 0;
-  try {
-    for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
-      const full = path.join(dirPath, entry.name);
-      if (entry.isFile()) {
-        try {
-          total += fs.statSync(full).size;
-        } catch {
-          // Concurrent rename/delete by yt-dlp
-        }
-      } else if (entry.isDirectory()) {
-        total += getDirectoryBytes(full);
-      }
-    }
-  } catch {
-    // Staging dir not yet created or already removed
-  }
-  return total;
-}
-
-function createStagingLocation(
-  ctx: StagingContext,
-  outputPath: string,
-): { stagingDir: string; stagingFile: string } {
-  const parentDir = path.dirname(outputPath);
-  fs.mkdirSync(parentDir, { recursive: true });
-  const ext = path.extname(outputPath).replace(/[^.A-Za-z0-9]/g, "") || ".bin";
-  const uniq = `${process.pid}-${Date.now()}-${++ctx.stagingSeq}`;
-  const stagingDir = path.join(parentDir, `.stage-${uniq}`);
-  fs.mkdirSync(stagingDir, { recursive: true });
-  registerActiveStagingDir(stagingDir);
-  return {
-    stagingDir,
-    stagingFile: path.join(stagingDir, `media${ext}`),
-  };
-}
-
-function removeStagingDir(stagingDir: string): void {
-  unregisterActiveStagingDir(stagingDir);
-  try {
-    fs.rmSync(stagingDir, { recursive: true, force: true });
-  } catch {
-    // Best-effort cleanup
-  }
 }
 
 interface TrackedJob {
