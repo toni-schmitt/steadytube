@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -801,7 +801,10 @@ describe("container-probe", () => {
 // Pins how each MP4 box-header and sidx decoding site treats malformed input. Where two sites
 // disagree on the same input, each keeps its own expectation, so changing either one shows up here.
 describe("MP4 box headers and sidx on edge-case input", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-mp4-edges-"));
+  let tmpDir: string;
+  beforeAll(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-mp4-edges-"));
+  });
   afterAll(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
   let fileCount = 0;
   const writeFile = (...parts: Uint8Array[]): string => {
