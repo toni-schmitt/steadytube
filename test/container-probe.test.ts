@@ -1013,7 +1013,10 @@ describe("MP4 box headers and sidx on edge-case input", () => {
     expect(probe(mvhd, makeTrak(withDeclaredSize(makeAvc1(), 0), avcC))).toEqual(defaultCodec);
 
     // A child past the end of its parent ends the search.
-    expect(probe(mvhd, makeTrak(makeAvc1(withDeclaredSize(avcC, avcC.byteLength + 1))))).toEqual(defaultCodec);
+    // The box after the sample entry inside its stsd makes the avcC overrun cross only the
+    // sample-entry boundary.
+    const overrunAvcC = makeAvc1(withDeclaredSize(avcC, avcC.byteLength + 1));
+    expect(probe(mvhd, makeTrak(concatBytes(overrunAvcC, makeMp4Box("free", 8))))).toEqual(defaultCodec);
     const avc1 = makeAvc1(avcC);
     expect(probe(mvhd, makeTrak(withDeclaredSize(avc1, avc1.byteLength + 1)))).toEqual(noCodec);
 
