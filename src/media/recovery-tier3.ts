@@ -233,6 +233,61 @@ export function findAndReuseValidLocal(
   return null;
 }
 
+// One Tier 3 write: its exclusive destination and the byte reservation key of this writer
+interface Tier3Write {
+  readonly storageFormatId: string;
+  readonly outPath: string;
+  readonly storeKey: string;
+  readonly reserveKey: string;
+  readonly releaseClaim: () => void;
+  // Set once a progressive download running in the background owns the destination claim;
+  // it releases the claim when the download settles
+  ownedByBackground: boolean;
+}
+
+function claimTier3Write(ctx: MidPlaybackRecoveryContext, diskWork: DiskWorkTracker): Tier3Write {
+  const ext = ctx.failedTarget.mimeType.includes("webm")
+    ? "webm"
+    : ctx.failedTarget.mimeType.startsWith("audio/")
+      ? "m4a"
+      : "mp4";
+  const { storageFormatId, outPath, storeKey, releaseClaim } = diskWork.claimUniqueDestination(
+    ctx.videoId,
+    ctx.baseStorageFormatId,
+    ext,
+  );
+  return {
+    storageFormatId,
+    outPath,
+    storeKey,
+    reserveKey: `${storeKey}:w${diskWork.nextWriterSeq()}`,
+    releaseClaim,
+    ownedByBackground: false,
+  };
+}
+
+// How many initial bytes must be written AND verified before serving 206 progressive, or null
+// when the target is served only from a completed, verified file. We NEVER serve unverified bytes:
+// - Non-DASH tracks carrying `rev`/`xtags` skip progressive so exact completed size is verified first.
+// - DASH tracks whose index sits beyond MAX_DASH_HEADER_PROBE_BYTES (2 MiB) also use completed fallback.
+function progressiveStartupVerifyBytes(
+  target: StreamTargetRemote,
+  ytDlp: YtDlpRunner,
+): number | null {
+  const canVerifyProgressively =
+    target.clen > 0 &&
+    typeof ytDlp.startProgressiveDownload === "function" &&
+    (Boolean(target.dashRanges) || (!target.rev && !target.xtags));
+  if (!canVerifyProgressively) return null;
+  if (!target.dashRanges) return 1;
+  const initB = parseRangeBounds(target.dashRanges.init);
+  const indexB = parseRangeBounds(target.dashRanges.index);
+  if (!initB || !indexB) return null;
+  const requiredBytes = Math.max(initB.end, indexB.end) + 1;
+  if (requiredBytes > MAX_DASH_HEADER_PROBE_BYTES || requiredBytes > target.clen) return null;
+  return requiredBytes;
+}
+
 export async function runTier3Phase(
   ctx: MidPlaybackRecoveryContext,
   remoteOutcome: RemoteRecoveryOutcome,
@@ -297,50 +352,17 @@ export async function runTier3Phase(
   }
   const ytDlpSelector = primaryAttempt.selector;
 
-  const ext = ctx.failedTarget.mimeType.includes("webm")
-    ? "webm"
-    : ctx.failedTarget.mimeType.startsWith("audio/")
-      ? "m4a"
-      : "mp4";
-
   // Synchronously claim an exclusive destination path before any await so concurrent
   // writers across different generations NEVER target the same path on disk.
-  const { storageFormatId, outPath, storeKey, releaseClaim } = deps.diskWork.claimUniqueDestination(
-    ctx.videoId,
-    ctx.baseStorageFormatId,
-    ext,
-  );
-  const reserveKey = `${storeKey}:w${deps.diskWork.nextWriterSeq()}`;
-  let claimOwnedByBackground = false;
+  const write = claimTier3Write(ctx, deps.diskWork);
+  const { storageFormatId, outPath, storeKey, reserveKey, releaseClaim } = write;
 
   try {
-    // Compute how many initial bytes must be written AND verified before serving 206 progressive.
-    // We NEVER serve unverified bytes:
-    // - Non-DASH tracks carrying `rev`/`xtags` skip progressive so exact completed size is verified first.
-    // - DASH tracks whose index sits beyond MAX_DASH_HEADER_PROBE_BYTES (2 MiB) also use completed fallback.
-    let startupVerifyBytes = 1;
-    let canVerifyProgressively =
-      ctx.failedTarget.clen > 0 &&
-      typeof deps.ytDlp.startProgressiveDownload === "function" &&
-      (Boolean(ctx.failedTarget.dashRanges) || (!ctx.failedTarget.rev && !ctx.failedTarget.xtags));
-    if (canVerifyProgressively && ctx.failedTarget.dashRanges) {
-      const initB = parseRangeBounds(ctx.failedTarget.dashRanges.init);
-      const indexB = parseRangeBounds(ctx.failedTarget.dashRanges.index);
-      if (!initB || !indexB) {
-        canVerifyProgressively = false;
-      } else {
-        const requiredBytes = Math.max(initB.end, indexB.end) + 1;
-        if (requiredBytes > MAX_DASH_HEADER_PROBE_BYTES || requiredBytes > ctx.failedTarget.clen) {
-          canVerifyProgressively = false;
-        } else {
-          startupVerifyBytes = requiredBytes;
-        }
-      }
-    }
+    const startupVerifyBytes = progressiveStartupVerifyBytes(ctx.failedTarget, deps.ytDlp);
 
     // Progressive streaming path: ONLY when `clen` is strictly authoritative exact AND full
     // init+index verification can complete within startupVerifyBytes BEFORE serving a single byte!
-    if (canVerifyProgressively) {
+    if (startupVerifyBytes !== null) {
       let releasePermit: () => void;
       try {
         releasePermit = await deps.tier3Semaphore.acquirePermit(5_000);
@@ -483,7 +505,7 @@ export async function runTier3Phase(
         });
 
         permitOwnedByBackground = true;
-        claimOwnedByBackground = true;
+        write.ownedByBackground = true;
         deps.diskWork.trackDiskJob(
           handle.done
             .then(({ filePath }) => {
@@ -827,7 +849,7 @@ export async function runTier3Phase(
       fallbackPermit();
     }
   } finally {
-    if (!claimOwnedByBackground) {
+    if (!write.ownedByBackground) {
       releaseClaim();
     }
   }
