@@ -13,6 +13,7 @@ import {
   formatDashLayoutKey,
   MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES,
   parseRangeBounds,
+  type ResolvedVideoRecord,
   type StreamTarget,
   type StreamTargetProgressive,
   type StreamTargetRemote,
@@ -39,6 +40,46 @@ function isRecoverableStatus(status: number): boolean {
   return status === 403 || status === 404 || status === 410 || status === 429 || status >= 500;
 }
 
+/** The `/videoplayback` query. `itag` and `urlClen` are 0 when absent or not a decimal integer. */
+interface PlaybackQuery {
+  videoId: string | null;
+  formatId: string | null;
+  itag: number;
+  urlClen: number;
+  urlLayout: string | null;
+  urlRev: string | null;
+  urlXtags: string | null;
+  /** Undefined when the URL pins none of `clen`, `layout`, `rev` and `xtags`. */
+  expectedIdentity: ExpectedTargetIdentity | undefined;
+}
+
+function parsePlaybackQuery(url: URL): PlaybackQuery {
+  const itagParam = url.searchParams.get("itag");
+  const clenParam = url.searchParams.get("clen");
+  const urlClen = clenParam && /^\d+$/.test(clenParam) ? Number(clenParam) : 0;
+  const urlLayout = url.searchParams.get("layout") || null;
+  const urlRev = url.searchParams.get("rev") || null;
+  const urlXtags = url.searchParams.get("xtags") || null;
+  return {
+    videoId: url.searchParams.get("v"),
+    formatId: url.searchParams.get("fid"),
+    itag: itagParam && /^\d+$/.test(itagParam) ? Number(itagParam) : 0,
+    urlClen,
+    urlLayout,
+    urlRev,
+    urlXtags,
+    expectedIdentity:
+      urlClen > 0 || urlLayout || urlRev || urlXtags
+        ? {
+            clen: urlClen > 0 ? urlClen : undefined,
+            layout: urlLayout,
+            rev: urlRev,
+            xtags: urlXtags,
+          }
+        : undefined,
+  };
+}
+
 export class VideoPlaybackRoute {
   constructor(
     private readonly config: AppConfig,
@@ -53,24 +94,8 @@ export class VideoPlaybackRoute {
       return new Response("Method Not Allowed", { status: 405 });
     }
 
-    const videoId = url.searchParams.get("v");
-    const formatId = url.searchParams.get("fid");
-    const itagParam = url.searchParams.get("itag");
-    const itag = itagParam && /^\d+$/.test(itagParam) ? Number(itagParam) : 0;
-    const clenParam = url.searchParams.get("clen");
-    const urlClen = clenParam && /^\d+$/.test(clenParam) ? Number(clenParam) : 0;
-    const urlLayout = url.searchParams.get("layout") || null;
-    const urlRev = url.searchParams.get("rev") || null;
-    const urlXtags = url.searchParams.get("xtags") || null;
-    const expectedIdentity: ExpectedTargetIdentity | undefined =
-      urlClen > 0 || urlLayout || urlRev || urlXtags
-        ? {
-            clen: urlClen > 0 ? urlClen : undefined,
-            layout: urlLayout,
-            rev: urlRev,
-            xtags: urlXtags,
-          }
-        : undefined;
+    const query = parsePlaybackQuery(url);
+    const { videoId, formatId, itag, expectedIdentity } = query;
 
     // Case 1: Standard daemon-issued proxy URL (?v=<id>&fid=<fid>&itag=<itag>...)
     if (videoId !== null) {
@@ -85,59 +110,11 @@ export class VideoPlaybackRoute {
       let resolvedAfterMiss = false;
 
       if (!target && !cachedRecord) {
-        // First check if an already-available compatible local file exists on disk (no download needed!)
-        // Verify persisted metadata (`formatId`, `clen`, `layout`, `rev`, `xtags`) without re-probing on every segment.
-        if (formatId) {
-          const legacyKey = this.ephemeralStore.makeKey(videoId, formatId);
-          for (const diskEntry of this.ephemeralStore.findEntriesForVideo(videoId)) {
-            const fidMatches =
-              diskEntry.meta?.formatId === formatId ||
-              (!diskEntry.meta?.formatId && diskEntry.key === legacyKey);
-            if (!fidMatches) continue;
-            if (urlClen > 0 && diskEntry.size !== urlClen) continue;
-            if (urlRev && diskEntry.meta?.rev !== urlRev) continue;
-            if (urlXtags && diskEntry.meta?.xtags !== urlXtags) continue;
-            if (urlLayout) {
-              if (diskEntry.meta?.layout != null) {
-                if (diskEntry.meta.layout !== urlLayout) continue;
-              } else {
-                const probed = probeLocalFileDashRanges(
-                  diskEntry.filePath,
-                  diskEntry.mimeType,
-                  MAX_DASH_HEADER_PROBE_BYTES,
-                );
-                const probedLayout = formatDashLayoutKey(probed);
-                diskEntry.meta = { ...(diskEntry.meta ?? {}), formatId, layout: probedLayout };
-                if (probedLayout !== urlLayout) continue;
-              }
-            }
-            // Recover accurate audio/webm MIME for legacy pre-sidecar WebM audio files
-            if (
-              !diskEntry.meta?.mimeType &&
-              diskEntry.filePath.endsWith(".webm") &&
-              KNOWN_WEBM_AUDIO_ITAGS.has(itag)
-            ) {
-              diskEntry.mimeType = "audio/webm";
-            }
-            return this.ephemeralStore.serveFile(diskEntry, req);
-          }
-        }
-
-        // Apply far-seek / suffix / unsatisfiable range guardrails on cache miss so they NEVER
-        // trigger cold Tier 3 download from byte 0; also cap remote-issued fids to maxTier: 2.
-        const missRange = classifyRequestedRange(req, urlClen);
-        const isTier3DisallowedRange =
-          missRange.kind === "unsatisfiable" ||
-          missRange.kind === "indeterminate_suffix" ||
-          (missRange.kind === "offset" && missRange.start > MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES);
-        const isNonTier3IssuedUrl = Boolean(formatId && !formatId.startsWith("tier3-") && expectedIdentity);
-        const missMaxTier = isTier3DisallowedRange || isNonTier3IssuedUrl ? 2 : 3;
+        const diskResponse = this.serveCompatibleDiskEntry(req, videoId, query);
+        if (diskResponse) return diskResponse;
 
         try {
-          const rec = await raceWithAbort(
-            this.resolver.resolveVideo(videoId, origin, { maxTier: missMaxTier }),
-            req.signal,
-          );
+          const rec = await this.resolveAfterMiss(req, videoId, origin, query);
           resolvedAfterMiss = true;
           target = findStreamTargetInRecord(rec, formatId, itag, expectedIdentity);
         } catch (err) {
@@ -175,6 +152,79 @@ export class VideoPlaybackRoute {
     }
 
     return Response.json({ error: "Missing video stream parameters" }, { status: 400 });
+  }
+
+  /**
+   * Serves an already-downloaded compatible file from disk without resolving the video.
+   * Persisted metadata (`formatId`, `clen`, `layout`, `rev`, `xtags`) is trusted so segments are
+   * not re-probed; a probed layout and a recovered MIME type are written onto the store's entry.
+   */
+  private serveCompatibleDiskEntry(req: Request, videoId: string, query: PlaybackQuery): Response | null {
+    const { formatId, itag, urlClen, urlLayout, urlRev, urlXtags } = query;
+    if (!formatId) return null;
+
+    const legacyKey = this.ephemeralStore.makeKey(videoId, formatId);
+    for (const diskEntry of this.ephemeralStore.findEntriesForVideo(videoId)) {
+      const fidMatches =
+        diskEntry.meta?.formatId === formatId ||
+        (!diskEntry.meta?.formatId && diskEntry.key === legacyKey);
+      if (!fidMatches) continue;
+      if (urlClen > 0 && diskEntry.size !== urlClen) continue;
+      if (urlRev && diskEntry.meta?.rev !== urlRev) continue;
+      if (urlXtags && diskEntry.meta?.xtags !== urlXtags) continue;
+      if (urlLayout) {
+        if (diskEntry.meta?.layout != null) {
+          if (diskEntry.meta.layout !== urlLayout) continue;
+        } else {
+          const probed = probeLocalFileDashRanges(
+            diskEntry.filePath,
+            diskEntry.mimeType,
+            MAX_DASH_HEADER_PROBE_BYTES,
+          );
+          const probedLayout = formatDashLayoutKey(probed);
+          diskEntry.meta = { ...(diskEntry.meta ?? {}), formatId, layout: probedLayout };
+          if (probedLayout !== urlLayout) continue;
+        }
+      }
+      // Recover accurate audio/webm MIME for legacy pre-sidecar WebM audio files
+      if (
+        !diskEntry.meta?.mimeType &&
+        diskEntry.filePath.endsWith(".webm") &&
+        KNOWN_WEBM_AUDIO_ITAGS.has(itag)
+      ) {
+        diskEntry.mimeType = "audio/webm";
+      }
+      return this.ephemeralStore.serveFile(diskEntry, req);
+    }
+    return null;
+  }
+
+  /**
+   * Resolves a video whose record is not cached, capped at the tier the request allows.
+   * Deliberately not `async`: concurrent requests share the resolver's in-flight resolution, and
+   * an async wrapper would add microtasks between it settling and the caller resuming.
+   */
+  private resolveAfterMiss(
+    req: Request,
+    videoId: string,
+    origin: string,
+    query: PlaybackQuery,
+  ): Promise<ResolvedVideoRecord> {
+    const { formatId, urlClen, expectedIdentity } = query;
+    // Apply far-seek / suffix / unsatisfiable range guardrails on cache miss so they NEVER
+    // trigger cold Tier 3 download from byte 0; also cap remote-issued fids to maxTier: 2.
+    const missRange = classifyRequestedRange(req, urlClen);
+    const isTier3DisallowedRange =
+      missRange.kind === "unsatisfiable" ||
+      missRange.kind === "indeterminate_suffix" ||
+      (missRange.kind === "offset" && missRange.start > MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES);
+    const isNonTier3IssuedUrl = Boolean(formatId && !formatId.startsWith("tier3-") && expectedIdentity);
+    const missMaxTier = isTier3DisallowedRange || isNonTier3IssuedUrl ? 2 : 3;
+
+    return raceWithAbort(
+      this.resolver.resolveVideo(videoId, origin, { maxTier: missMaxTier }),
+      req.signal,
+    );
   }
 
   private async serveTarget(
