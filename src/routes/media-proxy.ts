@@ -11,7 +11,8 @@ import {
   readBoundedResponseBytes,
   type FetchLike,
 } from "../net/ipv4-fetch.ts";
-import { getAbortError, raceWithAbort, sleepWithAbort } from "../net/abort.ts";
+import { getAbortError, sleepWithAbort } from "../net/abort.ts";
+import { runSharedCached, type SharedInflightEntry } from "./shared-inflight.ts";
 
 interface CachedBinary {
   status: number;
@@ -47,12 +48,6 @@ const MAX_THUMB_CACHE_BYTES = 64 * 1024 * 1024; // 64 MiB total RAM cap for thum
 const MAX_FEED_CACHE_BYTES = 32 * 1024 * 1024; // 32 MiB total RAM cap for RSS feed cache
 const MAX_SEMAPHORE_QUEUE_SIZE = 256;
 const SEMAPHORE_WAIT_TIMEOUT_MS = 15_000;
-
-interface SharedInflightEntry<T> {
-  promise: Promise<T>;
-  waiters: number;
-  controller: AbortController;
-}
 
 // Requests within one refresh arrive ~70 ms apart; a feed family idle this long starts a new refresh.
 const FEED_REFRESH_GAP_MS = 60_000;
@@ -170,77 +165,6 @@ export class MediaProxyRoutes {
       this.feedFamiliesSaveTimer = null;
     }
     this.flushFeedFamilies();
-  }
-
-  /**
-   * Single-flight cache compute with ref-counted live waiters:
-   * - Concurrent callers share one upstream work item.
-   * - If one caller aborts while others remain, the shared work stays alive.
-   * - If the LAST caller aborts, the shared AbortController aborts immediately,
-   *   cancelling queued semaphore waits and upstream fetches without starving live work.
-   */
-  private async runSharedCached<T>(
-    cache: TtlLruCache<string, T>,
-    inflightMap: Map<string, SharedInflightEntry<T>>,
-    cacheKey: string,
-    reqSignal: AbortSignal | undefined,
-    compute: (sharedSignal: AbortSignal) => Promise<{ value: T; ttlMs?: number; cache?: boolean }>,
-  ): Promise<T> {
-    const cached = cache.get(cacheKey);
-    if (cached !== undefined) return cached;
-    if (reqSignal?.aborted) {
-      throw getAbortError(reqSignal);
-    }
-
-    let entry = inflightMap.get(cacheKey);
-    if (!entry || entry.controller.signal.aborted) {
-      const controller = new AbortController();
-      const created: SharedInflightEntry<T> = {
-        waiters: 0,
-        controller,
-        promise: Promise.resolve(undefined as unknown as T),
-      };
-      created.promise = (async () => {
-        try {
-          const result = await compute(controller.signal);
-          if (result.cache !== false) {
-            cache.set(cacheKey, result.value, result.ttlMs);
-          }
-          return result.value;
-        } finally {
-          if (inflightMap.get(cacheKey) === created) {
-            inflightMap.delete(cacheKey);
-          }
-        }
-      })();
-      // Prevent unhandled rejection if last waiter detaches before rejection settles
-      created.promise.catch(() => {});
-      inflightMap.set(cacheKey, created);
-      entry = created;
-    }
-
-    const activeEntry = entry;
-    activeEntry.waiters++;
-    let detached = false;
-    const detach = () => {
-      if (detached) return;
-      detached = true;
-      reqSignal?.removeEventListener("abort", detach);
-      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
-      if (activeEntry.waiters === 0) {
-        activeEntry.controller.abort(new DOMException("All callers aborted", "AbortError"));
-        if (inflightMap.get(cacheKey) === activeEntry) {
-          inflightMap.delete(cacheKey);
-        }
-      }
-    };
-    reqSignal?.addEventListener("abort", detach, { once: true });
-
-    try {
-      return await raceWithAbort(activeEntry.promise, reqSignal);
-    } finally {
-      detach();
-    }
   }
 
   /**
@@ -923,7 +847,7 @@ export class MediaProxyRoutes {
     const paramKey = kind === "playlist" ? "playlist_id" : "channel_id";
     const upstreamUrl = `https://www.youtube.com/feeds/videos.xml?${paramKey}=${encodeURIComponent(id)}`;
 
-    return await this.runSharedCached(
+    return await runSharedCached(
       this.feedCache,
       this.feedInflight,
       `feed:${kind}:${id}`,
@@ -975,7 +899,7 @@ export class MediaProxyRoutes {
       return new Response(null, { status: 499 });
     }
     try {
-      const entry = await this.runSharedCached(
+      const entry = await runSharedCached(
         this.thumbCache,
         this.thumbInflight,
         cacheKey,
