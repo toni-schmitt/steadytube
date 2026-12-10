@@ -4,6 +4,8 @@ export interface CachedSearchSession {
   pages: Array<Array<Record<string, unknown>>>;
   lastResult: any;
   seenKeys?: Set<string>;
+  exhausted?: boolean;
+  consecutiveEmptyPages?: number;
   inflightContinuation?: Promise<void>;
 }
 

@@ -1622,6 +1622,119 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     }
   });
 
+  test("stops calling upstream for search and channel search sessions after three consecutive empty pages", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-search-exhaust-"));
+    let app: ReturnType<typeof createApp> | undefined;
+    try {
+      // Every upstream page fetch is logged as `${q}_g${generation}_p${page}`. Page 1 always has a
+      // video; later pages are empty unless listed in `videoPages`, and every page has a continuation.
+      const fetches: string[] = [];
+      const fetchesFor = (q: string) => fetches.filter((id) => id.startsWith(`${q}_`));
+      const videoPages: Record<string, number[]> = {
+        third: [4],
+        fourth: [5],
+        chsparse: [5],
+        chgap: [3, 6],
+      };
+      const generations = new Map<string, number>();
+      const makeVideoNode = (id: string) => ({
+        type: "Video",
+        id,
+        title: { text: id },
+        author: { name: "Chan", id: "UC1234567890123456789012" },
+        duration: { seconds: 60 },
+        view_count: { text: "1K views" },
+        published: { text: "1 day ago" },
+      });
+      const makeFeed = (q: string, gen: number, pageNum: number): any => {
+        const videos = pageNum === 1 || videoPages[q]?.includes(pageNum) ? [makeVideoNode(`${q}_g${gen}_p${pageNum}`)] : [];
+        return {
+          results: videos,
+          videos,
+          has_continuation: true,
+          async getContinuation() {
+            fetches.push(`${q}_g${gen}_p${pageNum + 1}`);
+            return makeFeed(q, gen, pageNum + 1);
+          },
+        };
+      };
+      const startFeed = (q: string) => {
+        const gen = (generations.get(q) ?? 0) + 1;
+        generations.set(q, gen);
+        fetches.push(`${q}_g${gen}_p1`);
+        return makeFeed(q, gen, 1);
+      };
+
+      app = createApp(makeTestConfig(tmpDir, false), {
+        logger: noopLogger,
+        innertube: {
+          async getClient() {
+            return {
+              async search(q: string) {
+                return startFeed(q);
+              },
+              async getChannel() {
+                return {
+                  metadata: { title: "Chan", external_id: "UC1234567890123456789012" },
+                  async search(q: string) {
+                    return startFeed(q);
+                  },
+                };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider,
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo() { throw new Error("unused"); },
+          async downloadFormat() { throw new Error("unused"); },
+        },
+      });
+      const videoIds = async (path: string) => {
+        const res = await app!.fetch(new Request(`http://127.0.0.1:8787${path}`));
+        expect(res.status).toBe(200);
+        return ((await res.json()) as any[]).map((v) => v.videoId);
+      };
+      const search = (q: string, page: number) => videoIds(`/api/v1/search?q=${q}&page=${page}`);
+      const chSearch = (q: string, page: number) =>
+        videoIds(`/api/v1/channels/UC1234567890123456789012/search?q=${q}&page=${page}`);
+
+      // 1) Search tries three continuation pages for one result page: a video on the third is found
+      expect(await search("third", 2)).toEqual(["third_g1_p4"]);
+      expect(fetchesFor("third")).toEqual(["third_g1_p1", "third_g1_p2", "third_g1_p3", "third_g1_p4"]);
+
+      // 2) Three empty continuation pages end the session: no fourth fetch, and later pages answer []
+      //    without calling upstream
+      expect(await search("fourth", 2)).toEqual([]);
+      expect(await search("fourth", 3)).toEqual([]);
+      expect(await search("fourth", 25)).toEqual([]);
+      expect(fetchesFor("fourth")).toEqual(["fourth_g1_p1", "fourth_g1_p2", "fourth_g1_p3", "fourth_g1_p4"]);
+
+      // 3) A page=1 refresh starts a new generation that pages again
+      expect(await search("fourth", 1)).toEqual(["fourth_g2_p1"]);
+      expect(await search("fourth", 2)).toEqual([]);
+      expect(fetchesFor("fourth").slice(4)).toEqual(["fourth_g2_p1", "fourth_g2_p2", "fourth_g2_p3", "fourth_g2_p4"]);
+
+      // 4) Channel search pages one continuation per result page, so three consecutive empty result
+      //    pages end its session, also when each comes from a separate request; the empty pages keep
+      //    their page numbers
+      expect(await chSearch("chsparse", 2)).toEqual([]);
+      expect(await chSearch("chsparse", 3)).toEqual([]);
+      expect(await chSearch("chsparse", 4)).toEqual([]);
+      expect(await chSearch("chsparse", 2)).toEqual([]);
+      expect(await chSearch("chsparse", 5)).toEqual([]);
+      expect(await chSearch("chsparse", 6)).toEqual([]);
+      expect(fetchesFor("chsparse")).toEqual(["chsparse_g1_p1", "chsparse_g1_p2", "chsparse_g1_p3", "chsparse_g1_p4"]);
+
+      // 5) A page with videos resets the count: empty, videos, empty, empty does not end the session
+      expect(await chSearch("chgap", 6)).toEqual(["chgap_g1_p6"]);
+    } finally {
+      app?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   test("media proxy enforces body timeout signals and rejects oversized RSS/image responses", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-media-bounds-"));
     try {
