@@ -812,14 +812,19 @@ describe("nextRedirectHop", () => {
 });
 
 describe("resolveIpv4 DNS lookups", () => {
+  const spies: { mockRestore(): void }[] = [];
+  const track = <T extends { mockRestore(): void }>(spy: T): T => {
+    spies.push(spy);
+    return spy;
+  };
   afterEach(() => {
-    mock.restore();
+    for (const spy of spies.splice(0)) spy.mockRestore();
     clearIpv4DnsCache();
   });
 
   test("falls back to dns.lookup when resolve4 fails and keeps only its IPv4 answers", async () => {
-    spyOn(dns, "resolve4").mockRejectedValue(new Error("queryA ENOTFOUND"));
-    const lookupSpy = spyOn(dns, "lookup").mockResolvedValue([
+    track(spyOn(dns, "resolve4").mockRejectedValue(new Error("queryA ENOTFOUND")));
+    const lookupSpy = track(spyOn(dns, "lookup")).mockResolvedValue([
       { address: "2001:db8::1", family: 6 },
       { address: "93.184.216.40", family: 4 },
       { address: "93.184.216.41", family: 4 },
@@ -832,8 +837,8 @@ describe("resolveIpv4 DNS lookups", () => {
   });
 
   test("rejects when the dns.lookup fallback finds no IPv4 address", async () => {
-    spyOn(dns, "resolve4").mockRejectedValue(new Error("queryA ENODATA"));
-    spyOn(dns, "lookup").mockResolvedValue([{ address: "2001:db8::1", family: 6 }] as never);
+    track(spyOn(dns, "resolve4").mockRejectedValue(new Error("queryA ENODATA")));
+    track(spyOn(dns, "lookup").mockResolvedValue([{ address: "2001:db8::1", family: 6 }] as never));
     clearIpv4DnsCache();
 
     await expect(resolveIpv4("ipv6-only.example")).rejects.toThrow(
@@ -843,10 +848,12 @@ describe("resolveIpv4 DNS lookups", () => {
 
   test("times out a DNS lookup that does not answer, and an abort ends it early", async () => {
     let answer!: (ips: string[]) => void;
-    spyOn(dns, "resolve4").mockImplementation((() =>
-      new Promise<string[]>((resolve) => {
-        answer = resolve;
-      })) as unknown as typeof dns.resolve4);
+    track(
+      spyOn(dns, "resolve4").mockImplementation((() =>
+        new Promise<string[]>((resolve) => {
+          answer = resolve;
+        })) as unknown as typeof dns.resolve4),
+    );
     clearIpv4DnsCache();
     try {
       await expect(settleWithin(ipv4Fetch("http://dns-hang.example/", { timeoutMs: 50 }), 1_000)).rejects.toThrow(
