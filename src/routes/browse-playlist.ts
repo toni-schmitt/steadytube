@@ -44,8 +44,10 @@ export class PlaylistRoutes {
         const authorId = String(info.author?.id || "");
         const totalCount = parseCompactNumber(info.total_items) || (pl.items?.length ?? 0);
 
+        // No owner fallback: a playlist can hold videos by other creators, whose cards must not
+        // link to the owner's channel.
         const initialVideos = (pl.items || [])
-          .map((v: unknown) => mapYoutubeiVideoNode(v, CACHE_ORIGIN, { author: authorName, authorId }))
+          .map((v: unknown) => mapYoutubeiVideoNode(v, CACHE_ORIGIN))
           .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
         const descText = textOf(info.description);
 
@@ -88,12 +90,7 @@ export class PlaylistRoutes {
         async (activeSession) => {
           const next: any = await activeSession.lastFeed.getContinuation();
           const more = (next.items || [])
-            .map((v: unknown) =>
-              mapYoutubeiVideoNode(v, CACHE_ORIGIN, {
-                author: activeSession.meta.author,
-                authorId: activeSession.meta.authorId,
-              }),
-            )
+            .map((v: unknown) => mapYoutubeiVideoNode(v, CACHE_ORIGIN))
             .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
           activeSession.lastFeed = next;
           if (more.length === 0) {

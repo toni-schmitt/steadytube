@@ -433,4 +433,72 @@ describe("LockupView mapping", () => {
     expect(mappedCh.videoCount).toBe(0);
     expect(mappedCh.description).toBe("I have made 200 videos for others");
   });
+
+  test("parses and maps raw YouTube LockupView(PLAYLIST) with creator, thumbnail and video count", () => {
+    const parsed = Parser.parseItem({
+      lockupViewModel: {
+        contentId: "PLlockup000000000001",
+        contentType: "LOCKUP_CONTENT_TYPE_PLAYLIST",
+        contentImage: {
+          collectionThumbnailViewModel: {
+            primaryThumbnail: {
+              thumbnailViewModel: {
+                image: {
+                  sources: [{ url: "https://i.ytimg.com/vi/first000001/hqdefault.jpg", width: 480, height: 270 }],
+                },
+                overlays: [
+                  {
+                    thumbnailOverlayBadgeViewModel: {
+                      thumbnailBadges: [{ thumbnailBadgeViewModel: { text: "12 videos" } }],
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+        metadata: {
+          lockupMetadataViewModel: {
+            title: { content: "Lockup Playlist" },
+            metadata: {
+              contentMetadataViewModel: {
+                metadataRows: [
+                  {
+                    metadataParts: [
+                      {
+                        text: {
+                          content: "Playlist Creator",
+                          commandRuns: [
+                            {
+                              startIndex: 0,
+                              length: 16,
+                              onTap: { innertubeCommand: { browseEndpoint: { browseId: "UCplaylistcreator0000001" } } },
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const mapped = mapSearchResultNode(parsed, "http://127.0.0.1:8787");
+    expect(mapped).toEqual({
+      type: "playlist",
+      title: "Lockup Playlist",
+      playlistId: "PLlockup000000000001",
+      playlistThumbnail: "http://127.0.0.1:8787/ggpht/vi/first000001/hqdefault.jpg",
+      author: "Playlist Creator",
+      authorId: "UCplaylistcreator0000001",
+      authorUrl: "/channel/UCplaylistcreator0000001",
+      authorVerified: false,
+      videoCount: 12,
+      videos: [],
+    });
+  });
 });

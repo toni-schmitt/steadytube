@@ -114,7 +114,7 @@ export function mapYoutubeiPlaylistCard(
     (Array.isArray(node.thumbnail_renderer?.thumbnail) && node.thumbnail_renderer.thumbnail[0]?.url) ||
     (node.first_videos?.[0]?.id ? `${origin}/vi/${node.first_videos[0].id}/mqdefault.jpg` : "");
 
-  let videoCount = parseCompactNumber(node.video_count || node.video_count_short);
+  let videoCount = parseCompactNumber(firstDisplayText(node.video_count, node.video_count_short));
   if (videoCount === 0 && Array.isArray(node.thumbnail_overlays)) {
     for (const ov of node.thumbnail_overlays) {
       const c = parseCompactNumber(ov?.text);
@@ -126,8 +126,8 @@ export function mapYoutubeiPlaylistCard(
   }
 
   const previewVideos: InvidiousPlaylistCard["videos"] = [];
-  if (Array.isArray(node.videos)) {
-    for (const v of node.videos) {
+  if (Array.isArray(node.first_videos)) {
+    for (const v of node.first_videos) {
       const vid = String(v?.id || "");
       if (!vid) continue;
       previewVideos.push({

@@ -132,6 +132,8 @@ function mapReelItemVideoNode(
   };
 }
 
+const PLAYLIST_NODE_TYPES = new Set(["Playlist", "CompactPlaylist", "GridPlaylist", "Mix", "CompactMix", "GridMix"]);
+
 // Standard Video / CompactVideo / GridVideo / PlaylistVideo / Movie
 function mapStandardVideoNode(
   node: Record<string, any>,
@@ -144,8 +146,7 @@ function mapStandardVideoNode(
   const title = textOf(node.title);
   const authorObj = node.author && typeof node.author === "object" ? node.author : null;
   const author =
-    textOf(authorObj?.name) ||
-    (typeof node.author === "string" ? node.author : "") ||
+    firstDisplayText(authorObj?.name, typeof node.author === "string" ? node.author : "") ||
     fallbackChannel?.author ||
     "";
   const authorId =
@@ -169,10 +170,9 @@ function mapStandardVideoNode(
   const upcomingTimestamp = Boolean(node.is_upcoming)
     ? parseScheduledTimeToUnixSec(node.upcoming ?? publishedText)
     : null;
-  // In youtubei.js v18, Video.is_live returns true whenever thumbnail_overlays has no time-status
-  // overlay — even for scheduled upcoming videos with future upcomingEventData.startTime.
-  // When a valid future schedule is present, require an explicit LIVE badge/overlay to treat it as live.
-  const hasExplicitLiveBadge =
+  // youtubei.js's `is_live` getters are not usable here: Video.is_live is true whenever the card has
+  // no time-status overlay (plain and upcoming videos included), and GridVideo has no getter at all.
+  const isLive =
     (Array.isArray(node.badges) &&
       node.badges.some((b: any) => {
         const style = String(b?.style || "").toUpperCase();
@@ -185,7 +185,6 @@ function mapStandardVideoNode(
           String(ov?.style || "").toUpperCase() === "LIVE" ||
           textOf(ov?.text).trim().toUpperCase() === "LIVE",
       ));
-  const isLive = upcomingTimestamp !== null ? hasExplicitLiveBadge : Boolean(node.is_live);
   const isUpcoming = !isLive && upcomingTimestamp !== null;
   const published = isUpcoming
     ? upcomingTimestamp!
@@ -231,5 +230,7 @@ export function mapYoutubeiVideoNode(
   if (nodeType === "ShortsLockupView") return mapShortsLockupVideoNode(node, origin, fallbackChannel);
   if (nodeType === "ReelItem") return mapReelItemVideoNode(node, origin, fallbackChannel);
   if (nodeType === "LockupView") return mapLockupVideoNode(node, origin, fallbackChannel);
+  // Watch-next feeds mix playlists and mixes in with videos; their ids are playlist ids, not video ids.
+  if (PLAYLIST_NODE_TYPES.has(nodeType)) return null;
   return mapStandardVideoNode(node, origin, fallbackChannel);
 }

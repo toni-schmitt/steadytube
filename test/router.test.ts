@@ -3878,7 +3878,7 @@ exec sleep 10
         author: { name: "List Owner", id: "UC1234567890123456789012" },
         thumbnails: [{ url: "https://i.ytimg.com/vi/plThumb0001/hqdefault.jpg" }],
         video_count: { text: "2 videos" },
-        videos: [
+        first_videos: [
           {
             id: "plPrev00001",
             title: { text: "Preview Video" },
