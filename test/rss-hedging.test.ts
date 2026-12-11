@@ -399,7 +399,7 @@ describe("RSS feed hedging", () => {
     }
   });
 
-  test("when the first attempt of three feeds in a row hangs, all three answer 200, the third hung attempt is aborted with a TimeoutError instead of an AbortError, and no persisted feed latency reaches 25 ms", async () => {
+  test("when the first attempt of three feeds in a row hangs, all three answer 200, the third hung attempt is aborted with a TimeoutError instead of an AbortError, and each feed's persisted latency stays below the 30 ms hedge delay", async () => {
     const rotDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-rot-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
@@ -426,6 +426,8 @@ describe("RSS feed hedging", () => {
               );
             });
           }
+          // A measurable latency, so a feed whose latency was not recorded fails the check below.
+          await Bun.sleep(5);
           return new Response("<feed>fast-hedge</feed>", { status: 200 });
         },
         fetchRawFn: async () => new Response("", { status: 404 }),
@@ -443,7 +445,8 @@ describe("RSS feed hedging", () => {
         },
       });
 
-      for (const id of ["UULF_HEDGEWIN1", "UULF_HEDGEWIN2", "UULF_HEDGEWIN3"]) {
+      const ids = ["UULF_HEDGEWIN1", "UULF_HEDGEWIN2", "UULF_HEDGEWIN3"];
+      for (const id of ids) {
         const res = await app.fetch(new Request(`http://127.0.0.1:8787/feed/playlist/${id}`));
         expect(res.status).toBe(200);
       }
@@ -453,8 +456,12 @@ describe("RSS feed hedging", () => {
       const persisted = JSON.parse(
         fs.readFileSync(path.join(rotDir, "rss-families.json"), "utf8"),
       ) as { families: Record<string, Array<{ id: string; slowMs?: number }>> };
-      for (const entry of persisted.families["UULF"] ?? []) {
-        expect(entry.slowMs ?? 0).toBeLessThan(25);
+      expect((persisted.families["UULF"] ?? []).map((e) => e.id)).toEqual(ids);
+      // Measured from the start of the winning hedge; counted from the first attempt, it would
+      // include the 30 ms hedge delay.
+      for (const entry of persisted.families["UULF"]!) {
+        expect(entry.slowMs).toBeGreaterThan(0);
+        expect(entry.slowMs!).toBeLessThan(30);
       }
     } finally {
       app?.stop();
