@@ -26,6 +26,7 @@ import {
 import { parseRangeBounds, type StreamTarget, type StreamTargetRemote } from "./stream-target.ts";
 import {
   BudgetExceededError,
+  LayoutMismatchError,
   type ProgressiveDownloadHandle,
   YtDlpError,
   type YtDlpRunner,
@@ -224,8 +225,7 @@ export async function runTier3Phase(
             progressiveAttemptDeps,
           );
         } catch (firstErr) {
-          const isLayoutErr =
-            firstErr instanceof Error && firstErr.name === "LayoutMismatchError";
+          const isLayoutErr = firstErr instanceof LayoutMismatchError;
           const isBudgetErr = firstErr instanceof BudgetExceededError;
           const isTimeoutErr = firstErr instanceof YtDlpError && firstErr.kind === "timeout";
           if (
@@ -267,7 +267,7 @@ export async function runTier3Phase(
 
         return handOffProgressiveDownload(ctx, handle, write, releasePermit, ytDlpSelector, deps);
       } catch (err) {
-        if (err instanceof Error && err.name === "LayoutMismatchError") {
+        if (err instanceof LayoutMismatchError) {
           deps.markNeedsMetadataRefresh(ctx.videoId, ctx.cacheFormatId, ctx.failedTarget);
         } else if (!deps.diskWork.isStopped()) {
           ctx.failedTarget.tier3CooldownUntil = Date.now() + 60_000;

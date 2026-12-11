@@ -20,7 +20,12 @@ import {
   type StreamTargetLocal,
   type StreamTargetProgressive,
 } from "./stream-target.ts";
-import type { ProgressiveDownloadHandle, YtDlpRunner } from "./ytdlp.ts";
+import {
+  IdleCancelledError,
+  type ProgressiveDownloadHandle,
+  SizeMismatchError,
+  type YtDlpRunner,
+} from "./ytdlp.ts";
 
 export interface Tier3RecoveryState {
   tier3Semaphore: Semaphore;
@@ -210,13 +215,13 @@ function settleFailedProgressiveDownload(
   deps: Tier3RecoveryDeps,
 ): void {
   const errMsg = err instanceof Error ? err.message : String(err);
-  const isIdleCancel = err instanceof Error && err.name === "IdleCancelledError";
+  const isIdleCancel = err instanceof IdleCancelledError;
   deps.logger.warn("Tier 3 progressive download terminated with error", {
     videoId: ctx.videoId,
     formatId: ctx.cacheFormatId,
     error: errMsg,
   });
-  if (err instanceof Error && err.name === "SizeMismatchError") {
+  if (err instanceof SizeMismatchError) {
     for (const binding of activeEntry.bindings) {
       deps.invalidateVideoIfTargetMatches(
         ctx.videoId,

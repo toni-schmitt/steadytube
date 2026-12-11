@@ -13,7 +13,7 @@ import {
   type StreamTargetRemote,
 } from "./stream-target.ts";
 import { withTimeoutNull } from "./with-timeout.ts";
-import type { ProgressiveDownloadHandle, YtDlpRunner } from "./ytdlp.ts";
+import { LayoutMismatchError, type ProgressiveDownloadHandle, type YtDlpRunner } from "./ytdlp.ts";
 
 export interface StartProgressiveRecoveryAttemptDeps {
   config: AppConfig;
@@ -200,11 +200,9 @@ export async function startProgressiveRecoveryAttempt(
         ctx.failedTarget.dashRanges,
       )
     ) {
-      const layoutErr = new Error(
+      throw new LayoutMismatchError(
         `Tier 3 progressive download DASH layout mismatched expected ${formatDashLayoutKey(ctx.failedTarget.dashRanges)}`,
       );
-      layoutErr.name = "LayoutMismatchError";
-      throw layoutErr;
     }
     return handle;
   } catch (err) {

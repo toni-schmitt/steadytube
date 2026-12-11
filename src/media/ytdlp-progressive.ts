@@ -11,6 +11,8 @@ import {
   buildYtDlpDownloadArgs,
   createRunnerStoppedError,
   createYtDlpExitError,
+  IdleCancelledError,
+  SizeMismatchError,
   YtDlpError,
 } from "./ytdlp-command.ts";
 import {
@@ -186,11 +188,11 @@ export async function startProgressiveDownload(
     // SizeMismatchError, and on a full cache the shared budget has no room beyond the expected
     // size, so every oversize also fails onStagingBytes
     if (opts.expectedSize > 0 && fileSize > opts.expectedSize) {
-      const mismatchErr = new Error(
-        `Tier 3 progressive download exceeded expected size (${fileSize} > ${opts.expectedSize})`,
+      terminateProc(
+        new SizeMismatchError(
+          `Tier 3 progressive download exceeded expected size (${fileSize} > ${opts.expectedSize})`,
+        ),
       );
-      mismatchErr.name = "SizeMismatchError";
-      terminateProc(mismatchErr);
       return;
     }
 
@@ -226,9 +228,7 @@ export async function startProgressiveDownload(
       return;
     }
     if (activeReaders === 0 && now - lastTouchedAt >= idleTimeoutMs) {
-      const idleErr = new Error(`Tier 3 progressive download idle for ${idleTimeoutMs}ms; cancelling`);
-      idleErr.name = "IdleCancelledError";
-      terminateProc(idleErr);
+      terminateProc(new IdleCancelledError(`Tier 3 progressive download idle for ${idleTimeoutMs}ms; cancelling`));
       return;
     }
     if (now - startedAt >= maxTotalTimeoutMs) {
@@ -277,11 +277,9 @@ export async function startProgressiveDownload(
       }
       // Ahead of the budget checks, for the same reason as in the poll
       if (opts.expectedSize > 0 && finalSize !== opts.expectedSize) {
-        const mismatchErr = new Error(
+        throw new SizeMismatchError(
           `Tier 3 progressive download size mismatch (expected ${opts.expectedSize}, got ${finalSize})`,
         );
-        mismatchErr.name = "SizeMismatchError";
-        throw mismatchErr;
       }
       if (opts.maxBytes > 0 && totalStagedBytes > opts.maxBytes) {
         throw new BudgetExceededError(
