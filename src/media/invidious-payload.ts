@@ -16,7 +16,9 @@ export function collectCaptions(ytInfo: YtDlpVideoInfo, hints: InnertubeMetaHint
     if (!map) return;
     for (const [lang, tracks] of Object.entries(map)) {
       if (!Array.isArray(tracks)) continue;
-      const vtt = tracks.find((t) => t.ext === "vtt" && t.url) || tracks.find((t) => t.url);
+      // The captions route serves every track as text/vtt, so a language without a WebVTT
+      // entry (such as yt-dlp's live_chat JSON) is left out.
+      const vtt = tracks.find((t) => t.ext === "vtt" && t.url);
       if (!vtt?.url) continue;
       const label = vtt.name || (isAuto ? `${lang} (auto-generated)` : lang);
       const key = `${lang}:${label}`;
