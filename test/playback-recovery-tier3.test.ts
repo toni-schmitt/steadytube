@@ -48,7 +48,6 @@ describe("Mid-playback recovery state machine", () => {
             mimeType: "audio/mp4",
             clen: 0,
             ...identity,
-            expireSec: 1_999_999_999,
             httpHeaders: {},
             tier: 1,
             resolvedBy: "innertube",

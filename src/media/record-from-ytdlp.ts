@@ -213,7 +213,6 @@ export async function buildResolvedFromYtDlp(
       lmt: meta.lmt,
       rev: revVal,
       xtags: meta.xtags,
-      expireSec: meta.expireSec,
       httpHeaders: fmt.http_headers || {},
       tier,
       resolvedBy: "ytdlp",
@@ -239,6 +238,9 @@ export async function buildResolvedFromYtDlp(
     const meta = extractUrlMeta(fmt.url, durationSec);
     const exactClen = meta.clen || Number(fmt.filesize || 0);
     const approxSize = exactClen || Number(fmt.filesize_approx || 0);
+    if (meta.expireSec < earliestExpireSec) {
+      earliestExpireSec = meta.expireSec;
+    }
     const revVal = computeRepresentationRev({ lmt: meta.lmt });
     const proxyUrl = buildProxyPlaybackUrl({
       origin,
@@ -279,7 +281,6 @@ export async function buildResolvedFromYtDlp(
       lmt: meta.lmt,
       rev: revVal,
       xtags: meta.xtags,
-      expireSec: meta.expireSec,
       httpHeaders: fmt.http_headers || {},
       tier,
       resolvedBy: "ytdlp",

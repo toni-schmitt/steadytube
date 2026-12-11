@@ -45,7 +45,6 @@ export interface StreamTargetRemote {
   rev?: string | null;
   /** Upstream xtags (e.g. audio track / DRC tags) if present */
   xtags?: string | null;
-  expireSec: number;
   httpHeaders: Record<string, string>;
   tier: 1 | 2;
   resolvedBy: "innertube" | "ytdlp";
