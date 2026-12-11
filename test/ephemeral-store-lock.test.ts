@@ -15,6 +15,7 @@ const refusal = (dir: string) => `Could not lock cache directory "${dir}"`;
 describe("EphemeralStore cache directory scan, lock and ownership", () => {
   test("scanExistingFiles removes orphaned .stage-* dirs and -FragN sidecars on startup", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-stage-scan-"));
+    let store: EphemeralStore | undefined;
     try {
       new EphemeralStore(tmpDir, 10_000, 60_000).close();
       const vidDir = path.join(tmpDir, "vidStage1");
@@ -23,12 +24,12 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       fs.writeFileSync(path.join(stageDir, "media.mp4-Frag1"), new Uint8Array(500));
       fs.writeFileSync(path.join(vidDir, "137.mp4-Frag2"), new Uint8Array(500));
 
-      const store = new EphemeralStore(tmpDir, 10_000, 60_000);
+      store = new EphemeralStore(tmpDir, 10_000, 60_000);
       expect(fs.existsSync(stageDir)).toBe(false);
       expect(fs.existsSync(path.join(vidDir, "137.mp4-Frag2"))).toBe(false);
       expect(store.getStats().fileCount).toBe(0);
-      store.close();
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -37,6 +38,7 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-foreign-stage-"));
     // A child stands in for the foreign owner: the parent PID is 0 when the tests run as PID 1 in a container
     const owner = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"]);
+    let store: EphemeralStore | undefined;
     try {
       new EphemeralStore(tmpDir, 10_000, 60_000).close();
       const liveStageDir = path.join(tmpDir, "vidForeign", `.stage-${owner.pid}-1-1`);
@@ -47,12 +49,12 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
         fs.writeFileSync(path.join(stageDir, "media.mp4"), new Uint8Array(500));
       }
 
-      const store = new EphemeralStore(tmpDir, 10_000, 60_000);
+      store = new EphemeralStore(tmpDir, 10_000, 60_000);
       expect(store.hasExclusiveLock()).toBe(true);
       expect(fs.existsSync(path.join(liveStageDir, "media.mp4"))).toBe(true);
       expect(fs.existsSync(deadStageDir)).toBe(false);
-      store.close();
     } finally {
+      store?.close();
       owner.kill();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -60,8 +62,10 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
 
   test("a second store on a locked cacheDir is refused and leaves the owner's files alone", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-lock-"));
+    let store1: EphemeralStore | undefined;
+    let store3: EphemeralStore | undefined;
     try {
-      const store1 = new EphemeralStore(tmpDir, 10_000, 60_000);
+      store1 = new EphemeralStore(tmpDir, 10_000, 60_000);
       const liveStage = path.join(tmpDir, "vidLive", ".stage-live-fixture");
       fs.mkdirSync(liveStage, { recursive: true });
       fs.writeFileSync(path.join(liveStage, "media.mp4"), new Uint8Array(128));
@@ -77,19 +81,22 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
 
       // After store1 closes and releases the lock, a new store cleans orphaned staging dirs
       store1.close();
-      const store3 = new EphemeralStore(tmpDir, 10_000, 60_000);
+      store3 = new EphemeralStore(tmpDir, 10_000, 60_000);
       expect(store3.hasExclusiveLock()).toBe(true);
       expect(fs.existsSync(liveStage)).toBe(false);
-      store3.close();
     } finally {
+      store3?.close();
+      store1?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("beginShutdown blocks new reservations but keeps the lock until close()", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-shutdown-lock-"));
+    let store: EphemeralStore | undefined;
+    let fresh: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 2000, 60_000);
+      store = new EphemeralStore(tmpDir, 2000, 60_000);
       expect(store.hasExclusiveLock()).toBe(true);
 
       store.beginShutdown();
@@ -101,10 +108,11 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       expect(() => new EphemeralStore(tmpDir, 2000, 60_000)).toThrow(refusal(tmpDir));
 
       store.close();
-      const fresh = new EphemeralStore(tmpDir, 2000, 60_000);
+      fresh = new EphemeralStore(tmpDir, 2000, 60_000);
       expect(fresh.hasExclusiveLock()).toBe(true);
-      fresh.close();
     } finally {
+      fresh?.close();
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -112,6 +120,7 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
   test("a store in another process keeps this process out until it exits", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-lock-process-"));
     const holder = await spawnLockHolder(tmpDir, 60_000);
+    let store: EphemeralStore | undefined;
     try {
       expect(() => new EphemeralStore(tmpDir, 10_000, 60_000)).toThrow(refusal(tmpDir));
       const waiting = new EphemeralStore(tmpDir, 10_000, 60_000, undefined, { deferScan: true });
@@ -121,10 +130,10 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
 
       holder.kill();
       await holder.exited;
-      const store = new EphemeralStore(tmpDir, 10_000, 60_000);
+      store = new EphemeralStore(tmpDir, 10_000, 60_000);
       expect(store.hasExclusiveLock()).toBe(true);
-      store.close();
     } finally {
+      store?.close();
       holder.kill();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -133,13 +142,14 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
   test("acquireLock waits for an exiting owner, as a restart does while the old process drains", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-lock-restart-"));
     const holder = await spawnLockHolder(tmpDir, 300);
+    let store: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 10_000, 60_000, undefined, { deferScan: true });
+      store = new EphemeralStore(tmpDir, 10_000, 60_000, undefined, { deferScan: true });
       store.acquireLock(5_000);
       expect(store.hasExclusiveLock()).toBe(true);
       store.initialize();
-      store.close();
     } finally {
+      store?.close();
       holder.kill();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -160,12 +170,13 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
 
   test("stale lockfile reclamation rejects live PIDs and takes over dead PIDs cleanly via atomic link", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-lock-stale-"));
+    let store: EphemeralStore | undefined;
     try {
       new EphemeralStore(tmpDir, 10_000, 60_000).close();
       const lockPath = path.join(tmpDir, ".steadytube.lock");
       // Write a dead-PID lockfile (PID 99999999 is non-existent)
       fs.writeFileSync(lockPath, JSON.stringify({ pid: 99999999, lockId: "dead-owner", ts: 1 }));
-      const store = new EphemeralStore(tmpDir, 10_000, 60_000);
+      store = new EphemeralStore(tmpDir, 10_000, 60_000);
       expect(store.hasExclusiveLock()).toBe(true);
       const lockBody = JSON.parse(fs.readFileSync(lockPath, "utf8")) as { pid: number; lockId: string };
       expect(lockBody.pid).toBe(process.pid);
@@ -173,14 +184,16 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       store.close();
       expect(fs.existsSync(lockPath)).toBe(false);
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test.skipIf(isRoot)("failed unlink keeps disk bytes accounted until subsequent cleanup removes the file", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-unlink-fail-"));
+    let store: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 2000, 60_000);
+      store = new EphemeralStore(tmpDir, 2000, 60_000);
       const p1 = store.getPathFor("vidLocked", "137", "mp4");
       fs.writeFileSync(p1, new Uint8Array(1200).fill(9));
       store.register("vidLocked", "137", p1, "video/mp4");
@@ -208,8 +221,8 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       expect(store.getStats().totalBytes).toBe(0);
       expect(store.reserveBytes("vidOther:137", 1500)).toBe(true);
       store.releaseReservation("vidOther:137");
-      store.close();
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -230,29 +243,33 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
 
   test("a second store in the same process is refused while the owner is open, even with a forged dead-PID lockfile", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-flock-theft-"));
+    let store1: EphemeralStore | undefined;
+    let store3: EphemeralStore | undefined;
     try {
       const lockDir = path.join(tmpDir, "lock-flock");
-      const store1 = new EphemeralStore(lockDir, 10_000, 60_000);
+      store1 = new EphemeralStore(lockDir, 10_000, 60_000);
       expect(store1.hasExclusiveLock()).toBe(true);
       const lockPath = path.join(lockDir, ".steadytube.lock");
       fs.writeFileSync(lockPath, JSON.stringify({ pid: 99999999, lockId: "forged-dead", ts: 1 }));
       expect(() => new EphemeralStore(lockDir, 10_000, 60_000)).toThrow(refusal(lockDir));
       store1.close();
       // Once store1 closes, store3 acquires immediately
-      const store3 = new EphemeralStore(lockDir, 10_000, 60_000);
+      store3 = new EphemeralStore(lockDir, 10_000, 60_000);
       expect(store3.hasExclusiveLock()).toBe(true);
-      store3.close();
     } finally {
+      store3?.close();
+      store1?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test.skipIf(isRoot)("failed eviction unlink inside reserveBytes stays budgeted until cleanup removes the file", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-evict-unlink-fail-"));
+    let storeEvict: EphemeralStore | undefined;
     try {
       // reserveBytes() re-reads retired bytes AFTER cleanup() fails to unlink an unpinned entry
       const evictDir = path.join(tmpDir, "evict-fail");
-      const storeEvict = new EphemeralStore(evictDir, 2000, 60_000);
+      storeEvict = new EphemeralStore(evictDir, 2000, 60_000);
       const stuckPath = storeEvict.getPathFor("vidStuck", "137", "mp4");
       fs.writeFileSync(stuckPath, new Uint8Array(1200).fill(7));
       storeEvict.register("vidStuck", "137", stuckPath, "video/mp4");
@@ -269,14 +286,15 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       storeEvict.cleanup();
       expect(storeEvict.reserveBytes("vidOther:137", 1000)).toBe(true);
       storeEvict.releaseReservation("vidOther:137");
-      storeEvict.close();
     } finally {
+      storeEvict?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test.skipIf(isRoot)("failed startup unlink of an expired file stays budgeted until cleanup removes it", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-startup-unlink-fail-"));
+    let storeStartup: EphemeralStore | null = null;
     try {
       // Failed startup unlink of an expired file stays accounted in totalBytes & blocks over-budget reserveBytes
       const startupDir = path.join(tmpDir, "startup-unlink-fail");
@@ -288,7 +306,6 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       const oldTime = new Date(Date.now() - 3600_000);
       fs.utimesSync(expiredPath, oldTime, oldTime);
       fs.chmodSync(expiredVidDir, 0o555);
-      let storeStartup: EphemeralStore | null = null;
       try {
         storeStartup = new EphemeralStore(startupDir, 2000, 60_000);
         expect(storeStartup.getStats().totalBytes).toBe(1200);
@@ -300,8 +317,8 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       expect(postClean.removedCount).toBe(1);
       expect(postClean.freedBytes).toBe(1200);
       expect(storeStartup!.getStats().totalBytes).toBe(0);
-      storeStartup!.close();
     } finally {
+      storeStartup?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -309,6 +326,7 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
   test.skipIf(isRoot)("startup scan skips an unreadable video directory and still scans the others", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-unreadable-dir-"));
     const unreadableDir = path.join(tmpDir, "vidLocked");
+    let store: EphemeralStore | undefined;
     try {
       new EphemeralStore(tmpDir, 10_000, 60_000).close();
       for (const videoId of ["vidA", "vidLocked", "vidZ"]) {
@@ -321,15 +339,15 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
 
       const warnings: string[] = [];
       const logger = { ...noopLogger, warn: (msg: string) => warnings.push(msg) };
-      const store = new EphemeralStore(tmpDir, 10_000, 60_000, logger);
+      store = new EphemeralStore(tmpDir, 10_000, 60_000, logger);
       expect(store.get("vidA", "137")).not.toBeNull();
       expect(store.get("vidZ", "137")).not.toBeNull();
       expect(store.getStats().fileCount).toBe(2);
       // The cleanup after a completed scan prunes empty video directories, whatever the listing order.
       expect(fs.existsSync(emptyDir)).toBe(false);
       expect(warnings).toContain("Skipping unreadable cache directory");
-      store.close();
     } finally {
+      store?.close();
       fs.chmodSync(unreadableDir, 0o755);
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -337,6 +355,7 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
 
   test("legacy WebM files without a sidecar mimeType infer audio/webm for audio formats", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-legacy-webm-mime-"));
+    let storeMime: EphemeralStore | undefined;
     try {
       // Legacy .webm files without sidecar mimeType infer audio/webm for audio itags / tier3-a-*
       const mimeDir = path.join(tmpDir, "legacy-webm-mime");
@@ -353,15 +372,15 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       fs.writeFileSync(path.join(vDir, "251-drc.webm"), new Uint8Array(100));
       fs.writeFileSync(path.join(vDir, "2510.webm"), new Uint8Array(100));
 
-      const storeMime = new EphemeralStore(mimeDir, 50_000, 60_000);
+      storeMime = new EphemeralStore(mimeDir, 50_000, 60_000);
       expect(storeMime.get("vidLegacy", "251")?.mimeType).toBe("audio/webm");
       expect(storeMime.get("vidLegacy", "tier3-a-251")?.mimeType).toBe("audio/webm");
       expect(storeMime.get("vidLegacy", "248")?.mimeType).toBe("video/webm");
       // Only the whole leading number counts as the itag
       expect(storeMime.get("vidLegacy", "251-drc")?.mimeType).toBe("audio/webm");
       expect(storeMime.get("vidLegacy", "2510")?.mimeType).toBe("video/webm");
-      storeMime.close();
     } finally {
+      storeMime?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -458,17 +477,22 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
 
   test("marks missing/empty explicit cacheDirs, adopts unmarked default cacheDirs, and ignores non-media files", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-ownership-rules-"));
+    let freshStore: EphemeralStore | undefined;
+    let reopened: EphemeralStore | undefined;
+    let dsStore: EphemeralStore | undefined;
+    let defaultStore: EphemeralStore | undefined;
+    let ownedStore: EphemeralStore | undefined;
     try {
       const oldTime = new Date(Date.now() - 2 * 3600_000);
 
       // 1) Missing explicit dir is created and marked, then accepted on restart
       const freshDir = path.join(tmpDir, "brand-new", "cache");
-      const freshStore = new EphemeralStore(freshDir, 10_000, 60_000);
+      freshStore = new EphemeralStore(freshDir, 10_000, 60_000);
       expect(fs.existsSync(path.join(freshDir, ".steadytube.cache-v1"))).toBe(true);
       expect(fs.statSync(path.join(freshDir, ".steadytube.cache-v1")).size).toBe(0);
       freshStore.close();
 
-      const reopened = new EphemeralStore(freshDir, 10_000, 60_000);
+      reopened = new EphemeralStore(freshDir, 10_000, 60_000);
       expect(reopened.hasExclusiveLock()).toBe(true);
       reopened.close();
 
@@ -476,7 +500,7 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       const dsStoreDir = path.join(tmpDir, "ds-store-only");
       fs.mkdirSync(dsStoreDir, { recursive: true });
       fs.writeFileSync(path.join(dsStoreDir, ".DS_Store"), "finder");
-      const dsStore = new EphemeralStore(dsStoreDir, 10_000, 60_000);
+      dsStore = new EphemeralStore(dsStoreDir, 10_000, 60_000);
       expect(fs.existsSync(path.join(dsStoreDir, ".steadytube.cache-v1"))).toBe(true);
       expect(fs.existsSync(path.join(dsStoreDir, ".DS_Store"))).toBe(true);
       dsStore.close();
@@ -497,7 +521,7 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       fs.utimesSync(expiredMedia, oldTime, oldTime);
       fs.writeFileSync(path.join(orphanStageDir, "media.mp4-Frag1"), new Uint8Array(64));
 
-      const defaultStore = new EphemeralStore(defaultDir, 50_000, 60_000, undefined, {
+      defaultStore = new EphemeralStore(defaultDir, 50_000, 60_000, undefined, {
         deferScan: true,
         adoptUnmarked: true,
       });
@@ -528,14 +552,18 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       fs.utimesSync(hiddenFile, oldTime, oldTime);
       fs.utimesSync(customWithMeta, oldTime, oldTime);
 
-      const ownedStore = new EphemeralStore(ownedDir, 50_000, 60_000);
+      ownedStore = new EphemeralStore(ownedDir, 50_000, 60_000);
       expect(fs.existsSync(nonMediaFile)).toBe(true);
       expect(fs.existsSync(hiddenFile)).toBe(true);
       expect(fs.existsSync(hiddenEmptyDir)).toBe(true);
       expect(ownedStore.get("vid1", "notes")).toBeNull();
       expect(fs.existsSync(customWithMeta)).toBe(false);
-      ownedStore.close();
     } finally {
+      ownedStore?.close();
+      defaultStore?.close();
+      dsStore?.close();
+      reopened?.close();
+      freshStore?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
