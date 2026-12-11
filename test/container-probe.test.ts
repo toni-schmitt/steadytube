@@ -1043,8 +1043,16 @@ describe("MP4 box headers and sidx on edge-case input", () => {
 
     expect(probe(sidx)).toEqual({ durationSec: 2 });
     expect(probe(makeSidxBox([100, 200], { version: 1 }))).toEqual({ durationSec: 2 });
-    // No version check: any version other than 0 is read with the version 1 layout.
-    expect(probe(makeSidxBox([100, 200], { version: 2 }))).toEqual({ durationSec: 2 });
+    // Versions other than 0 and 1 are rejected, as in hasValidGlobalMp4Sidx. Only the duration
+    // is lost: the track's other metadata is still returned.
+    const sidxV2 = makeSidxBox([100, 200], { version: 2 });
+    expect(probe(sidxV2)).toBeNull();
+    const tkhdBody = new Uint8Array(84); // version 0: width and height in 16.16 fixed point at 76 and 80
+    new DataView(tkhdBody.buffer).setUint32(76, 640 * 65536, false);
+    new DataView(tkhdBody.buffer).setUint32(80, 360 * 65536, false);
+    const trak = makeContainerBox("trak", makeContainerBox("tkhd", tkhdBody));
+    const moovWithTrack = makeContainerBox("moov", makeMvhd(1000, 0), trak);
+    expect(probeMp4TrackMetadata(writeFile(ftyp, moovWithTrack, sidxV2))).toEqual({ width: 640, height: 360 });
 
     expect(probe(toLargesizeBox(sidx))).toEqual({ durationSec: 2 });
     expect(probe(withDeclaredSize(sidx, 0))).toEqual({ durationSec: 2 });
@@ -1108,11 +1116,22 @@ describe("MP4 box headers and sidx on edge-case input", () => {
     }
   });
 
-  test("hasValidGlobalMp4Sidx stops after 250,000 top-level boxes; probeMp4TrackMetadata has no such cap", () => {
+  test("both top-level walks stop after 250,000 boxes", () => {
     expect(isGlobalSidx(valid, manyFreeBoxes(250_000 - 7))).toBe(true);
     expect(isGlobalSidx(valid, manyFreeBoxes(250_000 - 6))).toBe(false);
 
+    // probeMp4TrackMetadata stops walking and keeps what it found before the cap.
     const moovBox = makeContainerBox("moov", makeMvhd(1000, 12_500));
-    expect(probeMp4TrackMetadata(writeFile(ftyp, manyFreeBoxes(250_000), moovBox))).toEqual({ durationSec: 12.5 });
+    const probe = (...parts: Uint8Array[]) => probeMp4TrackMetadata(writeFile(...parts));
+    expect(probe(ftyp, manyFreeBoxes(250_000 - 2), moovBox)).toEqual({ durationSec: 12.5 });
+    expect(probe(ftyp, manyFreeBoxes(250_000 - 1), moovBox)).toBeNull();
+    const moovWithoutDuration = makeContainerBox("moov", makeMvhd(1000, 0));
+    // The sidx is box 250,000 and the cap is reached at the box after it.
+    const pastSidx = makeMp4Box("free", 0);
+    expect(probe(ftyp, moovWithoutDuration, manyFreeBoxes(250_000 - 3), makeSidxBox([100, 200]), pastSidx)).toEqual({
+      durationSec: 2,
+    });
+    expect(probe(ftyp, moovWithoutDuration, manyFreeBoxes(250_000 - 2), makeSidxBox([100, 200]))).toBeNull();
+    expect(probe(ftyp, moovBox, manyFreeBoxes(250_000))).toEqual({ durationSec: 12.5 });
   });
 });
