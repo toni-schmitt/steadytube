@@ -22,8 +22,4 @@ export class ContinuationStore<T = unknown> {
   get(token: string): T | undefined {
     return this.cache.get(token);
   }
-
-  delete(token: string): void {
-    this.cache.delete(token);
-  }
 }

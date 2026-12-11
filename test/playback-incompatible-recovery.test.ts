@@ -147,7 +147,6 @@ describe("Mid-playback recovery state machine", () => {
             },
           };
         },
-        reset() {},
       } as unknown as AnonymousInnertubeProvider;
 
       const ytDlpB: YtDlpRunner = {
@@ -288,7 +287,6 @@ describe("Mid-playback recovery state machine", () => {
             },
           };
         },
-        reset() {},
       } as unknown as AnonymousInnertubeProvider;
 
       const ytDlpM6: YtDlpRunner = {
@@ -421,7 +419,6 @@ describe("Mid-playback recovery state machine", () => {
             },
           };
         },
-        reset() {},
       } as unknown as AnonymousInnertubeProvider;
 
       appM9 = createApp(makeTestConfig(tmpDir, { authEnabled: true }), {
