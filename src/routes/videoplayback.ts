@@ -106,8 +106,8 @@ export class VideoPlaybackRoute {
       if (!VALID_VIDEO_ID_RE.test(videoId)) {
         return Response.json({ error: "Invalid video id" }, { status: 400 });
       }
-      // Every playback URL this server issues carries `fid`. Without it the request names no
-      // format, so resolving the video would only end in a miss.
+      // Every playback URL this server issues carries `fid`. A request without one is refused
+      // before any lookup: resolving a video for a URL the server never issued costs extractions.
       if (!formatId) {
         return Response.json({ error: "Missing fid" }, { status: 400 });
       }
