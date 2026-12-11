@@ -14,6 +14,15 @@ const ffmpegBin =
   Bun.which("ffmpeg") ||
   (fs.existsSync("/opt/homebrew/bin/ffmpeg") ? "/opt/homebrew/bin/ffmpeg" : null);
 
+// Fails the test with ffmpeg's stderr when a call exits non-zero, so the assertions never run
+// against a file that ffmpeg did not write.
+function runFfmpeg(ffmpeg: string, args: string[]): void {
+  const proc = Bun.spawnSync([ffmpeg, "-y", ...args]);
+  if (proc.exitCode !== 0) {
+    throw new Error(`ffmpeg ${args.join(" ")} exited with ${proc.exitCode}:\n${proc.stderr.toString()}`);
+  }
+}
+
 describe("container-probe on files remuxed by a real ffmpeg", () => {
   test.skipIf(!ffmpegBin)("hasValidGlobalMp4Sidx rejects an ffmpeg +dash remux without global_sidx and accepts one with it, whose ranges, track metadata and range digest probe correctly", () => {
     if (!ffmpegBin) throw new Error("test.skipIf skips this test when ffmpeg is missing");
@@ -23,9 +32,7 @@ describe("container-probe on files remuxed by a real ffmpeg", () => {
       const badRemux = path.join(tmpDir, "bad-remux.mp4");
       const goodRemux = path.join(tmpDir, "good-remux.mp4");
 
-      const gen = Bun.spawnSync([
-        ffmpegBin,
-        "-y",
+      runFfmpeg(ffmpegBin, [
         "-f",
         "lavfi",
         "-i",
@@ -38,50 +45,46 @@ describe("container-probe on files remuxed by a real ffmpeg", () => {
         "yuv420p",
         srcMp4,
       ]);
-      if (gen.exitCode === 0) {
-        Bun.spawnSync([
-          ffmpegBin,
-          "-y",
-          "-i",
-          srcMp4,
-          "-c",
-          "copy",
-          "-movflags",
-          "+dash+frag_keyframe+empty_moov+default_base_moof",
-          "-f",
-          "mp4",
-          badRemux,
-        ]);
-        Bun.spawnSync([
-          ffmpegBin,
-          "-y",
-          "-i",
-          srcMp4,
-          "-c",
-          "copy",
-          "-movflags",
-          "+dash+global_sidx+frag_keyframe+empty_moov+default_base_moof",
-          "-f",
-          "mp4",
-          goodRemux,
-        ]);
-        expect(hasValidGlobalMp4Sidx(badRemux)).toBe(false);
-        expect(hasValidGlobalMp4Sidx(goodRemux)).toBe(true);
-        const probedRanges = probeLocalFileDashRanges(goodRemux, "video/mp4");
-        expect(probedRanges).not.toBeNull();
-        const probedMeta = probeMp4TrackMetadata(goodRemux);
-        expect(probedMeta).not.toBeNull();
-        expect(probedMeta!.codec).toMatch(/^avc1\./);
-        expect(probedMeta!.width).toBe(160);
-        expect(probedMeta!.height).toBe(90);
-        expect(probedMeta!.durationSec).toBeGreaterThan(2);
-        expect(probedMeta!.durationSec).toBeLessThan(3.5);
-        // Verify SHA-256 range helper
-        const fileBytes = fs.readFileSync(goodRemux);
-        expect(computeFileRangeSha256(goodRemux, 0, probedRanges!.initEnd)).toBe(
-          sha256Hex(fileBytes.subarray(0, probedRanges!.initEnd + 1)),
-        );
-      }
+      runFfmpeg(ffmpegBin, [
+        "-i",
+        srcMp4,
+        "-c",
+        "copy",
+        "-movflags",
+        "+dash+frag_keyframe+empty_moov+default_base_moof",
+        "-f",
+        "mp4",
+        badRemux,
+      ]);
+      runFfmpeg(ffmpegBin, [
+        "-i",
+        srcMp4,
+        "-c",
+        "copy",
+        "-movflags",
+        "+dash+global_sidx+frag_keyframe+empty_moov+default_base_moof",
+        "-f",
+        "mp4",
+        goodRemux,
+      ]);
+      // hasValidGlobalMp4Sidx is false for a missing or empty file as well.
+      expect(fs.statSync(badRemux).size).toBeGreaterThan(0);
+      expect(hasValidGlobalMp4Sidx(badRemux)).toBe(false);
+      expect(hasValidGlobalMp4Sidx(goodRemux)).toBe(true);
+      const probedRanges = probeLocalFileDashRanges(goodRemux, "video/mp4");
+      expect(probedRanges).not.toBeNull();
+      const probedMeta = probeMp4TrackMetadata(goodRemux);
+      expect(probedMeta).not.toBeNull();
+      expect(probedMeta!.codec).toMatch(/^avc1\./);
+      expect(probedMeta!.width).toBe(160);
+      expect(probedMeta!.height).toBe(90);
+      expect(probedMeta!.durationSec).toBeGreaterThan(2);
+      expect(probedMeta!.durationSec).toBeLessThan(3.5);
+      // Verify SHA-256 range helper
+      const fileBytes = fs.readFileSync(goodRemux);
+      expect(computeFileRangeSha256(goodRemux, 0, probedRanges!.initEnd)).toBe(
+        sha256Hex(fileBytes.subarray(0, probedRanges!.initEnd + 1)),
+      );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
