@@ -21,6 +21,9 @@ import {
   makeSidxBox,
 } from "./helpers/media-bytes.ts";
 
+// Root ignores file permissions, so a mode-000 file cannot make open fail.
+const isRoot = process.getuid?.() === 0;
+
 describe("container-probe", () => {
   test("parses MP4 ftyp + moov + sidx ranges accurately", () => {
     const ftyp = makeMp4Box("ftyp", 20); // 28 bytes (0..27)
@@ -112,6 +115,29 @@ describe("container-probe", () => {
       expect(ranges!.init).toBe("0-235");
       expect(ranges!.index).toBe("236-303");
     } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("probeLocalFileDashRanges returns null for a missing file", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-probe-missing-"));
+    try {
+      expect(probeLocalFileDashRanges(path.join(tmpDir, "missing.mp4"), "video/mp4")).toBeNull();
+      expect(probeLocalFileDashRanges(path.join(tmpDir, "missing.webm"), "video/webm")).toBeNull();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(isRoot)("probeLocalFileDashRanges still throws when an existing file cannot be opened", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-probe-noperm-"));
+    const filePath = path.join(tmpDir, "noperm.mp4");
+    fs.writeFileSync(filePath, concatBytes(makeMp4Box("ftyp", 20), makeMp4Box("moov", 200)));
+    fs.chmodSync(filePath, 0o000);
+    try {
+      expect(() => probeLocalFileDashRanges(filePath, "video/mp4")).toThrow(/EACCES/);
+    } finally {
+      fs.chmodSync(filePath, 0o644);
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

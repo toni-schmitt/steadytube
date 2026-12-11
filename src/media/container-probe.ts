@@ -42,7 +42,17 @@ export function probeLocalFileDashRanges(
   maxHeaderReadBytes = 65536,
   knownCuesOffset?: number,
 ): DashByteRanges | null {
-  const fd = fs.openSync(filePath, "r");
+  // Cleanup can delete a cache entry between its lookup and this probe, and the playback route
+  // must then skip the entry instead of failing the request. Every other error still throws:
+  // recovery callers treat null as a layout mismatch, but retry or fall back on a thrown error.
+  let fd: number;
+  try {
+    fd = fs.openSync(filePath, "r");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+
   try {
     const stat = fs.fstatSync(fd);
     const cap = Math.max(65536, Math.min(maxHeaderReadBytes, MAX_DASH_HEADER_PROBE_BYTES));
