@@ -28,14 +28,17 @@ describe("EphemeralStore & HTTP Range parsing", () => {
 
   test("rejects path traversal segments and enforces baseDir containment", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-ephem-path-"));
-    const store = new EphemeralStore(tmpDir, 2500, 60_000);
     try {
-      expect(() => store.getPathFor("../../../etc", "137", "mp4")).toThrow();
-      expect(() => store.getPathFor("..", "137", "mp4")).toThrow();
-      const safe = store.getPathFor("abc123XYZ99", "140-drc", "m4a");
-      expect(safe.startsWith(path.resolve(tmpDir) + path.sep)).toBe(true);
+      const store = new EphemeralStore(tmpDir, 2500, 60_000);
+      try {
+        expect(() => store.getPathFor("../../../etc", "137", "mp4")).toThrow();
+        expect(() => store.getPathFor("..", "137", "mp4")).toThrow();
+        const safe = store.getPathFor("abc123XYZ99", "140-drc", "m4a");
+        expect(safe.startsWith(path.resolve(tmpDir) + path.sep)).toBe(true);
+      } finally {
+        store.close();
+      }
     } finally {
-      store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -420,33 +423,36 @@ describe("EphemeralStore & HTTP Range parsing", () => {
 
   test("unpinned different-path register unlinks previous file and refuses re-registering a retired path", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-replace-"));
-    const store = new EphemeralStore(tmpDir, 50_000, 60_000);
     try {
-      const pMp4 = store.getPathFor("vidSwap", "137", "mp4");
-      const pWebm = store.getPathFor("vidSwap", "137", "webm");
-      fs.writeFileSync(pMp4, new Uint8Array(500).fill(1));
-      store.register("vidSwap", "137", pMp4, "video/mp4", { layout: "0-9_10-19" });
-      expect(fs.existsSync(pMp4)).toBe(true);
-      expect(fs.existsSync(`${pMp4}.meta.json`)).toBe(true);
+      const store = new EphemeralStore(tmpDir, 50_000, 60_000);
+      try {
+        const pMp4 = store.getPathFor("vidSwap", "137", "mp4");
+        const pWebm = store.getPathFor("vidSwap", "137", "webm");
+        fs.writeFileSync(pMp4, new Uint8Array(500).fill(1));
+        store.register("vidSwap", "137", pMp4, "video/mp4", { layout: "0-9_10-19" });
+        expect(fs.existsSync(pMp4)).toBe(true);
+        expect(fs.existsSync(`${pMp4}.meta.json`)).toBe(true);
 
-      // Replacing unpinned entry with a different path must unlink the previous file & sidecar
-      fs.writeFileSync(pWebm, new Uint8Array(600).fill(2));
-      const next = store.register("vidSwap", "137", pWebm, "video/webm", { layout: "0-19_20-29" });
-      expect(fs.existsSync(pMp4)).toBe(false);
-      expect(fs.existsSync(`${pMp4}.meta.json`)).toBe(false);
-      expect(fs.existsSync(pWebm)).toBe(true);
+        // Replacing unpinned entry with a different path must unlink the previous file & sidecar
+        fs.writeFileSync(pWebm, new Uint8Array(600).fill(2));
+        const next = store.register("vidSwap", "137", pWebm, "video/webm", { layout: "0-19_20-29" });
+        expect(fs.existsSync(pMp4)).toBe(false);
+        expect(fs.existsSync(`${pMp4}.meta.json`)).toBe(false);
+        expect(fs.existsSync(pWebm)).toBe(true);
 
-      // While pinned & retired via delete(), re-registering the retired path MUST throw
-      const res = store.serveFile(next, new Request("http://127.0.0.1/videoplayback"));
-      expect(res.status).toBe(200);
-      store.delete("vidSwap", "137");
-      expect(store.isRetired(next.key, pWebm)).toBe(true);
-      expect(() => store.register("vidSwap", "137", pWebm, "video/webm")).toThrow(/retired/i);
+        // While pinned & retired via delete(), re-registering the retired path MUST throw
+        const res = store.serveFile(next, new Request("http://127.0.0.1/videoplayback"));
+        expect(res.status).toBe(200);
+        store.delete("vidSwap", "137");
+        expect(store.isRetired(next.key, pWebm)).toBe(true);
+        expect(() => store.register("vidSwap", "137", pWebm, "video/webm")).toThrow(/retired/i);
 
-      await res.arrayBuffer();
-      expect(fs.existsSync(pWebm)).toBe(false);
+        await res.arrayBuffer();
+        expect(fs.existsSync(pWebm)).toBe(false);
+      } finally {
+        store.close();
+      }
     } finally {
-      store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
