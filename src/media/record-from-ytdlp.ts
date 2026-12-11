@@ -63,7 +63,8 @@ export async function buildResolvedFromYtDlp(
   // slot would let a probe that starts just before it run on for its own request timeouts. It
   // aborts with an AbortError, not a TimeoutError: the IPv4 fetch counts a timeout against the
   // host's address, and a probe cut short by this budget says nothing about that address.
-  const probeDeadline = Date.now() + 15_000;
+  // The timer is the only deadline: after the machine sleeps, the wall clock has moved on while
+  // timers have not, so a Date.now() check would skip probes the budget still allows.
   const probeDeadlineController = new AbortController();
   const probeDeadlineTimer = setTimeout(() => probeDeadlineController.abort(), 15_000);
   probeDeadlineTimer.unref?.();
@@ -104,27 +105,23 @@ export async function buildResolvedFromYtDlp(
         ? itagHint
         : null);
 
-    if (!ranges && fmt.url && Date.now() < probeDeadline) {
-      const remainingMs = probeDeadline - Date.now();
-      if (remainingMs > 500) {
-        try {
-          ranges = await deps.probeSemaphore.run(async () => {
-            if (Date.now() >= probeDeadline) return null;
-            try {
-              return await probeRemoteDashRanges(
-                fmt.url!,
-                mimeType,
-                deps.fetchRaw,
-                fmt.http_headers,
-                probeDeadlineController.signal,
-              );
-            } catch {
-              return null;
-            }
-          }, remainingMs, probeDeadlineController.signal);
-        } catch {
-          ranges = null;
-        }
+    if (!ranges && fmt.url) {
+      try {
+        ranges = await deps.probeSemaphore.run(async () => {
+          try {
+            return await probeRemoteDashRanges(
+              fmt.url!,
+              mimeType,
+              deps.fetchRaw,
+              fmt.http_headers,
+              probeDeadlineController.signal,
+            );
+          } catch {
+            return null;
+          }
+        }, undefined, probeDeadlineController.signal);
+      } catch {
+        ranges = null;
       }
     }
 
