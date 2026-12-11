@@ -339,7 +339,7 @@ describe("Tier 3 recovery after a fresh yt-dlp lookup", () => {
     }
   });
 
-  test("a format dropped from the direct record because its range probe got 403 still matches the yt-dlp listing and is served through Tier 3", async () => {
+  test("after a playback 403, recovery downloads the DASH format once through Tier 3 and serves 206", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-selector-e-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {

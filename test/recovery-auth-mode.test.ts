@@ -81,7 +81,7 @@ describe("Tier 3 recovery auth mode", () => {
     }
   });
 
-  test("when the anonymous download fails after the signed-in refresh did not confirm the selector, the request gets 503 without a signed-in download", async () => {
+  test("a failed anonymous download of the selector gets 503 without a signed-in download", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-selector-f2-"));
     let app2: ReturnType<typeof createApp> | undefined;
     try {
@@ -149,7 +149,7 @@ describe("Tier 3 recovery auth mode", () => {
     }
   });
 
-  test("when the anonymous refresh misses and the signed-in refresh confirms the selector, Tier 3 downloads signed in", async () => {
+  test("when the signed-in listing matches the selector, Tier 3 downloads signed in and serves 206", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-selector-g-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
@@ -363,7 +363,7 @@ describe("Tier 3 recovery auth mode", () => {
     }
   });
 
-  test("when the signed-in download of a verified selector fails, recovery verifies the selector anonymously and serves the anonymous download", async () => {
+  test("a failed signed-in download is retried anonymously, and the request gets 206", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-selector-j-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
