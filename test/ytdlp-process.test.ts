@@ -455,6 +455,36 @@ exec sleep 5`,
   // Every wait in these and the abort test is short enough that, with all of them timing out, the
   // test still restores the clock and drains its child well within Bun's 5-second test deadline.
   // A test cut off by that deadline would run its finally block late, while the next test runs.
+  // The clock tests share one budget across their waits: each wait ends as soon as its condition
+  // holds, so a slow machine uses more of the budget without failing a single fixed window.
+  const CLOCK_TEST_WAIT_BUDGET_MS = 3_000;
+
+  // Real time left of a wait budget; Date.now() is pinned in these tests, performance.now() is not.
+  function makeWaitBudget(totalMs: number): () => number {
+    const start = performance.now();
+    return () => Math.max(1, totalMs - (performance.now() - start));
+  }
+
+  async function waitUntil(condition: () => boolean, timeoutMs: number): Promise<boolean> {
+    const deadline = performance.now() + timeoutMs;
+    while (!condition()) {
+      if (performance.now() >= deadline) return false;
+      await Bun.sleep(5);
+    }
+    return true;
+  }
+
+  // Counts the poll's ticks: each tick lists the staging directory once to measure its bytes.
+  function countPollTicks(stagingDir: string) {
+    const realReaddirSync = fs.readdirSync;
+    let ticks = 0;
+    const spy = spyOn(fs, "readdirSync").mockImplementation(((dirPath: fs.PathLike, ...rest: unknown[]) => {
+      if (String(dirPath) === stagingDir) ticks++;
+      return (realReaddirSync as (...args: unknown[]) => unknown)(dirPath, ...rest);
+    }) as typeof fs.readdirSync);
+    return { count: () => ticks, restore: () => spy.mockRestore() };
+  }
+
   // Cancels the download and waits up to 500 ms for its process to exit
   async function cancelAndDrain(handle: ProgressiveDownloadHandle | undefined) {
     handle?.cancel("Test finished");
@@ -475,6 +505,8 @@ exec sleep 5`,
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-stall-"));
     const goFile = path.join(tmpRoot, "go");
     let handle: ProgressiveDownloadHandle | undefined;
+    let pollTicks: ReturnType<typeof countPollTicks> | undefined;
+    const remainingMs = makeWaitBudget(CLOCK_TEST_WAIT_BUDGET_MS);
     const t0 = Date.now();
     setSystemTime(new Date(t0));
     try {
@@ -493,25 +525,29 @@ exec sleep 5`,
           maxTotalTimeoutMs: 60_000,
         },
       );
-      await handle.waitForBytes(100, undefined, 750);
+      pollTicks = countPollTicks(path.dirname(handle.getReadablePath()));
+      await handle.waitForBytes(100, undefined, remainingMs());
       setSystemTime(new Date(t0 + 900));
       fs.writeFileSync(goFile, "");
-      await handle.waitForBytes(200, undefined, 750);
+      await handle.waitForBytes(200, undefined, remainingMs());
 
-      // 1.5 s after the start, but only 0.6 s after the last growth
+      // 1.5 s after the start, but only 0.6 s after the last growth. A tick that starts after the
+      // clock step reads the new time, so one tick is enough to know the poll did not fail.
       setSystemTime(new Date(t0 + 1_500));
-      await Bun.sleep(150);
+      const ticksBefore = pollTicks.count();
+      expect(await waitUntil(() => pollTicks!.count() > ticksBefore, remainingMs())).toBe(true);
       expect(handle.getStatus()).toBe("downloading");
 
       setSystemTime(new Date(t0 + 1_900));
       const err = await Promise.race([
         handle.done.catch((e) => e),
-        Bun.sleep(750).then(() => "still running"),
+        Bun.sleep(remainingMs()).then(() => "still running"),
       ]);
       expect(err).toBeInstanceOf(YtDlpError);
       expect(err).toMatchObject({ kind: "timeout", message: expect.stringContaining("stalled") });
     } finally {
       setSystemTime();
+      pollTicks?.restore();
       await cancelAndDrain(handle);
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
@@ -521,6 +557,7 @@ exec sleep 5`,
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-max-duration-"));
     const goFile = path.join(tmpRoot, "go");
     let handle: ProgressiveDownloadHandle | undefined;
+    const remainingMs = makeWaitBudget(CLOCK_TEST_WAIT_BUDGET_MS);
     const t0 = Date.now();
     setSystemTime(new Date(t0));
     try {
@@ -539,16 +576,16 @@ exec sleep 5`,
           maxTotalTimeoutMs: 1_000,
         },
       );
-      await handle.waitForBytes(100, undefined, 750);
+      await handle.waitForBytes(100, undefined, remainingMs());
       setSystemTime(new Date(t0 + 900));
       fs.writeFileSync(goFile, "");
-      await handle.waitForBytes(200, undefined, 750);
+      await handle.waitForBytes(200, undefined, remainingMs());
 
       // 1 s after the start, only 0.1 s after the last growth
       setSystemTime(new Date(t0 + 1_000));
       const err = await Promise.race([
         handle.done.catch((e) => e),
-        Bun.sleep(750).then(() => "still running"),
+        Bun.sleep(remainingMs()).then(() => "still running"),
       ]);
       expect(err).toBeInstanceOf(YtDlpError);
       expect(err).toMatchObject({ kind: "timeout", message: expect.stringContaining("max duration") });
