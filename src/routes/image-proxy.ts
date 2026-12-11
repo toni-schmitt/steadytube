@@ -102,57 +102,7 @@ export class ImageProxyRoutes {
         reqSignal,
         async (sharedSignal) => {
           return await this.thumbSemaphore.run(
-            async () => {
-              let lastStatus = 404;
-              let lastType = "image/jpeg";
-              let lastBytes = new Uint8Array(0);
-
-              const maxProxyImageBytes = Math.max(
-                this.config.thumbnails.maxEntryBytes,
-                MIN_MAX_IMAGE_PROXY_BYTES,
-              );
-
-              for (const url of candidateUrls) {
-                if (sharedSignal.aborted) {
-                  throw getAbortError(sharedSignal);
-                }
-                const attemptSignal = AbortSignal.any([
-                  sharedSignal,
-                  AbortSignal.timeout(UPSTREAM_PROXY_TIMEOUT_MS),
-                ]);
-                const res = await this.fetchRawFn(url, {
-                  method: "GET",
-                  timeoutMs: UPSTREAM_PROXY_TIMEOUT_MS,
-                  signal: attemptSignal,
-                  httpsOnly: true,
-                  publicIpv4Only: true,
-                  allowedHost: (h) => ALLOWED_IMAGE_HOST.test(h),
-                  headers: {
-                    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
-                    Accept: "image/webp,image/apng,image/*,*/*;q=0.8",
-                  },
-                });
-                lastStatus = res.status;
-                lastType = res.headers.get("content-type") || "image/jpeg";
-                if (res.ok) {
-                  lastBytes = await readBoundedResponseBytes(res, maxProxyImageBytes);
-                  const shouldCache = lastBytes.byteLength <= this.config.thumbnails.maxEntryBytes;
-                  return {
-                    value: { status: 200, contentType: lastType, body: lastBytes },
-                    ttlMs: this.config.thumbnails.cacheTtlSec * 1000,
-                    cache: shouldCache,
-                  };
-                }
-                await res.body?.cancel().catch(() => {});
-                if (res.status !== 404) break;
-              }
-
-              return {
-                value: { status: lastStatus, contentType: lastType, body: new Uint8Array(0) },
-                ttlMs: 60_000,
-                cache: lastStatus === 404,
-              };
-            },
+            () => this.fetchImageCandidates(candidateUrls, sharedSignal),
             SEMAPHORE_WAIT_TIMEOUT_MS,
             sharedSignal,
           );
@@ -185,5 +135,64 @@ export class ImageProxyRoutes {
       });
       return new Response(null, { status: 502 });
     }
+  }
+
+  /**
+   * Fetches the candidate URLs in order until one succeeds, moving to the next one only after a
+   * 404. Runs while holding a thumbnail semaphore permit.
+   */
+  private async fetchImageCandidates(
+    candidateUrls: string[],
+    sharedSignal: AbortSignal,
+  ): Promise<{ value: CachedBinary; ttlMs: number; cache: boolean }> {
+    let lastStatus = 404;
+    let lastType = "image/jpeg";
+    let lastBytes = new Uint8Array(0);
+
+    const maxProxyImageBytes = Math.max(
+      this.config.thumbnails.maxEntryBytes,
+      MIN_MAX_IMAGE_PROXY_BYTES,
+    );
+
+    for (const url of candidateUrls) {
+      if (sharedSignal.aborted) {
+        throw getAbortError(sharedSignal);
+      }
+      const attemptSignal = AbortSignal.any([
+        sharedSignal,
+        AbortSignal.timeout(UPSTREAM_PROXY_TIMEOUT_MS),
+      ]);
+      const res = await this.fetchRawFn(url, {
+        method: "GET",
+        timeoutMs: UPSTREAM_PROXY_TIMEOUT_MS,
+        signal: attemptSignal,
+        httpsOnly: true,
+        publicIpv4Only: true,
+        allowedHost: (h) => ALLOWED_IMAGE_HOST.test(h),
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+          Accept: "image/webp,image/apng,image/*,*/*;q=0.8",
+        },
+      });
+      lastStatus = res.status;
+      lastType = res.headers.get("content-type") || "image/jpeg";
+      if (res.ok) {
+        lastBytes = await readBoundedResponseBytes(res, maxProxyImageBytes);
+        const shouldCache = lastBytes.byteLength <= this.config.thumbnails.maxEntryBytes;
+        return {
+          value: { status: 200, contentType: lastType, body: lastBytes },
+          ttlMs: this.config.thumbnails.cacheTtlSec * 1000,
+          cache: shouldCache,
+        };
+      }
+      await res.body?.cancel().catch(() => {});
+      if (res.status !== 404) break;
+    }
+
+    return {
+      value: { status: lastStatus, contentType: lastType, body: new Uint8Array(0) },
+      ttlMs: 60_000,
+      cache: lastStatus === 404,
+    };
   }
 }
