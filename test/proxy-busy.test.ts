@@ -64,9 +64,9 @@ describe("proxy busy answers", () => {
     }
   });
 
-  test("the image proxy answers 502, not busy, when an upstream error mentions a semaphore", async () => {
+  test("the image proxy answers 502, not busy, when an upstream error has the semaphore's busy message", async () => {
     const failingFetch: FetchLike = async () => {
-      throw new Error("Semaphore wait failed in the upstream client");
+      throw new Error(`Semaphore queue full (${MAX_SEMAPHORE_QUEUE_SIZE})`);
     };
     const routes = new ImageProxyRoutes(testConfig(), failingFetch, noopLogger);
     const res = await routes.handleVideoThumbnail("/vi/upstream1/default.jpg", "GET");
@@ -90,9 +90,9 @@ describe("proxy busy answers", () => {
     }
   });
 
-  test("the feed proxy answers 502, not busy, when an upstream error mentions a semaphore", async () => {
+  test("the feed proxy answers 502, not busy, when an upstream error has the semaphore's busy message", async () => {
     const failingFetch: FetchLike = async () => {
-      throw new Error("Semaphore wait failed in the upstream client");
+      throw new Error(`Semaphore queue full (${MAX_SEMAPHORE_QUEUE_SIZE})`);
     };
     const routes = feedRoutes(failingFetch, 4);
     try {
