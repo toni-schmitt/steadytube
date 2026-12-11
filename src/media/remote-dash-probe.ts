@@ -88,6 +88,105 @@ function buildProbeHeaders(
 }
 
 /**
+ * Start a GET for `rangeValue` of `url` under the googlevideo fetch policy. Returns the fetch
+ * promise itself, so the caller awaits it inline without an extra async hop.
+ */
+function fetchProbeRange(
+  fetchFn: FetchLike,
+  url: string,
+  extraHeaders: Record<string, string> | undefined,
+  rangeValue: string,
+): Promise<Response> {
+  return fetchFn(url, {
+    method: "GET",
+    headers: buildProbeHeaders(extraHeaders, rangeValue),
+    timeoutMs: 8_000,
+    signal: AbortSignal.timeout(8_000),
+    httpsOnly: true,
+    publicIpv4Only: true,
+    allowedHost: (h) => ALLOWED_GOOGLEVIDEO_HOST.test(h),
+  });
+}
+
+/**
+ * Check the status and headers of the response to the prefix probe of `maxBytes` bytes. Returns
+ * null when its body must not be parsed; otherwise the last byte offset a 206 promises (null for
+ * a 200) and the file size the headers state (null when they state none).
+ */
+function checkPrefixResponse(
+  res: Response,
+  maxBytes: number,
+): { validPrefixEnd: number | null; knownTotal: number | null } | null {
+  // Only parse partial responses (or bounded byte 0 prefix); reject compressed raw bodies
+  if ((res.status !== 206 && res.status !== 200) || hasDisallowedContentEncoding(res)) {
+    return null;
+  }
+  if (res.status === 206) {
+    const cr = parseStrictPartialContentRange(res.headers.get("content-range"));
+    if (!cr || cr.start !== 0 || cr.end > maxBytes - 1) {
+      return null;
+    }
+    const cl = res.headers.get("content-length");
+    const expectedLen = cr.end - cr.start + 1;
+    if (cl !== null && (!/^\d+$/.test(cl.trim()) || Number(cl.trim()) !== expectedLen)) {
+      return null;
+    }
+    return { validPrefixEnd: cr.end, knownTotal: cr.total };
+  }
+  const cl = res.headers.get("content-length");
+  const knownTotal = cl !== null && /^\d+$/.test(cl.trim()) ? Number(cl.trim()) : null;
+  return { validPrefixEnd: null, knownTotal };
+}
+
+/**
+ * Check the status and headers of the response to the request for the Cues element header at
+ * `cuesOffset`. Returns null when its body must not be read; otherwise the body length the
+ * headers promise and the file size they state.
+ */
+function checkCuesResponse(
+  res: Response,
+  cuesOffset: number,
+  cuesMaxEnd: number,
+  knownTotal: number | null,
+): { expectedLen: number; total: number | null } | null {
+  if (res.status !== 206 || hasDisallowedContentEncoding(res)) return null;
+  const cr = parseStrictPartialContentRange(res.headers.get("content-range"));
+  const rawCl = res.headers.get("content-length");
+  const expectedLen = cr ? cr.end - cr.start + 1 : 0;
+  const clOk = rawCl === null || (/^\d+$/.test(rawCl.trim()) && Number(rawCl.trim()) === expectedLen);
+  const totalOk =
+    !cr ||
+    cr.total === null ||
+    knownTotal === null ||
+    cr.total === knownTotal;
+  if (!cr || cr.start !== cuesOffset || cr.end > cuesMaxEnd || !totalOk || !clOk) return null;
+  return { expectedLen, total: cr.total };
+}
+
+/**
+ * Add the SHA-256 of the init and index ranges that lie inside `prefixBuf`, the probed bytes from
+ * offset 0. Returns null for null `ranges`, or when a range ends at or past `totalBound`, the
+ * file size if known.
+ */
+function attachRangeHashes(
+  ranges: DashByteRanges | null,
+  prefixBuf: Uint8Array,
+  totalBound: number | null,
+): DashByteRanges | null {
+  if (!ranges) return null;
+  if (totalBound !== null && (ranges.initEnd >= totalBound || ranges.indexEnd >= totalBound)) {
+    return null;
+  }
+  if (ranges.initEnd < prefixBuf.byteLength) {
+    ranges.initHash = sha256Hex(prefixBuf.subarray(ranges.initStart, ranges.initEnd + 1));
+  }
+  if (ranges.indexEnd < prefixBuf.byteLength) {
+    ranges.indexHash = sha256Hex(prefixBuf.subarray(ranges.indexStart, ranges.indexEnd + 1));
+  }
+  return ranges;
+}
+
+/**
  * Probe DASH init/index byte ranges from an upstream HTTP(S) URL over IPv4
  * using a strictly bounded byte-range GET (bytes=0-16383).
  */
@@ -98,47 +197,14 @@ export async function probeRemoteDashRanges(
   extraHeaders?: Record<string, string>,
 ): Promise<DashByteRanges | null> {
   const MAX_HEADER_PROBE = 16384;
-  const probeHeaders = buildProbeHeaders(extraHeaders, `bytes=0-${MAX_HEADER_PROBE - 1}`);
-
-  const res = await fetchFn(url, {
-    method: "GET",
-    headers: probeHeaders,
-    timeoutMs: 8_000,
-    signal: AbortSignal.timeout(8_000),
-    httpsOnly: true,
-    publicIpv4Only: true,
-    allowedHost: (h) => ALLOWED_GOOGLEVIDEO_HOST.test(h),
-  });
-
-  // Only parse partial responses (or bounded byte 0 prefix); reject compressed raw bodies
-  if ((res.status !== 206 && res.status !== 200) || hasDisallowedContentEncoding(res)) {
+  const res = await fetchProbeRange(fetchFn, url, extraHeaders, `bytes=0-${MAX_HEADER_PROBE - 1}`);
+  const prefix = checkPrefixResponse(res, MAX_HEADER_PROBE);
+  if (!prefix) {
     await res.body?.cancel().catch(() => {});
     return null;
   }
-  let validPrefixEnd: number | null = null;
-  let knownTotal: number | null = null;
-  if (res.status === 206) {
-    const cr = parseStrictPartialContentRange(res.headers.get("content-range"));
-    if (!cr || cr.start !== 0 || cr.end > MAX_HEADER_PROBE - 1) {
-      await res.body?.cancel().catch(() => {});
-      return null;
-    }
-    if (cr.total !== null) {
-      knownTotal = cr.total;
-    }
-    const cl = res.headers.get("content-length");
-    const expectedLen = cr.end - cr.start + 1;
-    if (cl !== null && (!/^\d+$/.test(cl.trim()) || Number(cl.trim()) !== expectedLen)) {
-      await res.body?.cancel().catch(() => {});
-      return null;
-    }
-    validPrefixEnd = cr.end;
-  } else {
-    const cl = res.headers.get("content-length");
-    if (cl !== null && /^\d+$/.test(cl.trim())) {
-      knownTotal = Number(cl.trim());
-    }
-  }
+  const { validPrefixEnd } = prefix;
+  let { knownTotal } = prefix;
 
   const buf = await readBoundedBytes(res, MAX_HEADER_PROBE + 1);
   if (buf.byteLength < 16) return null;
@@ -150,65 +216,30 @@ export async function probeRemoteDashRanges(
   }
   const prefixBuf = buf.byteLength > MAX_HEADER_PROBE ? buf.subarray(0, MAX_HEADER_PROBE) : buf;
 
-  const attachHashes = (ranges: DashByteRanges | null, totalBound: number | null = knownTotal): DashByteRanges | null => {
-    if (!ranges) return null;
-    if (totalBound !== null && (ranges.initEnd >= totalBound || ranges.indexEnd >= totalBound)) {
-      return null;
-    }
-    if (ranges.initEnd < prefixBuf.byteLength) {
-      ranges.initHash = sha256Hex(prefixBuf.subarray(ranges.initStart, ranges.initEnd + 1));
-    }
-    if (ranges.indexEnd < prefixBuf.byteLength) {
-      ranges.indexHash = sha256Hex(prefixBuf.subarray(ranges.indexStart, ranges.indexEnd + 1));
-    }
-    return ranges;
-  };
-
-  if (mimeType.includes("webm")) {
-    const parsed = parseWebmDashRanges(prefixBuf);
-    if (parsed.ranges) return attachHashes(parsed.ranges);
-    if (parsed.cuesOffset !== undefined && parsed.initEnd !== undefined) {
-      if (knownTotal !== null && parsed.cuesOffset >= knownTotal) {
-        return null;
-      }
-      const cuesMaxEnd = parsed.cuesOffset + 31;
-      const cuesHeaders = buildProbeHeaders(extraHeaders, `bytes=${parsed.cuesOffset}-${cuesMaxEnd}`);
-      const cuesRes = await fetchFn(url, {
-        method: "GET",
-        headers: cuesHeaders,
-        timeoutMs: 8_000,
-        signal: AbortSignal.timeout(8_000),
-        httpsOnly: true,
-        publicIpv4Only: true,
-        allowedHost: (h) => ALLOWED_GOOGLEVIDEO_HOST.test(h),
-      });
-      if (cuesRes.status === 206 && !hasDisallowedContentEncoding(cuesRes)) {
-        const cr = parseStrictPartialContentRange(cuesRes.headers.get("content-range"));
-        const rawCl = cuesRes.headers.get("content-length");
-        const expectedLen = cr ? cr.end - cr.start + 1 : 0;
-        const clOk = rawCl === null || (/^\d+$/.test(rawCl.trim()) && Number(rawCl.trim()) === expectedLen);
-        const totalOk =
-          !cr ||
-          cr.total === null ||
-          knownTotal === null ||
-          cr.total === knownTotal;
-        if (cr && cr.start === parsed.cuesOffset && cr.end <= cuesMaxEnd && totalOk && clOk) {
-          const hdrBuf = await readBoundedBytes(cuesRes, 33);
-          if (hdrBuf.byteLength === expectedLen) {
-            return attachHashes(
-              parseCuesElementHeaderAt(hdrBuf, parsed.cuesOffset, parsed.initEnd),
-              cr.total ?? knownTotal,
-            );
-          }
-          return null;
-        }
-      }
-      await cuesRes.body?.cancel().catch(() => {});
-    }
-    return null;
+  if (!mimeType.includes("webm")) {
+    return attachRangeHashes(parseMp4DashRanges(prefixBuf), prefixBuf, knownTotal);
   }
 
-  return attachHashes(parseMp4DashRanges(prefixBuf));
+  const parsed = parseWebmDashRanges(prefixBuf);
+  if (parsed.ranges) return attachRangeHashes(parsed.ranges, prefixBuf, knownTotal);
+  if (parsed.cuesOffset === undefined || parsed.initEnd === undefined) return null;
+  if (knownTotal !== null && parsed.cuesOffset >= knownTotal) {
+    return null;
+  }
+  const cuesMaxEnd = parsed.cuesOffset + 31;
+  const cuesRes = await fetchProbeRange(fetchFn, url, extraHeaders, `bytes=${parsed.cuesOffset}-${cuesMaxEnd}`);
+  const cues = checkCuesResponse(cuesRes, parsed.cuesOffset, cuesMaxEnd, knownTotal);
+  if (!cues) {
+    await cuesRes.body?.cancel().catch(() => {});
+    return null;
+  }
+  const hdrBuf = await readBoundedBytes(cuesRes, 33);
+  if (hdrBuf.byteLength !== cues.expectedLen) return null;
+  return attachRangeHashes(
+    parseCuesElementHeaderAt(hdrBuf, parsed.cuesOffset, parsed.initEnd),
+    prefixBuf,
+    cues.total ?? knownTotal,
+  );
 }
 
 /**
