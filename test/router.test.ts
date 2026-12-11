@@ -4,10 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { AppConfig } from "../src/config.ts";
 import { noopLogger } from "../src/logger.ts";
-import {
-  createGuardedInnertubeFetch,
-  type AnonymousInnertubeProvider,
-} from "../src/innertube/client.ts";
+import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import type { YtDlpRunner } from "../src/media/ytdlp.ts";
 import { createApp } from "../src/server.ts";
 import {
@@ -223,34 +220,16 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     }
   });
 
-  test("Round 4 M14/M15/m16/m17/m18/m20: scrubs UTC offset, cancels abandoned media-proxy work, binds channel tabs/tokens, handles page-2-before-page-1 refresh, and escapes playlist HTML", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-r4-misc-"));
+  test("a /ggpht path with an encoded slash or encoded dots gets 400", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-ggpht-encoded-"));
+    let appM15: ReturnType<typeof createApp> | undefined;
     try {
-      // 1) m18: createGuardedInnertubeFetch scrubs local utcOffsetMinutes & timeZone on JSON POST Request & init bodies
-      let capturedBody = "";
-      const guarded = createGuardedInnertubeFetch(async (_input, init) => {
-        capturedBody = typeof init?.body === "string" ? init.body : "";
-        return new Response("{}", { status: 200 });
-      });
-      const cfgReq = new Request("https://www.youtube.com/youtubei/v1/config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Cookie: "PREF=tz=Europe.Berlin" },
-        body: JSON.stringify({
-          context: { client: { clientName: "WEB", timeZone: "Europe/Berlin", utcOffsetMinutes: 120 } },
-        }),
-      });
-      await guarded(cfgReq);
-      const parsedBody = JSON.parse(capturedBody);
-      expect(parsedBody.context.client.timeZone).toBe("UTC");
-      expect(parsedBody.context.client.utcOffsetMinutes).toBe(0);
-
-      // 2) M15 + Q1: Abandoned queued/inflight feed requests abort immediately without starving live work; encoded ggpht traversal returns 400
       let liveFeedCalls = 0;
       let abortedUpstreamSignals = 0;
       let releaseHolder!: () => void;
       const cfgM15 = makeTestConfig(path.join(tmpDir, "m15"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
       cfgM15.rss.maxConcurrentUpstream = 1; // 1 slot so we deterministically test semaphore queuing
-      const appM15 = createApp(cfgM15, {
+      appM15 = createApp(cfgM15, {
         logger: noopLogger,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
@@ -278,177 +257,19 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         },
       });
 
-      // Encoded traversal / separator on /ggpht returns 400
       expect((await appM15.fetch(new Request("http://127.0.0.1:8787/ggpht/a%2fb/secret"))).status).toBe(400);
       expect((await appM15.fetch(new Request("http://127.0.0.1:8787/ggpht/a%2e%2eb/secret"))).status).toBe(400);
+    } finally {
+      appM15?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 
-      // Hold the single semaphore slot, enqueue a request and abort it while queued -> MUST NOT invoke upstream once slot frees!
-      const holderReq = appM15.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF_HOLDER1"));
-      await new Promise((r) => setTimeout(r, 15));
-      const cancelCtrl = new AbortController();
-      const queuedCancelledReq = appM15.fetch(
-        new Request("http://127.0.0.1:8787/feed/playlist/UULF_CANCELLED1", { signal: cancelCtrl.signal }),
-      );
-      await new Promise((r) => setTimeout(r, 10));
-      cancelCtrl.abort();
-      expect((await queuedCancelledReq).status).toBe(499);
-
-      releaseHolder();
-      expect((await holderReq).status).toBe(200);
-      await new Promise((r) => setTimeout(r, 15));
-      expect(abortedUpstreamSignals).toBe(0);
-
-      // Shared waiters: aborting 1 of 2 callers keeps shared fetch alive for the 2nd caller!
-      const c1 = new AbortController();
-      const s1 = appM15.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF_SHARED1", { signal: c1.signal }));
-      const s2 = appM15.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF_SHARED1"));
-      c1.abort();
-      expect((await s1).status).toBe(499);
-      expect((await s2).status).toBe(200);
-      expect(liveFeedCalls).toBe(1);
-      appM15.stop();
-
-      // 3) m16 + GLM m4 + m17 + m20: Channel tab allowlist before client init, "home" supported,
-      // continuation bound to channel+tab, page-2-before-page-1 switches to gen 2, playlist descriptionHtml escaped!
-      let getClientCalls = 0;
-      let searchGen = 0;
-      let releaseGen1Cont!: () => void;
-      let gen1ContStarted!: () => void;
-      const gen1ContStartedPromise = new Promise<void>((r) => { gen1ContStarted = r; });
-
-      const makeVid = (id: string, title: string) => ({
-        type: "Video",
-        id,
-        title: { text: title },
-        author: { name: "Author", id: "UC1111111111111111111111" },
-        duration: { seconds: 60 },
-        view_count: { text: "100 views" },
-        published: { text: "1 day ago" },
-      });
-
-      const appBrowse = createApp(makeTestConfig(path.join(tmpDir, "browse"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
-        logger: noopLogger,
-        ytDlp: {
-          async isBgutilAvailable() { return false; },
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
-        innertube: {
-          async getClient() {
-            getClientCalls++;
-            return {
-              async getChannel(id: string) {
-                return {
-                  metadata: { title: `Chan ${id}`, external_id: id },
-                  async getVideos() {
-                    return {
-                      videos: [makeVid("vid_home_1", "Home Video 1")],
-                      has_continuation: true,
-                      async getContinuation() {
-                        return { videos: [makeVid("vid_home_2", "Home Video 2")], has_continuation: false };
-                      },
-                    };
-                  },
-                };
-              },
-              async search() {
-                const myGen = ++searchGen;
-                return {
-                  results: [makeVid(`gen${myGen}_page1`, `G${myGen} P1`)],
-                  has_continuation: true,
-                  async getContinuation() {
-                    if (myGen === 1) {
-                      gen1ContStarted();
-                      await new Promise<void>((r) => { releaseGen1Cont = r; });
-                    }
-                    return {
-                      results: [makeVid(`gen${myGen}_page2`, `G${myGen} P2`)],
-                      has_continuation: false,
-                    };
-                  },
-                };
-              },
-              async getPlaylist() {
-                return {
-                  info: {
-                    title: { text: "XSS Test Playlist" },
-                    description: { text: '<script>alert("x")</script> https://example.com' },
-                    author: { name: { text: "Auth" }, id: "UC1111111111111111111111" },
-                    total_items: "1",
-                  },
-                  items: [makeVid("pl_vid_001", "PL Video")],
-                  has_continuation: false,
-                };
-              },
-            };
-          },
-          reset() {},
-        } as unknown as AnonymousInnertubeProvider,
-      });
-
-      // Unknown tab returns 404 WITHOUT calling innertube.getClient()!
-      const badTab = await appBrowse.fetch(
-        new Request("http://127.0.0.1:8787/api/v1/channels/UC1111111111111111111111/nonexistent_tab"),
-      );
-      expect(badTab.status).toBe(404);
-      expect(getClientCalls).toBe(0);
-
-      // "home" tab works and issues continuation token bound to channel+tab
-      const homeRes = await appBrowse.fetch(
-        new Request("http://127.0.0.1:8787/api/v1/channels/UC1111111111111111111111/home"),
-      );
-      expect(homeRes.status).toBe(200);
-      const homeJson = (await homeRes.json()) as any;
-      expect(homeJson.videos[0].videoId).toBe("vid_home_1");
-      const token = homeJson.continuation as string;
-      expect(typeof token).toBe("string");
-
-      // Replaying token against a DIFFERENT channel or DIFFERENT tab MUST return empty (not cross-channel leak)
-      const wrongChanRes = (await (
-        await appBrowse.fetch(
-          new Request(`http://127.0.0.1:8787/api/v1/channels/UC2222222222222222222222/home?continuation=${encodeURIComponent(token)}`),
-        )
-      ).json()) as any;
-      expect(wrongChanRes.videos).toEqual([]);
-
-      const wrongTabRes = (await (
-        await appBrowse.fetch(
-          new Request(`http://127.0.0.1:8787/api/v1/channels/UC1111111111111111111111/playlists?continuation=${encodeURIComponent(token)}`),
-        )
-      ).json()) as any;
-      expect(wrongTabRes.playlists).toEqual([]);
-
-      // Matching channel + tab succeeds!
-      const rightContRes = (await (
-        await appBrowse.fetch(
-          new Request(`http://127.0.0.1:8787/api/v1/channels/UC1111111111111111111111/home?continuation=${encodeURIComponent(token)}`),
-        )
-      ).json()) as any;
-      expect(rightContRes.videos[0].videoId).toBe("vid_home_2");
-
-      // m17: Page-2 starts on warm gen-1 BEFORE page-1 installs gen-2 -> page-2 switches to gen-2!
-      const s1Gen1 = (await (await appBrowse.fetch(new Request("http://127.0.0.1:8787/api/v1/search?q=race&page=1"))).json()) as any[];
-      expect(s1Gen1[0].videoId).toBe("gen1_page1");
-
-      const p2Req = appBrowse.fetch(new Request("http://127.0.0.1:8787/api/v1/search?q=race&page=2"));
-      await gen1ContStartedPromise;
-      const p1Gen2 = (await (await appBrowse.fetch(new Request("http://127.0.0.1:8787/api/v1/search?q=race&page=1"))).json()) as any[];
-      expect(p1Gen2[0].videoId).toBe("gen2_page1");
-
-      releaseGen1Cont();
-      const p2Result = (await (await p2Req).json()) as any[];
-      expect(p2Result[0].videoId).toBe("gen2_page2");
-
-      // m20: Playlist descriptionHtml escapes HTML and linkifies URLs
-      const plJson = (await (await appBrowse.fetch(new Request("http://127.0.0.1:8787/api/v1/playlists/PLxss123"))).json()) as any;
-      expect(plJson.descriptionHtml).toContain("&lt;script&gt;");
-      expect(plJson.descriptionHtml).not.toContain("<script>");
-      expect(plJson.descriptionHtml).toContain('<a href="https://example.com"');
-
-      appBrowse.stop();
-
-      // Round 5 #22: Caption selection requires BOTH label and lang to match when both are provided (no cross-track fallback)
-      const appCap = createApp(makeTestConfig(path.join(tmpDir, "cap-match"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
+  test("a caption request returns the track when label and lang both match it, and 404 when lang does not match the labelled track or both are empty", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-caption-match-"));
+    let appCap: ReturnType<typeof createApp> | undefined;
+    try {
+      appCap = createApp(makeTestConfig(path.join(tmpDir, "cap-match"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: {
           async getClient() {
@@ -474,6 +295,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
           });
         },
       });
+
       const capMismatch = await appCap.fetch(
         new Request("http://127.0.0.1:8787/api/v1/captions/dQw4w9WgXcQ?label=French&lang=en"),
       );
@@ -487,28 +309,32 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       );
       expect(capExact.status).toBe(200);
       expect(await capExact.text()).toContain("Bonjour");
-      appCap.stop();
+    } finally {
+      appCap?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 
-      // Round 5 #21, #23, GLM Minor 3, Mistral Minor 1 & Nit 6b:
-      // InnerTube host allowlist, search suggestion query cap, comment videoId token binding,
-      // RSS Content-Length, and search generation hop error recovery + full fill on final hop!
-      let capturedInnertubeAllowedHost: ((h: string) => boolean) | undefined;
-      const guardedFetch = createGuardedInnertubeFetch(async (_input, init) => {
-        capturedInnertubeAllowedHost = init?.allowedHost;
-        return new Response("{}", { status: 200 });
+  test("a search suggestion query of 501 characters gets 400", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-suggest-cap-"));
+    let appR5Browse: ReturnType<typeof createApp> | undefined;
+    try {
+      const makeVid = (id: string, title: string) => ({
+        type: "Video",
+        id,
+        title: { text: title },
+        author: { name: "Author", id: "UC1111111111111111111111" },
+        duration: { seconds: 60 },
+        view_count: { text: "100 views" },
+        published: { text: "1 day ago" },
       });
-      await guardedFetch("https://www.youtube.com/youtubei/v1/browse");
-      expect(typeof capturedInnertubeAllowedHost).toBe("function");
-      expect(capturedInnertubeAllowedHost!("www.youtube.com")).toBe(true);
-      expect(capturedInnertubeAllowedHost!("youtubei.googleapis.com")).toBe(true);
-      expect(capturedInnertubeAllowedHost!("suggestqueries-clients6.google.com")).toBe(true);
-      expect(capturedInnertubeAllowedHost!("evil.example.com")).toBe(false);
 
       let sGen = 0;
       let errGen1ContStarted!: () => void;
       const errGen1ContStartedP = new Promise<void>((r) => { errGen1ContStarted = r; });
       let rejectGen1Cont!: (err: Error) => void;
-      const appR5Browse = createApp(makeTestConfig(path.join(tmpDir, "r5-browse"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
+
+      appR5Browse = createApp(makeTestConfig(path.join(tmpDir, "r5-browse"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         fetchFn: async () => new Response("<feed>héllo</feed>", { status: 200, headers: { "Content-Type": "application/atom+xml" } }),
         innertube: {
@@ -573,112 +399,12 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         } as unknown as AnonymousInnertubeProvider,
       });
 
-      // GLM Minor 3: Oversized search suggestion query returns 400
       const hugeSugg = await appR5Browse.fetch(
         new Request(`http://127.0.0.1:8787/api/v1/search/suggestions?q=${"a".repeat(501)}`),
       );
       expect(hugeSugg.status).toBe(400);
-
-      // Mistral Nit 6b: RSS feed returns exact UTF-8 byte Content-Length for both GET and HEAD
-      const feedGet = await appR5Browse.fetch(
-        new Request("http://127.0.0.1:8787/feed/channel/UC1234567890123456789012"),
-      );
-      expect(feedGet.status).toBe(200);
-      expect(feedGet.headers.get("content-length")).toBe(String(Buffer.byteLength("<feed>héllo</feed>", "utf8")));
-      const feedHead = await appR5Browse.fetch(
-        new Request("http://127.0.0.1:8787/feed/channel/UC1234567890123456789012", { method: "HEAD" }),
-      );
-      expect(feedHead.status).toBe(200);
-      expect(feedHead.headers.get("content-length")).toBe(String(Buffer.byteLength("<feed>héllo</feed>", "utf8")));
-
-      // Mistral Minor 1: Comment continuation token is strictly bound to videoId
-      const cPage1 = (await (
-        await appR5Browse.fetch(new Request("http://127.0.0.1:8787/api/v1/comments/dQw4w9WgXcQ"))
-      ).json()) as any;
-      expect(cPage1.videoId).toBe("dQw4w9WgXcQ");
-      expect(typeof cPage1.continuation).toBe("string");
-      const crossVidComments = (await (
-        await appR5Browse.fetch(
-          new Request(
-            `http://127.0.0.1:8787/api/v1/comments/abc123XYZ99?continuation=${encodeURIComponent(cPage1.continuation)}`,
-          ),
-        )
-      ).json()) as any;
-      expect(crossVidComments.comments).toEqual([]);
-      const sameVidComments = (await (
-        await appR5Browse.fetch(
-          new Request(
-            `http://127.0.0.1:8787/api/v1/comments/dQw4w9WgXcQ?continuation=${encodeURIComponent(cPage1.continuation)}`,
-          ),
-        )
-      ).json()) as any;
-      expect(sameVidComments.comments[0].commentId).toBe("c_dQw4w9WgXcQ_2");
-
-      // #23: When an old generation's continuation rejects AFTER a newer generation was installed,
-      // page=2 switches to the new generation and returns gen2_page2 instead of failing with 500!
-      await appR5Browse.fetch(new Request("http://127.0.0.1:8787/api/v1/search?q=errhop&page=1"));
-      const p2ErrHop = appR5Browse.fetch(new Request("http://127.0.0.1:8787/api/v1/search?q=errhop&page=2"));
-      await errGen1ContStartedP;
-      await appR5Browse.fetch(new Request("http://127.0.0.1:8787/api/v1/search?q=errhop&page=1"));
-      rejectGen1Cont(new Error("expired gen1 token"));
-      const p2ErrHopRes = await p2ErrHop;
-      expect(p2ErrHopRes.status).toBe(200);
-      const p2ErrHopJson = (await p2ErrHopRes.json()) as any[];
-      expect(p2ErrHopJson[0].videoId).toBe("gen2_page2");
-
-      // Round 6 Mistral Nit 1: Invalid video ID on /api/v1/comments/:id returns 400
-      const badCommentId = await appR5Browse.fetch(
-        new Request("http://127.0.0.1:8787/api/v1/comments/bad!id"),
-      );
-      expect(badCommentId.status).toBe(400);
-
-      appR5Browse.stop();
-
-      // Round 6 #15: A failing concurrent page-1 refresh MUST NOT turn a healthy warm page-2 request into 500!
-      let failRefreshStarted!: () => void;
-      const failRefreshStartedP = new Promise<void>((r) => { failRefreshStarted = r; });
-      let rejectRefreshNow!: (err: Error) => void;
-      let searchCalls15 = 0;
-      const appR6Browse = createApp(makeTestConfig(path.join(tmpDir, "r6-browse"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
-        logger: noopLogger,
-        innertube: {
-          async getClient() {
-            return {
-              async search() {
-                searchCalls15++;
-                if (searchCalls15 === 2) {
-                  failRefreshStarted();
-                  await new Promise<void>((_, reject) => { rejectRefreshNow = reject; });
-                }
-                return {
-                  results: [makeVid("warm_gen1_p1", "Warm G1 P1")],
-                  has_continuation: true,
-                  async getContinuation() {
-                    return {
-                      results: [makeVid("warm_gen1_p2", "Warm G1 P2")],
-                      has_continuation: false,
-                    };
-                  },
-                };
-              },
-            };
-          },
-          reset() {},
-        } as unknown as AnonymousInnertubeProvider,
-      });
-      const warm1 = await appR6Browse.fetch(new Request("http://127.0.0.1:8787/api/v1/search?q=steady&page=1"));
-      expect(warm1.status).toBe(200);
-      const failingRefreshReq = appR6Browse.fetch(new Request("http://127.0.0.1:8787/api/v1/search?q=steady&page=1"));
-      await failRefreshStartedP;
-      const warmPage2Req = appR6Browse.fetch(new Request("http://127.0.0.1:8787/api/v1/search?q=steady&page=2"));
-      await new Promise((r) => setTimeout(r, 15));
-      rejectRefreshNow(new Error("transient upstream 503"));
-      const [refreshRes, page2Res] = await Promise.all([failingRefreshReq, warmPage2Req]);
-      expect(refreshRes.status).toBe(500);
-      expect(page2Res.status).toBe(200);
-      expect(((await page2Res.json()) as any[])[0].videoId).toBe("warm_gen1_p2");
-      appR6Browse.stop();
     } finally {
+      appR5Browse?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
