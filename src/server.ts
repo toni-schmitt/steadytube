@@ -155,6 +155,13 @@ function createShutdown(
   };
 }
 
+// A cold video, manifest or playback request can wait on two yt-dlp downloads and a remux before
+// its first byte, longer than the idle timeout, which would close the connection while the work
+// still succeeds on the server. Matched with any trailing slashes, as the router matches them.
+// shortcut: the lifted timeout stays on the keep-alive connection after the response; restore it
+// per response if idle loopback connections ever pile up.
+const NO_IDLE_TIMEOUT_ROUTE = /^\/(?:api\/v1\/videos\/[^/]+|api\/manifest\/dash\/id\/[^/]+|videoplayback)\/*$/;
+
 export function startServer(config: AppConfig, overrides: AppOverrides = {}) {
   // Defer destructive startup staging-dir cleanup until AFTER the listening port is bound
   // so an accidental second daemon failing with EADDRINUSE never touches live downloads.
@@ -164,7 +171,10 @@ export function startServer(config: AppConfig, overrides: AppOverrides = {}) {
     hostname: config.host,
     port: config.port,
     idleTimeout: 120,
-    fetch: app.fetch,
+    fetch(req, server) {
+      if (NO_IDLE_TIMEOUT_ROUTE.test(new URL(req.url).pathname)) server.timeout(req, 0);
+      return app.fetch(req);
+    },
   });
 
   app.ephemeralStore.initialize();
