@@ -39,6 +39,7 @@ export class MediaProxyRoutes {
   private readonly prefetchQueue: Array<{ kind: FeedKind; id: string }> = [];
   private readonly prefetchQueuedKeys = new Set<string>();
   private prefetchWorkers = 0;
+  private stopped = false;
 
   constructor(
     private readonly config: AppConfig,
@@ -66,7 +67,11 @@ export class MediaProxyRoutes {
     );
   }
 
+  /** Drops the queued prefetches and starts no new ones; requests already running finish. */
   stop(): void {
+    this.stopped = true;
+    this.prefetchQueue.length = 0;
+    this.prefetchQueuedKeys.clear();
     this.feedFamilyHistory.stop();
   }
 
@@ -150,6 +155,7 @@ export class MediaProxyRoutes {
    * `first` jumps the queue, for a feed FreeTube is about to ask for.
    */
   private queuePrefetch(kind: FeedKind, id: string, first = false): void {
+    if (this.stopped) return;
     const cacheKey = `feed:${kind}:${id}`;
     if (this.feedCache.get(cacheKey) !== undefined || this.feedInflight.has(cacheKey)) {
       return;
