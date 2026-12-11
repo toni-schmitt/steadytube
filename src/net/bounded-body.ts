@@ -23,7 +23,6 @@ export async function readBoundedResponseBytes(
       if (!value || value.byteLength === 0) continue;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
         throw new Error(`Upstream response body exceeded limit (${total} > ${maxBytes})`);
       }
       chunks.push(value);

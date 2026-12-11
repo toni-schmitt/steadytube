@@ -102,7 +102,7 @@ export async function resolveIpv4(
         ips = await dns.resolve4(cleanHost);
       } catch {
         const looked = await dns.lookup(cleanHost, { family: 4, all: true });
-        ips = looked.map((item) => item.address).filter((addr) => net.isIPv4(addr));
+        ips = looked.map((item) => item.address);
       }
       const validIps = ips.filter((ip) => net.isIPv4(ip));
       if (validIps.length === 0) {
