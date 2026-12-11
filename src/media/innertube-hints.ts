@@ -195,7 +195,7 @@ export async function fetchInnertubeHints(
   return empty;
 }
 
-/** Byte ranges, color info and projection per adaptive format; a range two formats disagree on is dropped. */
+/** Byte ranges, color info and projection per adaptive format. */
 function applyRangeHints(hints: InnertubeMetaHints, streaming: any): void {
   if (streaming && Array.isArray(streaming.adaptive_formats)) {
     const conflictingRangeKeys = new Set<string>();
