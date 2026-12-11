@@ -92,4 +92,19 @@ describe("tryFastInnertubeDirect", () => {
       { template_url: bareBoard.template_url, thumbnail_width: 160, thumbnail_height: 90, thumbnail_count: 0, interval: 0, columns: 5, rows: 5 },
     ]);
   });
+
+  test("keeps the hinted storyboards over the player response's", async () => {
+    const deps = makeDeps(
+      { adaptive_formats: [VIDEO_137, AUDIO_140] },
+      { storyboards: { boards: [{ template_url: "https://i.ytimg.com/sb/abc123XYZ99/storyboard3_L2/M$M.jpg" }] } },
+    );
+    const hints = makeEmptyHints();
+    hints.storyboards = [
+      { template_url: "https://i.ytimg.com/sb/abc123XYZ99/storyboard3_L1/M$M.jpg", thumbnail_width: 80, thumbnail_height: 45, thumbnail_count: 100, interval: 1000, columns: 10, rows: 10 },
+    ];
+
+    const record = await tryFastInnertubeDirect(VIDEO_ID, "http://127.0.0.1:8787", Promise.resolve(hints), deps);
+
+    expect(record!.storyboards).toEqual(hints.storyboards);
+  });
 });
