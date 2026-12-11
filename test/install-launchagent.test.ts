@@ -109,12 +109,15 @@ describe("install-launchagent.sh", () => {
     });
   });
 
-  test("names a BUN_BIN that is not an executable file", () => {
+  test.each([
+    ["a missing file", (root: string) => path.join(root, "missing-bun")],
+    ["a directory", (root: string) => fs.mkdtempSync(path.join(root, "bun-dir-"))],
+  ])("names a BUN_BIN that is %s", (_kind, makeBunBin) => {
     withTmpRoot((root) => {
-      const missing = path.join(root, "missing-bun");
-      const run = runInstaller(root, { bunBin: missing });
+      const bunBin = makeBunBin(root);
+      const run = runInstaller(root, { bunBin });
       expect(run.exitCode).toBe(1);
-      expect(run.stderr).toContain(missing);
+      expect(run.stderr).toContain(bunBin);
       expect(run.launchctlCalls).toEqual([]);
     });
   });

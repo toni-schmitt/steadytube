@@ -5,7 +5,7 @@ LABEL="dev.steadytube"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-if [[ -n "${BUN_BIN:-}" && ! -x "${BUN_BIN}" ]]; then
+if [[ -n "${BUN_BIN:-}" && ( ! -f "${BUN_BIN}" || ! -x "${BUN_BIN}" ) ]]; then
   echo "Error: BUN_BIN=${BUN_BIN} is not an executable file. Point it at the bun binary or unset it." >&2
   exit 1
 fi
