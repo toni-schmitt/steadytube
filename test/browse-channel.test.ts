@@ -151,10 +151,16 @@ describe("channel playlists tab", () => {
       getPlaylists: async () => ({
         playlists: [playlistLockup("PLfirst")],
         has_continuation: true,
-        getContinuation: async () => ({ playlists: [playlistLockup("PLsecond")], has_continuation: false }),
+        getContinuation: async () => ({
+          playlists: [playlistLockup("PLsecond")],
+          has_continuation: true,
+          getContinuation: async () => ({ playlists: [playlistLockup("PLthird")], has_continuation: false }),
+        }),
       }),
     });
     const tabUrl = `${origin}/api/v1/channels/${channelId}/playlists`;
+    const continueTab = (token: string) =>
+      routes.handleChannelTab(channelId, "playlists", new URL(`${tabUrl}?continuation=${encodeURIComponent(token)}`), origin);
     const expectedCard = (playlistId: string) =>
       expect.objectContaining({ type: "playlist", playlistId, title: `Title of ${playlistId}`, author: "Channel", authorId: channelId, videoCount: 12 });
 
@@ -163,13 +169,12 @@ describe("channel playlists tab", () => {
     expect(first.status).toBe(200);
     expect(firstBody).toEqual({ playlists: [expectedCard("PLfirst")], continuation: expect.any(String) });
 
-    const next = await routes.handleChannelTab(
-      channelId,
-      "playlists",
-      new URL(`${tabUrl}?continuation=${encodeURIComponent(firstBody.continuation)}`),
-      origin,
-    );
-    expect([next.status, await next.json()]).toEqual([200, { playlists: [expectedCard("PLsecond")], continuation: null }]);
+    const second = await continueTab(firstBody.continuation);
+    const secondBody = (await second.json()) as any;
+    expect([second.status, secondBody]).toEqual([200, { playlists: [expectedCard("PLsecond")], continuation: expect.any(String) }]);
+
+    const third = await continueTab(secondBody.continuation);
+    expect([third.status, await third.json()]).toEqual([200, { playlists: [expectedCard("PLthird")], continuation: null }]);
   });
 });
 
