@@ -97,7 +97,11 @@ describe("startServer", () => {
     cleanup.push(() => occupant.stop(true));
     const initialize = spyOn(EphemeralStore.prototype, "initialize");
 
-    expect(() => startServer(serverConfig(occupant.port!), overrides)).toThrow();
+    // A start that succeeds by mistake is stopped too, so its listener cannot outlive the test.
+    expect(() => {
+      const started = startServer(serverConfig(occupant.port!), overrides);
+      cleanup.push(() => started.stop());
+    }).toThrow();
     expect(initialize).not.toHaveBeenCalled();
 
     const running = startServer(serverConfig(0), overrides);
@@ -131,7 +135,11 @@ describe("startServer", () => {
     const serve = spyOn(Bun, "serve");
     const initialize = spyOn(EphemeralStore.prototype, "initialize");
 
-    expect(() => startServer(config, overrides)).toThrow(`Could not lock cache directory "${config.cacheDir}"`);
+    // A start that succeeds by mistake is stopped too, so its listener cannot outlive the test.
+    expect(() => {
+      const started = startServer(config, overrides);
+      cleanup.push(() => started.stop());
+    }).toThrow(`Could not lock cache directory "${config.cacheDir}"`);
     expect(waits).toHaveLength(1);
     expect(waits[0]).toBeGreaterThanOrEqual(2_000);
     expect(serve).not.toHaveBeenCalled();
@@ -152,12 +160,13 @@ describe("createApp", () => {
       fs.writeFileSync(userFile, "keep me");
       fs.utimesSync(userFile, oldTime, oldTime);
 
-      expect(() =>
-        createApp({ ...makeTestConfig(explicitDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), cacheDirIsDefault: false }, {
+      // Assigned so that an app created by mistake is stopped in the finally and releases its lock.
+      expect(() => {
+        app = createApp({ ...makeTestConfig(explicitDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), cacheDirIsDefault: false }, {
           logger: noopLogger,
           innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
-        }),
-      ).toThrow(/STEADYTUBE_CACHE_DIR.*empty directory/);
+        });
+      }).toThrow(/STEADYTUBE_CACHE_DIR.*empty directory/);
       expect(fs.readFileSync(userFile, "utf8")).toBe("keep me");
       expect(fs.existsSync(path.join(explicitDir, ".steadytube.cache-v1"))).toBe(false);
 
