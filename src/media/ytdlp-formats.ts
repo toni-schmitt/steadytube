@@ -343,8 +343,10 @@ export function getYtDlpFormatExactClen(fmt: YtDlpFormat): number {
   return meta.clen || Number(fmt.filesize || 0);
 }
 
+// yt-dlp's JSON is not validated: an approximate size that is not a number counts as unknown (0),
+// because NaN would pass every disk budget comparison once it reached a reservation.
 export function getYtDlpFormatApproxSize(fmt: YtDlpFormat): number {
-  return getYtDlpFormatExactClen(fmt) || Number(fmt.filesize_approx || 0);
+  return getYtDlpFormatExactClen(fmt) || Number(fmt.filesize_approx) || 0;
 }
 
 /**

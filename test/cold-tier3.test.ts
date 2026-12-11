@@ -3,8 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EphemeralStore } from "../src/cache/ephemeral-store.ts";
+import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import { noopLogger } from "../src/logger.ts";
-import type { YtDlpVideoInfo } from "../src/media/ytdlp.ts";
+import { buildResolvedFromEphemeralBuffer, createColdTier3State } from "../src/media/cold-tier3.ts";
+import { DiskWorkTracker } from "../src/media/disk-work.ts";
+import { createEmptyInnertubeHints } from "../src/media/innertube-hints.ts";
+import type { YtDlpFormat, YtDlpRunner, YtDlpVideoInfo } from "../src/media/ytdlp.ts";
 import { selectColdTier3Formats, type StreamTarget } from "../src/media/video-resolver.ts";
 import { createApp } from "../src/server.ts";
 import { makeMockInnertube, makeTestConfig } from "./helpers/app.ts";
@@ -137,10 +141,12 @@ describe("cold Tier 3 downloads", () => {
         },
       });
 
-      // Concurrent cold Tier 3 calls coalesce into a single video+audio download pair (2 downloads total, not 4)
+      // Concurrent cold Tier 3 calls coalesce into a single video+audio download pair (2 downloads total, not 4).
+      // requireDashPair gives the second call its own resolve in-flight key, so only the cold Tier 3
+      // in-flight map can join the two.
       const [c1, c2] = await Promise.all([
         appCold.resolver.resolveVideo("abc123XYZ99", "http://127.0.0.1:8787", { minTier: 3 }),
-        appCold.resolver.resolveVideo("abc123XYZ99", "http://127.0.0.1:8787", { minTier: 3, forceRefresh: true }),
+        appCold.resolver.resolveVideo("abc123XYZ99", "http://127.0.0.1:8787", { minTier: 3, requireDashPair: true }),
       ]);
       expect(c1.tier).toBe(3);
       expect(c2.tier).toBe(3);
@@ -350,4 +356,177 @@ describe("cold Tier 3 downloads", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+  test("a cold Tier 3 download keeps its full up-front reservation while it reports staging progress", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-cold-reserve-"));
+    let app: ReturnType<typeof createApp> | undefined;
+    try {
+      const vid = makeGlobalSidxMp4Bytes(400);
+      const aud = makeGlobalSidxMp4Bytes(300);
+      const reservedAfterProgress: number[] = [];
+      app = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+        logger: noopLogger,
+        innertube: makeMockInnertube(),
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            return { id: videoId, title: "Cold Reservation", duration: 60, formats: [coldVideoFormat(vid.byteLength), coldAudioFormat(aud.byteLength)] };
+          },
+          async downloadFormat(_id, sel, outPath, opts) {
+            // The first progress report comes when only a few bytes are on disk
+            opts.onStagingBytes?.(16);
+            reservedAfterProgress.push(app!.ephemeralStore.getReservedBytes());
+            fs.writeFileSync(outPath, sel === "137" ? vid : aud);
+            return outPath;
+          },
+        },
+      });
+
+      const rec = await app.resolver.resolveVideo("abc123XYZ99", "http://127.0.0.1:8787", { minTier: 3 });
+
+      expect(rec.tier).toBe(3);
+      // Shrinking to the 16 bytes written so far would hand the rest of the budget to other writers
+      expect(reservedAfterProgress).toEqual([vid.byteLength, aud.byteLength]);
+    } finally {
+      app?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a cold Tier 3 build that fails to claim the audio destination releases the video destination it already claimed", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-cold-claims-"));
+    const ephemeralStore = new EphemeralStore(tmpDir, 50 * 1024 * 1024, 3_600_000);
+    const ytDlp = {
+      async extractVideoInfo(videoId: string): Promise<YtDlpVideoInfo> {
+        return { id: videoId, title: "Cold Claims", duration: 60, formats: [coldVideoFormat(600), coldAudioFormat(500)] };
+      },
+      async downloadFormat() {
+        throw new Error("no download may start once a slot cannot be claimed");
+      },
+    } as unknown as YtDlpRunner;
+    const diskWork = new DiskWorkTracker(ephemeralStore, ytDlp);
+    try {
+      const claimedPaths: string[] = [];
+      const claimUniqueDestination = diskWork.claimUniqueDestination.bind(diskWork);
+      diskWork.claimUniqueDestination = (videoId, fid, ext, allowReuseExisting) => {
+        if (fid.startsWith("tier3-a-")) throw new Error("EIO: i/o error");
+        const claim = claimUniqueDestination(videoId, fid, ext, allowReuseExisting);
+        claimedPaths.push(claim.outPath);
+        return claim;
+      };
+
+      await expect(
+        buildResolvedFromEphemeralBuffer("abc123XYZ99", "http://127.0.0.1:8787", createEmptyInnertubeHints(), {
+          config: makeTestConfig(tmpDir, { authEnabled: false }),
+          ytDlp,
+          diskWork,
+          ephemeralStore,
+          ...createColdTier3State(),
+          ensureDashIndexedFile: async (filePath) => filePath,
+          attachVerifiedLocalHashes: (_filePath, ranges) => ranges,
+          nextRecordGen: () => 1,
+        }),
+      ).rejects.toThrow("EIO");
+
+      expect(claimedPaths).toHaveLength(1);
+      // A claim left behind makes every later cold build skip this path as if a writer still held it
+      expect(diskWork.isDestinationClaimed(claimedPaths[0]!)).toBe(false);
+    } finally {
+      diskWork.stop();
+      ephemeralStore.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a cold Tier 3 record built without yt-dlp metadata takes its title, author and counts from InnerTube", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-cold-hints-"));
+    let app: ReturnType<typeof createApp> | undefined;
+    try {
+      const vid = makeGlobalSidxMp4Bytes(400);
+      const aud = makeGlobalSidxMp4Bytes(300);
+      const innertube = {
+        async getClient() {
+          return {
+            async getInfo() {
+              return {
+                streaming_data: { adaptive_formats: [] },
+                basic_info: {
+                  title: "InnerTube Title",
+                  short_description: "InnerTube description",
+                  author: "InnerTube Channel",
+                  channel_id: "UC1234567890123456789012",
+                  view_count: 1234,
+                  like_count: 56,
+                  is_unlisted: true,
+                },
+                primary_info: { published: { text: "Jan 2, 2024" } },
+                watch_next_feed: [],
+              };
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
+      app = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+        logger: noopLogger,
+        innertube,
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo() {
+            throw new Error("Sign in to confirm you're not a bot");
+          },
+          async downloadFormat(_id, sel, outPath) {
+            fs.writeFileSync(outPath, sel.startsWith("bestvideo") ? vid : aud);
+            return outPath;
+          },
+        },
+      });
+
+      const rec = await app.resolver.resolveVideo("abc123XYZ99", "http://127.0.0.1:8787", { minTier: 3 });
+
+      expect(rec.tier).toBe(3);
+      expect(rec.payload).toMatchObject({
+        title: "InnerTube Title",
+        description: "InnerTube description",
+        author: "InnerTube Channel",
+        authorId: "UC1234567890123456789012",
+        viewCount: 1234,
+        likeCount: 56,
+        isListed: false,
+        published: Math.floor(Date.parse("Jan 2, 2024") / 1000),
+      });
+    } finally {
+      app?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
+
+// Formats with an exact size, so the cold build reserves that size before it downloads.
+function coldVideoFormat(filesize: number): YtDlpFormat {
+  return {
+    format_id: "137",
+    ext: "mp4",
+    protocol: "m3u8_native",
+    vcodec: "avc1.640028",
+    acodec: "none",
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    tbr: 2000,
+    filesize,
+    url: "https://rr1---sn.googlevideo.com/videoplayback?itag=137&lmt=1700000000",
+  };
+}
+
+function coldAudioFormat(filesize: number): YtDlpFormat {
+  return {
+    format_id: "140",
+    ext: "m4a",
+    protocol: "m3u8_native",
+    vcodec: "none",
+    acodec: "mp4a.40.2",
+    abr: 128,
+    filesize,
+    url: "https://rr1---sn.googlevideo.com/videoplayback?itag=140&lmt=1700000000",
+  };
+}
