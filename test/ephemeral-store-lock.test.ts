@@ -31,11 +31,13 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
 
   test("startup scan keeps the staging directory of another live process while it owns the lock", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-foreign-stage-"));
+    // A child stands in for the foreign owner: the parent PID is 0 when the tests run as PID 1 in a container
+    const owner = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"]);
     try {
       new EphemeralStore(tmpDir, 10_000, 60_000).close();
-      // The parent of the test process is alive and is not this process
-      const liveStageDir = path.join(tmpDir, "vidForeign", `.stage-${process.ppid}-1-1`);
-      const deadStageDir = path.join(tmpDir, "vidForeign", ".stage-999999-1-1");
+      const liveStageDir = path.join(tmpDir, "vidForeign", `.stage-${owner.pid}-1-1`);
+      // Above the PID range of Linux and macOS, so no live process can own it
+      const deadStageDir = path.join(tmpDir, "vidForeign", ".stage-99999999-1-1");
       for (const stageDir of [liveStageDir, deadStageDir]) {
         fs.mkdirSync(stageDir, { recursive: true });
         fs.writeFileSync(path.join(stageDir, "media.mp4"), new Uint8Array(500));
@@ -47,6 +49,7 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       expect(fs.existsSync(deadStageDir)).toBe(false);
       store.close();
     } finally {
+      owner.kill();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
