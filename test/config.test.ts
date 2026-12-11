@@ -1,68 +1,11 @@
-import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
-import { loadConfig, resolveBinary } from "../src/config.ts";
+import { loadConfig } from "../src/config.ts";
 import { Semaphore } from "../src/cache/memory-cache.ts";
 import { createRequestHandler } from "../src/routes/router.ts";
+import { makeTempDir, removeTempDirs, withEnv, writeConfigFile } from "./helpers/config-env.ts";
 
-const STEADYTUBE_ENV_KEYS = [
-  "STEADYTUBE_CONFIG",
-  "STEADYTUBE_HOST",
-  "STEADYTUBE_PORT",
-  "STEADYTUBE_ALLOW_REMOTE_BIND",
-  "STEADYTUBE_CACHE_DIR",
-  "STEADYTUBE_LOG_DIR",
-  "STEADYTUBE_LOG_LEVEL",
-  "STEADYTUBE_FIREFOX_PROFILE",
-] as const;
-
-const tempDirs: string[] = [];
-
-function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-config-test-"));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function writeConfigFile(dir: string, content: string): string {
-  const filePath = path.join(dir, "config.json");
-  fs.writeFileSync(filePath, content, "utf8");
-  return filePath;
-}
-
-function withEnv<T>(overrides: Partial<Record<(typeof STEADYTUBE_ENV_KEYS)[number], string | undefined>>, fn: () => T): T {
-  const saved = new Map<string, string | undefined>();
-  for (const key of STEADYTUBE_ENV_KEYS) {
-    saved.set(key, process.env[key]);
-    delete process.env[key];
-  }
-  for (const [key, value] of Object.entries(overrides)) {
-    if (value === undefined) {
-      delete process.env[key];
-    } else {
-      process.env[key] = value;
-    }
-  }
-  try {
-    return fn();
-  } finally {
-    for (const [key, value] of saved) {
-      if (value === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = value;
-      }
-    }
-  }
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
+afterEach(removeTempDirs);
 
 describe("config validation and loading", () => {
   test("rejects JSON null and non-object top-level values with config file path", () => {
@@ -451,81 +394,6 @@ describe("config validation and loading", () => {
     expect(() => new Semaphore("abc" as unknown as number)).toThrow();
   });
 
-  test("checks existence and executability for configured binary paths containing /", () => {
-    const dir = makeTempDir();
-    const missingPath = path.join(dir, "missing-bin");
-    const nonExecFile = path.join(dir, "not-exec");
-    fs.writeFileSync(nonExecFile, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
-    const execFile = path.join(dir, "fake-bin");
-    fs.writeFileSync(execFile, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    const symlinkExec = path.join(dir, "fake-bin-link");
-    fs.symlinkSync(execFile, symlinkExec);
-
-    expect(resolveBinary("yt-dlp", missingPath)).toBeNull();
-    expect(resolveBinary("yt-dlp", nonExecFile)).toBeNull();
-    expect(resolveBinary("yt-dlp", dir)).toBeNull();
-    expect(resolveBinary("yt-dlp", "~/nonexistent-steadytube-bin-xyz")).toBeNull();
-    expect(resolveBinary("yt-dlp", execFile)).toBe(execFile);
-    expect(resolveBinary("yt-dlp", symlinkExec)).toBe(symlinkExec);
-
-    for (const key of ["ytDlp", "deno", "ffmpeg"] as const) {
-      for (const badBin of [missingPath, nonExecFile, dir, "steadytube-nonexistent-binary-xyz"]) {
-        const cfgPath = writeConfigFile(dir, JSON.stringify({ binaries: { [key]: badBin } }));
-        withEnv({}, () => {
-          expect(() => loadConfig(cfgPath)).toThrow(`binaries.${key}`);
-          expect(() => loadConfig(cfgPath)).toThrow(cfgPath);
-        });
-      }
-    }
-
-    // Valid executable paths and explicit null for optional deno/ffmpeg succeed
-    const validBinCfg = writeConfigFile(
-      dir,
-      JSON.stringify({
-        binaries: {
-          ytDlp: execFile,
-          deno: symlinkExec,
-          ffmpeg: null,
-        },
-      }),
-    );
-    withEnv({}, () => {
-      const cfg = loadConfig(validBinCfg);
-      expect(cfg.binaries.ytDlp).toBe(execFile);
-      expect(cfg.binaries.deno).toBe(symlinkExec);
-      expect(cfg.binaries.ffmpeg).toBeNull();
-    });
-
-    // ytDlp cannot be null
-    const nullYtDlpCfg = writeConfigFile(dir, JSON.stringify({ binaries: { ytDlp: null } }));
-    withEnv({}, () => {
-      expect(() => loadConfig(nullYtDlpCfg)).toThrow("binaries.ytDlp");
-      expect(() => loadConfig(nullYtDlpCfg)).toThrow(nullYtDlpCfg);
-    });
-
-    // Documented optional defaults ("deno", "ffmpeg") fall back to null if unavailable
-    const defaultOptionalBinCfg = writeConfigFile(
-      dir,
-      JSON.stringify({ binaries: { deno: "deno", ffmpeg: "ffmpeg" } }),
-    );
-    const origWhich = Bun.which;
-    const origAccessSync = fs.accessSync;
-    try {
-      Bun.which = (() => null) as typeof Bun.which;
-      fs.accessSync = (() => {
-        throw new Error("ENOENT");
-      }) as typeof fs.accessSync;
-      withEnv({}, () => {
-        const cfg = loadConfig(defaultOptionalBinCfg);
-        expect(cfg.binaries.deno).toBeNull();
-        expect(cfg.binaries.ffmpeg).toBeNull();
-      });
-    } finally {
-      Bun.which = origWhich;
-      fs.accessSync = origAccessSync;
-    }
-  });
-
   test("CLI --help lists STEADYTUBE_ALLOW_REMOTE_BIND and invalid config stops startup cleanly", () => {
     const indexPath = path.resolve(import.meta.dir, "..", "src", "index.ts");
     const dir = makeTempDir();
@@ -563,29 +431,6 @@ describe("config validation and loading", () => {
       expect(stderr).toContain(badCfgPath);
       // Clean error message, not an uncaught exception stack trace
       expect(stderr).not.toContain("at loadConfig");
-    });
-  });
-
-  test("loadConfig tracks cacheDirIsDefault for default, config.json, and STEADYTUBE_CACHE_DIR", () => {
-    const dir = makeTempDir();
-    const defaultCfgPath = path.join(dir, "default.json");
-    const explicitDir = path.join(dir, "explicit-cache");
-    const explicitCfgPath = path.join(dir, "explicit.json");
-    fs.writeFileSync(defaultCfgPath, JSON.stringify({}), "utf8");
-    fs.writeFileSync(explicitCfgPath, JSON.stringify({ cacheDir: explicitDir }), "utf8");
-
-    withEnv({}, () => {
-      expect(loadConfig(defaultCfgPath).cacheDirIsDefault).toBe(true);
-
-      const loadedExplicitFile = loadConfig(explicitCfgPath);
-      expect(loadedExplicitFile.cacheDir).toBe(explicitDir);
-      expect(loadedExplicitFile.cacheDirIsDefault).toBe(false);
-    });
-
-    withEnv({ STEADYTUBE_CACHE_DIR: explicitDir }, () => {
-      const loadedExplicitEnv = loadConfig(defaultCfgPath);
-      expect(loadedExplicitEnv.cacheDir).toBe(explicitDir);
-      expect(loadedExplicitEnv.cacheDirIsDefault).toBe(false);
     });
   });
 });
