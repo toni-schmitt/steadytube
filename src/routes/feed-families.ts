@@ -32,6 +32,43 @@ interface PersistedFeedFamilies {
   families: Record<string, Array<{ id: string; requestedAt: number; slowMs?: number }>>;
 }
 
+/**
+ * Merges one family's entries from disk and from memory, dropping entries older than
+ * FEED_REMEMBER_MS. For an id on both sides, requestedAt is the later of the two, and slowMs comes
+ * from the side with the later request (memory on a tie), or from the other side when that is 0.
+ */
+function mergeRememberedFeeds(
+  diskIds: Map<string, RememberedFeed> | undefined,
+  memIds: Map<string, RememberedFeed> | undefined,
+  now: number,
+): Map<string, RememberedFeed> {
+  const combined = new Map<string, RememberedFeed>();
+  if (diskIds) {
+    for (const [id, meta] of diskIds) {
+      if (now - meta.requestedAt <= FEED_REMEMBER_MS) {
+        combined.set(id, { ...meta });
+      }
+    }
+  }
+  if (memIds) {
+    for (const [id, memMeta] of memIds) {
+      if (now - memMeta.requestedAt > FEED_REMEMBER_MS) continue;
+      const prev = combined.get(id);
+      if (!prev) {
+        combined.set(id, { ...memMeta });
+      } else {
+        const requestedAt = Math.max(prev.requestedAt, memMeta.requestedAt);
+        const slowMs =
+          memMeta.requestedAt >= prev.requestedAt
+            ? (memMeta.slowMs > 0 ? memMeta.slowMs : prev.slowMs)
+            : (prev.slowMs > 0 ? prev.slowMs : memMeta.slowMs);
+        combined.set(id, { requestedAt, slowMs });
+      }
+    }
+  }
+  return combined;
+}
+
 export class FeedFamilyHistory {
   private readonly feedFamilies = new Map<string, FeedFamilyState>();
   private readonly feedFamiliesPath: string;
@@ -145,32 +182,8 @@ export class FeedFamilyHistory {
     const families: PersistedFeedFamilies["families"] = {};
 
     for (const familyKey of allFamilyKeys) {
-      const combined = new Map<string, RememberedFeed>();
-      const diskIds = diskFamilies.get(familyKey);
-      if (diskIds) {
-        for (const [id, meta] of diskIds) {
-          if (now - meta.requestedAt <= FEED_REMEMBER_MS) {
-            combined.set(id, { ...meta });
-          }
-        }
-      }
       const memFamily = this.feedFamilies.get(familyKey);
-      if (memFamily) {
-        for (const [id, memMeta] of memFamily.ids) {
-          if (now - memMeta.requestedAt > FEED_REMEMBER_MS) continue;
-          const prev = combined.get(id);
-          if (!prev) {
-            combined.set(id, { ...memMeta });
-          } else {
-            const requestedAt = Math.max(prev.requestedAt, memMeta.requestedAt);
-            const slowMs =
-              memMeta.requestedAt >= prev.requestedAt
-                ? (memMeta.slowMs > 0 ? memMeta.slowMs : prev.slowMs)
-                : (prev.slowMs > 0 ? prev.slowMs : memMeta.slowMs);
-            combined.set(id, { requestedAt, slowMs });
-          }
-        }
-      }
+      const combined = mergeRememberedFeeds(diskFamilies.get(familyKey), memFamily?.ids, now);
       if (combined.size === 0) continue;
 
       // Sort least-recently-requested first so the cap evicts the stalest entries consistently.
@@ -191,7 +204,11 @@ export class FeedFamilyHistory {
       }));
     }
 
-    const payload: PersistedFeedFamilies = { version: 1, families };
+    this.writeFeedFamiliesFile({ version: 1, families });
+  }
+
+  /** Writes through a temp file and a rename, so a failed write leaves the previous file intact. */
+  private writeFeedFamiliesFile(payload: PersistedFeedFamilies): void {
     const tmpPath = `${this.feedFamiliesPath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
     try {
       fs.mkdirSync(this.config.cacheDir, { recursive: true });
