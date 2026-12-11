@@ -1,0 +1,81 @@
+import { describe, expect, test } from "bun:test";
+import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
+import { noopLogger } from "../src/logger.ts";
+import { tryFastInnertubeDirect } from "../src/media/record-from-innertube.ts";
+import { makeEmptyHints } from "./helpers/innertube-hints.ts";
+
+const VIDEO_ID = "abc123XYZ99";
+const NOW_SEC = Math.floor(Date.now() / 1000);
+// Both lie before the builder's own six-hour default expiry.
+const ADAPTIVE_EXPIRE_SEC = NOW_SEC + 5 * 3600;
+const MUXED_EXPIRE_SEC = NOW_SEC + 3600;
+
+function googlevideoUrl(itag: number, expireSec: number, tag = ""): string {
+  return `https://rr1---sn-test.googlevideo.com/videoplayback?itag=${itag}&expire=${expireSec}&clen=1000&dur=10.000${tag}`;
+}
+
+function adaptiveFormat(itag: number, mimeType: string, extra: Record<string, unknown> = {}) {
+  return {
+    itag,
+    url: googlevideoUrl(itag, ADAPTIVE_EXPIRE_SEC),
+    mime_type: mimeType,
+    init_range: { start: 0, end: 99 },
+    index_range: { start: 100, end: 199 },
+    content_length: 1000,
+    bitrate: 128_000,
+    ...extra,
+  };
+}
+
+// An InnerTube client whose every getBasicInfo call answers with the given streaming data.
+function makeDeps(streamingData: Record<string, unknown>) {
+  const info = {
+    playability_status: { status: "OK" },
+    basic_info: { duration: 10, title: "Test video" },
+    streaming_data: streamingData,
+  };
+  return {
+    innertubeProvider: {
+      getClient: async () => ({ getBasicInfo: async () => info }),
+    } as unknown as AnonymousInnertubeProvider,
+    logger: noopLogger,
+    nextRecordGen: () => 1,
+  };
+}
+
+const VIDEO_137 = adaptiveFormat(137, 'video/mp4; codecs="avc1.640028"', { width: 1920, height: 1080 });
+const AUDIO_140 = adaptiveFormat(140, 'audio/mp4; codecs="mp4a.40.2"');
+const MUXED_18 = {
+  itag: 18,
+  url: googlevideoUrl(18, MUXED_EXPIRE_SEC),
+  mime_type: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+  width: 640,
+  height: 360,
+};
+
+describe("tryFastInnertubeDirect", () => {
+  test("registers the muxed streams and lowers the record expiry to their URL expiry", async () => {
+    const deps = makeDeps({ adaptive_formats: [VIDEO_137, AUDIO_140], formats: [MUXED_18] });
+
+    const record = await tryFastInnertubeDirect(VIDEO_ID, "http://127.0.0.1:8787", Promise.resolve(makeEmptyHints()), deps);
+
+    expect(record).not.toBeNull();
+    expect(record!.expiresAt).toBe(MUXED_EXPIRE_SEC * 1000);
+    const muxed = record!.targetsByFid.get("18");
+    expect(muxed).toMatchObject({ kind: "remote", itag: 18, url: MUXED_18.url, mimeType: "video/mp4" });
+    expect(record!.targetsByItag.get(18)).toBe(muxed);
+  });
+
+  test("gives a repeated format id a numeric suffix instead of replacing the first format", async () => {
+    // Two audio tracks with the same itag and no language or track id build the same format id.
+    const secondAudio140 = { ...AUDIO_140, url: googlevideoUrl(140, ADAPTIVE_EXPIRE_SEC, "&xtags=second") };
+    const deps = makeDeps({ adaptive_formats: [VIDEO_137, AUDIO_140, secondAudio140] });
+
+    const record = await tryFastInnertubeDirect(VIDEO_ID, "http://127.0.0.1:8787", Promise.resolve(makeEmptyHints()), deps);
+
+    expect(record).not.toBeNull();
+    expect([...record!.targetsByFid.keys()]).toEqual(["137", "140", "140-2"]);
+    expect(record!.targetsByFid.get("140")).toMatchObject({ url: AUDIO_140.url });
+    expect(record!.targetsByFid.get("140-2")).toMatchObject({ url: secondAudio140.url });
+  });
+});

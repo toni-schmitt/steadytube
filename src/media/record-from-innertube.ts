@@ -223,7 +223,6 @@ export async function tryFastInnertubeDirect(
       lmt: lmtVal,
       rev: revVal,
       xtags: xtagsVal,
-      expireSec: meta.expireSec,
       httpHeaders: {},
       tier: 1,
       resolvedBy: "innertube",
@@ -247,6 +246,7 @@ export async function tryFastInnertubeDirect(
     const mimeType = String(fmt.mime_type || 'video/mp4; codecs="avc1.42001E, mp4a.40.2"');
     const meta = extractUrlMeta(fmt.url, durationSec);
     const clen = Number(fmt.content_length) || meta.clen || 0;
+    if (meta.expireSec < earliestExpireSec) earliestExpireSec = meta.expireSec;
     const formatId = String(itag);
     const lmtVal = String(fmt.last_modified_ms || meta.lmt || "0");
     const revVal = computeRepresentationRev({ lmt: lmtVal });
@@ -289,7 +289,6 @@ export async function tryFastInnertubeDirect(
       lmt: lmtVal,
       rev: revVal,
       xtags: xtagsVal,
-      expireSec: meta.expireSec,
       httpHeaders: {},
       tier: 1,
       resolvedBy: "innertube",
