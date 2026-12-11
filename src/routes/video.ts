@@ -24,36 +24,38 @@ const RESOLUTION_ERRORS: Partial<Record<YtDlpErrorKind, { status: number; logMes
   unavailable: { status: 404, logMessage: "Video unavailable" },
 };
 
+/** Logs a failed video resolution and answers it, for every route that resolves a video. */
+export function handleResolutionError(
+  logger: Logger,
+  videoId: string,
+  err: unknown,
+  route: "video" | "dash" | "videoplayback",
+): Response {
+  const message = cleanVideoErrorMessage(err);
+  const kind = err instanceof YtDlpError ? err.kind : "unknown";
+  const expected = RESOLUTION_ERRORS[kind];
+  if (expected) {
+    logger.warn(expected.logMessage, { videoId, route, kind, error: message });
+  } else {
+    logger.error("Video resolution failed across all tiers", {
+      videoId,
+      route,
+      kind,
+      error: message,
+    });
+  }
+  return Response.json(
+    { error: message },
+    { status: expected?.status ?? 500, headers: { "Cache-Control": "no-store" } },
+  );
+}
+
 export class VideoRoutes {
   constructor(
     private readonly resolver: VideoResolver,
     private readonly fetchFn: FetchLike = ipv4Fetch,
     private readonly logger: Logger = noopLogger,
   ) {}
-
-  private handleResolutionError(
-    videoId: string,
-    err: unknown,
-    route: "video" | "dash",
-  ): Response {
-    const message = cleanVideoErrorMessage(err);
-    const kind = err instanceof YtDlpError ? err.kind : "unknown";
-    const expected = RESOLUTION_ERRORS[kind];
-    if (expected) {
-      this.logger.warn(expected.logMessage, { videoId, route, kind, error: message });
-    } else {
-      this.logger.error("Video resolution failed across all tiers", {
-        videoId,
-        route,
-        kind,
-        error: message,
-      });
-    }
-    return Response.json(
-      { error: message },
-      { status: expected?.status ?? 500, headers: { "Cache-Control": "no-store" } },
-    );
-  }
 
   async handleVideo(videoId: string, origin: string): Promise<Response> {
     if (!VALID_VIDEO_ID_RE.test(videoId)) {
@@ -70,7 +72,7 @@ export class VideoRoutes {
         },
       });
     } catch (err) {
-      return this.handleResolutionError(videoId, err, "video");
+      return handleResolutionError(this.logger, videoId, err, "video");
     }
   }
 
@@ -96,7 +98,7 @@ export class VideoRoutes {
         },
       });
     } catch (err) {
-      return this.handleResolutionError(videoId, err, "dash");
+      return handleResolutionError(this.logger, videoId, err, "dash");
     }
   }
 
