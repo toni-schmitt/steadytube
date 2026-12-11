@@ -499,6 +499,50 @@ describe("cold Tier 3 downloads", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("a reused cached video without a stored source identity is registered again without the listing's exact length", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-cold-unverified-"));
+    let app: ReturnType<typeof createApp> | undefined;
+    try {
+      const vid = makeGlobalSidxMp4Bytes(400);
+      const aud = makeGlobalSidxMp4Bytes(300);
+      const untagged = (fmt: YtDlpFormat): YtDlpFormat => ({ ...fmt, url: `https://rr1---sn.googlevideo.com/videoplayback?itag=${fmt.format_id}` });
+      let videoDownloads = 0;
+      app = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+        logger: noopLogger,
+        innertube: makeMockInnertube(),
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            return { id: videoId, title: "Cold Unverified", duration: 60, formats: [untagged(coldVideoFormat(vid.byteLength)), untagged(coldAudioFormat(aud.byteLength))] };
+          },
+          async downloadFormat(_id, sel, outPath) {
+            if (sel === "137") videoDownloads++;
+            fs.writeFileSync(outPath, sel === "137" ? vid : aud);
+            return outPath;
+          },
+        },
+      });
+      // A file whose sidecar stores neither the DASH hashes nor any source identity
+      const seededPath = path.join(tmpDir, "abc123XYZ99", "tier3-v-137.mp4");
+      fs.mkdirSync(path.dirname(seededPath), { recursive: true });
+      fs.writeFileSync(seededPath, vid);
+      app.ephemeralStore.register("abc123XYZ99", "tier3-v-137", seededPath, "video/mp4", { formatId: "tier3-v-137" });
+
+      const rec = await app.resolver.resolveVideo("abc123XYZ99", "http://127.0.0.1:8787", { minTier: 3 });
+
+      const target = rec.targetsByFid.get("tier3-v-137") as Extract<StreamTarget, { kind: "local" }>;
+      expect(videoDownloads).toBe(0);
+      expect(target.filePath).toBe(seededPath);
+      const entry = app.ephemeralStore.getByKey(target.storeKey!)!;
+      expect(entry.meta?.initHash).toBeTruthy();
+      // Nothing ties the file to this listing, so its length must not be recorded as the source's
+      expect(entry.meta?.sourceClen).toBeUndefined();
+    } finally {
+      app?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 // Formats with an exact size, so the cold build reserves that size before it downloads.
