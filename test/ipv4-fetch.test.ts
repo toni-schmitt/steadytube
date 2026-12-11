@@ -19,6 +19,19 @@ async function listenLocal(server: http.Server): Promise<number> {
   return (server.address() as net.AddressInfo).port;
 }
 
+/**
+ * Rejects if `promise` is still pending after `ms`. A wait that never ends can make bun test hang
+ * instead of reporting a test timeout, for example when the only timer left is unref'd.
+ */
+function settleWithin<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    Bun.sleep(ms).then(() => {
+      throw new Error(`still pending after ${ms} ms`);
+    }),
+  ]);
+}
+
 /** Answers `hostname` with 127.0.0.1 first and a second address, so a rotation is visible. */
 function spyOnTwoAddressDns(hostname: string, onLookup?: () => void) {
   return spyOn(dns, "resolve4").mockImplementation((async (name: string) => {
@@ -137,12 +150,15 @@ describe("ipv4-fetch", () => {
           });
         }
         if (url.pathname === "/stream-bytes") {
-          // Sent chunked, without Content-Length, in chunks of up to 4 bytes.
+          // Sent chunked, without Content-Length, in chunks of up to 4 bytes. With `open`, the
+          // body never ends after the last byte.
           let left = Number(url.searchParams.get("n"));
+          const keepOpen = url.searchParams.has("open");
           return new Response(
             new ReadableStream<Uint8Array>({
               async pull(controller) {
                 if (left <= 0) {
+                  if (keepOpen) return new Promise<void>(() => {});
                   controller.close();
                   return;
                 }
@@ -587,9 +603,12 @@ describe("ipv4-fetch", () => {
     expect(atLimit.headers.get("content-length")).toBeNull();
     expect(await atLimit.text()).toBe("a".repeat(12));
 
-    const overLimit = await ipv4Fetch(`${baseUrl}/stream-bytes?n=13`, { maxBodyBytes: 12 });
+    // The body stays open after 13 bytes, so the limit has to apply before the body ends.
+    const overLimit = await ipv4Fetch(`${baseUrl}/stream-bytes?n=13&open`, { maxBodyBytes: 12 });
     expect(overLimit.headers.get("content-length")).toBeNull();
-    await expect(overLimit.text()).rejects.toThrow(/^Upstream response body exceeded limit \(\d+ > 12\)$/);
+    await expect(settleWithin(overLimit.text(), 2_000)).rejects.toThrow(
+      /^Upstream response body exceeded limit \(\d+ > 12\)$/,
+    );
 
     // The compressed body is far below the limit; only its decoded size is over it.
     const decodedOverLimit = await ipv4Fetch(`${baseUrl}/gzip-1000`, { maxBodyBytes: 100 });
@@ -815,25 +834,16 @@ describe("resolveIpv4 DNS lookups", () => {
       new Promise<string[]>((resolve) => {
         answer = resolve;
       })) as unknown as typeof dns.resolve4);
-    // With a DNS timer that never fires, bun test hangs instead of reporting a test timeout, so a
-    // sleep bounds each wait.
-    const within = <T>(promise: Promise<T>, ms: number) =>
-      Promise.race([
-        promise,
-        Bun.sleep(ms).then(() => {
-          throw new Error(`still pending after ${ms} ms`);
-        }),
-      ]);
     clearIpv4DnsCache();
     try {
-      await expect(within(ipv4Fetch("http://dns-hang.example/", { timeoutMs: 50 }), 1_000)).rejects.toThrow(
+      await expect(settleWithin(ipv4Fetch("http://dns-hang.example/", { timeoutMs: 50 }), 1_000)).rejects.toThrow(
         "IPv4 DNS resolution timed out after 50ms: dns-hang.example",
       );
 
       const ctrl = new AbortController();
       const pending = ipv4Fetch("http://dns-hang.example/", { timeoutMs: 2_000, signal: ctrl.signal });
       setTimeout(() => ctrl.abort(), 20);
-      await expect(within(pending, 1_000)).rejects.toMatchObject({ name: "AbortError" });
+      await expect(settleWithin(pending, 1_000)).rejects.toMatchObject({ name: "AbortError" });
     } finally {
       answer?.([]);
     }
