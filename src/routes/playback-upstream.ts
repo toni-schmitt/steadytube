@@ -91,6 +91,21 @@ function joinSegmentParts(
   let reader = first.getReader();
   let cursor = start;
   let partEnd = start + PART_BYTES - 1;
+
+  // Retry only before this part has supplied bytes. Stay on the same representation
+  // and share the watchdog's remaining time across both attempts.
+  async function fetchNextPart(range: string): Promise<Response> {
+    try {
+      const res = await fetchRange(range, signal);
+      if (res.status < 500) return res;
+      void res.body?.cancel().catch(() => {});
+    } catch {
+      // The connection failed before headers arrived.
+    }
+    signal.throwIfAborted();
+    return fetchRange(range, signal);
+  }
+
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       for (;;) {
@@ -113,7 +128,7 @@ function joinSegmentParts(
         }
         partEnd = Math.min(end, cursor + PART_BYTES - 1);
         const range = `bytes=${cursor}-${partEnd}`;
-        const next = await fetchRange(range, signal);
+        const next = await fetchNextPart(range);
         if (
           signal.aborted ||
           next.status !== 206 ||

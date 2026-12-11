@@ -135,6 +135,37 @@ test("a first-part 403 retries the original segment on the recovered tier", asyn
   ]);
 });
 
+test("a later part retries a network error or 5xx once without repeating earlier bytes", async () => {
+  for (const failure of ["network", "503", "persistent"]) {
+    const requests: string[] = [];
+    let discarded = 0;
+    const { get, target } = fixture(async (url, init) => {
+      requests.push(`${url} ${new Headers(init?.headers).get("range")}`);
+      if (requests.length === 1) return partial(0, PART - 1, new Uint8Array(PART));
+      if (requests.length === 2 || failure === "persistent") {
+        if (failure === "network") throw new Error("connection reset");
+        return new Response(new ReadableStream({ cancel() { discarded++; } }), { status: 503 });
+      }
+      return partial(PART, PART, new Uint8Array([99]));
+    });
+    const res = await get(`bytes=0-${PART}`);
+    if (failure === "persistent") {
+      await expect(res.arrayBuffer()).rejects.toThrow();
+    } else {
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      expect(bytes.length).toBe(PART + 1);
+      expect(bytes.at(-1)).toBe(99);
+    }
+    expect(Boolean(target.stale)).toBe(failure === "persistent");
+    expect(discarded).toBe(failure === "persistent" ? 2 : failure === "503" ? 1 : 0);
+    expect(requests).toEqual([
+      `${target.url} bytes=0-${PART - 1}`,
+      `${target.url} bytes=${PART}-${PART}`,
+      `${target.url} bytes=${PART}-${PART}`,
+    ]);
+  }
+});
+
 test("the proxy never splices a short or oversized part into the next part", async () => {
   for (const size of [PART - 1, PART + 1]) {
     let calls = 0;
