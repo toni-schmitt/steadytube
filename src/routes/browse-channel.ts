@@ -1,5 +1,5 @@
 import type { Logger } from "../logger.ts";
-import type { TtlLruCache } from "../cache/memory-cache.ts";
+import { TtlLruCache } from "../cache/memory-cache.ts";
 import type { AnonymousInnertubeProvider } from "../innertube/client.ts";
 import { ContinuationStore } from "../innertube/continuation-store.ts";
 import {
@@ -35,6 +35,19 @@ const SUPPORTED_CHANNEL_TABS = new Set([
   "search",
 ]);
 
+/** The channel id and author a channel search takes from getChannel(): its session key and mapped videos use them. */
+interface ChannelIdentity {
+  channelId: string;
+  channelAuthor: string;
+}
+
+function channelIdentity(channel: any, resolvedId: string): ChannelIdentity {
+  return {
+    channelId: String(channel.metadata?.external_id || resolvedId),
+    channelAuthor: textOf(channel.metadata?.title || channel.header?.author?.name || ""),
+  };
+}
+
 interface ChannelTabContinuation {
   kind: "videos" | "playlists";
   channelId: string;
@@ -46,6 +59,12 @@ interface ChannelTabContinuation {
 
 export class ChannelRoutes {
   private readonly channelContinuations = new ContinuationStore<ChannelTabContinuation>(300, 15 * 60 * 1000);
+  // The identity per channel id or handle from the request path. With it, a channel search finds and
+  // pages its session without looking the channel up, so a failing lookup cannot fail a page the
+  // session can answer; getChannel() runs only to create or refresh a session. Same size and
+  // lifetime as the search sessions, and rewritten by the lookup before every session is created,
+  // so an entry outlives the sessions built on it.
+  private readonly searchChannelIdentities = new TtlLruCache<string, ChannelIdentity>(100, 10 * 60 * 1000);
 
   constructor(
     private readonly innertube: AnonymousInnertubeProvider,
@@ -120,15 +139,11 @@ export class ChannelRoutes {
       }
 
       const client = await this.innertube.getClient();
-      const resolvedId = await this.normalizeChannelId(client, channelIdOrHandle);
-      const channel: any = await client.getChannel(resolvedId);
-      const channelAuthor = textOf(channel.metadata?.title || channel.header?.author?.name || "");
-      const channelId = String(channel.metadata?.external_id || resolvedId);
 
       if (tab === "search") {
         // Driven here, not awaited as an async method, so the response is returned in the same
         // microtask as the last paging check; see searchChannel.
-        const search = this.searchChannel(channel, channelAuthor, channelId, url, origin);
+        const search = this.searchChannel(client, channelIdOrHandle, url, origin);
         let progress = search.next();
         while (!progress.done) {
           let settled: unknown;
@@ -142,6 +157,10 @@ export class ChannelRoutes {
         }
         return progress.value;
       }
+
+      const resolvedId = await this.normalizeChannelId(client, channelIdOrHandle);
+      const channel: any = await client.getChannel(resolvedId);
+      const { channelId, channelAuthor } = channelIdentity(channel, resolvedId);
 
       const feed = await this.fetchChannelTabFeed(channel, tab, sortBy, isPlaylistTab);
       return this.serializeChannelTab(feed, channelIdOrHandle, tab, isPlaylistTab, channelAuthor, channelId, origin);
@@ -223,12 +242,21 @@ export class ChannelRoutes {
    * from a different session generation.
    */
   private *searchChannel(
-    channel: any,
-    channelAuthor: string,
-    channelId: string,
+    client: any,
+    channelIdOrHandle: string,
     url: URL,
     origin: string,
   ): Generator<Promise<unknown>, Response, unknown> {
+    let channel: any;
+    let identity = this.searchChannelIdentities.get(channelIdOrHandle);
+    if (!identity) {
+      const resolvedId = (yield this.normalizeChannelId(client, channelIdOrHandle)) as string;
+      channel = yield client.getChannel(resolvedId);
+      identity = channelIdentity(channel, resolvedId);
+      this.searchChannelIdentities.set(channelIdOrHandle, identity);
+    }
+    const { channelId, channelAuthor } = identity;
+
     const q = (url.searchParams.get("q") || "").trim();
     if (!q) return Response.json([]);
     if (q.length > MAX_SEARCH_QUERY_LEN) {
@@ -240,6 +268,7 @@ export class ChannelRoutes {
     }
     const sessionKey = `chsearch:${channelId}:${q}`;
     let session = (yield getOrInitSession(this.searchSessions, this.searchInitInflight, sessionKey, page === 1, async () => {
+      channel ??= await this.lookUpSearchChannel(client, channelIdOrHandle);
       const searchFeed: any = await channel.search(q);
       const items = (searchFeed.videos || searchFeed.posts || [])
         .map((n: unknown) =>
@@ -353,6 +382,13 @@ export class ChannelRoutes {
       .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
 
     return Response.json({ videos, continuation: nextToken });
+  }
+
+  private async lookUpSearchChannel(client: any, channelIdOrHandle: string): Promise<any> {
+    const resolvedId = await this.normalizeChannelId(client, channelIdOrHandle);
+    const channel: any = await client.getChannel(resolvedId);
+    this.searchChannelIdentities.set(channelIdOrHandle, channelIdentity(channel, resolvedId));
+    return channel;
   }
 
   private async normalizeChannelId(client: any, idOrHandle: string): Promise<string> {
