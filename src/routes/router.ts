@@ -38,9 +38,11 @@ function isAllowedOrigin(origin: string): boolean {
 
 function addCorsHeaders(res: Response, allowedOrigin: string | null): Response {
   const apply = (headers: Headers) => {
+    // Also without an Origin: a cacheable response stored for a request without one carries no
+    // Access-Control-Allow-Origin, and a browser must not reuse it for a cross-origin request.
+    headers.append("Vary", "Origin");
     if (allowedOrigin) {
       headers.set("Access-Control-Allow-Origin", allowedOrigin);
-      headers.append("Vary", "Origin");
     }
     headers.set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
     headers.set("Access-Control-Allow-Headers", "Range, Content-Type, Authorization");
