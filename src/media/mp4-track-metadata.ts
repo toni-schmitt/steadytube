@@ -259,7 +259,7 @@ function findTopLevelMoovAndSidx(fd: number, fileSize: number): Mp4TopLevelMoovA
     const { type, headerSize } = box;
     // Only a 32-bit size of 0 means "to the end of the file"; a largesize of 0 is invalid.
     const size = box.size === 0 && headerSize === 8 ? fileSize - offset : box.size;
-    if (!Number.isFinite(size) || size < headerSize || offset + size > fileSize) break;
+    if (size < headerSize || offset + size > fileSize) break;
     if (type === "moov" && moovOffset < 0) {
       moovOffset = offset;
       moovSize = size;

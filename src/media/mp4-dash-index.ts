@@ -47,7 +47,7 @@ export function parseMp4DashRanges(buf: Uint8Array): DashByteRanges | null {
     if (!box || box.size === 0) break;
     const { type, size, headerSize } = box;
 
-    if (size < headerSize || !Number.isFinite(size)) break;
+    if (size < headerSize) break;
 
     const boxEnd = offset + size;
 
@@ -232,7 +232,7 @@ function readGlobalSidxLayout(fd: number, fileSize: number): GlobalSidxLayout | 
     // Only a 32-bit size of 0 means "to the end of the file"; a largesize of 0 is invalid.
     const size = box.size === 0 && headerSize === 8 ? fileSize - offset : box.size;
 
-    if (!Number.isFinite(size) || size < headerSize || offset + size > fileSize) {
+    if (size < headerSize || offset + size > fileSize) {
       return null;
     }
 
@@ -355,7 +355,7 @@ export function readMp4BoxHeader(
   const { type, headerSize } = box;
   // Only a 32-bit size of 0 means "to the end of the parent"; a largesize of 0 is invalid.
   const size = box.size === 0 && headerSize === 8 ? limit - offset : box.size;
-  if (!Number.isFinite(size) || size < headerSize || offset + size > limit) return null;
+  if (size < headerSize || offset + size > limit) return null;
   return { type, size, headerSize, end: offset + size };
 }
 
