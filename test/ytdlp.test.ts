@@ -215,6 +215,9 @@ describe("bgutil PO-token provider probe", () => {
       setSystemTime(new Date(t0 + 119_999));
       expect(await runner.isBgutilAvailable()).toBe(false);
       expect(state.pings).toBe(2);
+      setSystemTime(new Date(t0 + 120_000));
+      expect(await runner.isBgutilAvailable()).toBe(true);
+      expect(state.pings).toBe(3);
     } finally {
       setSystemTime();
       server.stop(true);

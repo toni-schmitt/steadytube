@@ -412,6 +412,16 @@ exec sleep 5`,
   // The two tests below pin the clock with setSystemTime. The poll keeps running on real timers
   // but reads the pinned time, so the test decides when each deadline is reached. Their stub
   // writes 100 bytes, waits for the go file, writes 100 more and then hangs.
+  //
+  // Every wait in these and the abort test is short enough that, with all of them timing out, the
+  // test still restores the clock and drains its child well within Bun's 5-second test deadline.
+  // A test cut off by that deadline would run its finally block late, while the next test runs.
+  // Cancels the download and waits up to 500 ms for its process to exit
+  async function cancelAndDrain(handle: ProgressiveDownloadHandle | undefined) {
+    handle?.cancel("Test finished");
+    await Promise.race([handle?.done.catch(() => {}), Bun.sleep(500)]);
+  }
+
   function makeTwoStepStubConfig(tmpRoot: string, goFile: string) {
     return makeStubConfig(
       tmpRoot,
@@ -444,10 +454,10 @@ exec sleep 5`,
           maxTotalTimeoutMs: 60_000,
         },
       );
-      await handle.waitForBytes(100, undefined, 2_000);
+      await handle.waitForBytes(100, undefined, 750);
       setSystemTime(new Date(t0 + 900));
       fs.writeFileSync(goFile, "");
-      await handle.waitForBytes(200, undefined, 2_000);
+      await handle.waitForBytes(200, undefined, 750);
 
       // 1.5 s after the start, but only 0.6 s after the last growth
       setSystemTime(new Date(t0 + 1_500));
@@ -457,14 +467,13 @@ exec sleep 5`,
       setSystemTime(new Date(t0 + 1_900));
       const err = await Promise.race([
         handle.done.catch((e) => e),
-        Bun.sleep(2_000).then(() => "still running"),
+        Bun.sleep(750).then(() => "still running"),
       ]);
       expect(err).toBeInstanceOf(YtDlpError);
       expect(err).toMatchObject({ kind: "timeout", message: expect.stringContaining("stalled") });
     } finally {
       setSystemTime();
-      handle?.cancel("Test finished");
-      await handle?.done.catch(() => {});
+      await cancelAndDrain(handle);
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
@@ -491,23 +500,22 @@ exec sleep 5`,
           maxTotalTimeoutMs: 1_000,
         },
       );
-      await handle.waitForBytes(100, undefined, 2_000);
+      await handle.waitForBytes(100, undefined, 750);
       setSystemTime(new Date(t0 + 900));
       fs.writeFileSync(goFile, "");
-      await handle.waitForBytes(200, undefined, 2_000);
+      await handle.waitForBytes(200, undefined, 750);
 
       // 1 s after the start, only 0.1 s after the last growth
       setSystemTime(new Date(t0 + 1_000));
       const err = await Promise.race([
         handle.done.catch((e) => e),
-        Bun.sleep(2_000).then(() => "still running"),
+        Bun.sleep(750).then(() => "still running"),
       ]);
       expect(err).toBeInstanceOf(YtDlpError);
       expect(err).toMatchObject({ kind: "timeout", message: expect.stringContaining("max duration") });
     } finally {
       setSystemTime();
-      handle?.cancel("Test finished");
-      await handle?.done.catch(() => {});
+      await cancelAndDrain(handle);
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
@@ -526,28 +534,27 @@ exec sleep 5`,
         { useAuth: false, mimeType: "video/webm", expectedSize: 1000, maxBytes: 10_000 },
       );
       const controller = new AbortController();
-      const waited = handle.waitForBytes(1000, controller.signal, 2_000);
+      const waited = handle.waitForBytes(1000, controller.signal, 500);
       const reason = new Error("Reader went away");
       controller.abort(reason);
       await expect(waited).rejects.toBe(reason);
-      await expect(handle.waitForBytes(1000, controller.signal, 2_000)).rejects.toBe(reason);
+      await expect(handle.waitForBytes(1000, controller.signal, 500)).rejects.toBe(reason);
 
       // A reason that is not an Error is replaced by an AbortError
       const stringController = new AbortController();
-      const waitedForString = handle.waitForBytes(1000, stringController.signal, 2_000);
+      const waitedForString = handle.waitForBytes(1000, stringController.signal, 500);
       stringController.abort("reader left");
-      for (const pending of [
-        waitedForString,
-        handle.waitForBytes(1000, stringController.signal, 2_000),
-      ]) {
-        const err = await pending.catch((e) => e);
-        expect(err).toBeInstanceOf(DOMException);
-        expect((err as DOMException).name).toBe("AbortError");
-      }
+      const pendingErr = await waitedForString.catch((e) => e);
+      expect(pendingErr).toBeInstanceOf(DOMException);
+      expect((pendingErr as DOMException).name).toBe("AbortError");
+      const preAbortedErr = await handle
+        .waitForBytes(1000, stringController.signal, 500)
+        .catch((e) => e);
+      expect(preAbortedErr).toBeInstanceOf(DOMException);
+      expect((preAbortedErr as DOMException).name).toBe("AbortError");
       expect(handle.getStatus()).toBe("downloading");
     } finally {
-      handle?.cancel("Test finished");
-      await handle?.done.catch(() => {});
+      await cancelAndDrain(handle);
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
