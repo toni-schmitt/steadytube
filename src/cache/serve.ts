@@ -81,7 +81,7 @@ function rangeResponse(body: ReadableStream<Uint8Array>, head: RangeHead, totalS
   const { headers, range } = head;
   const outHeaders: Record<string, string> = {
     ...headers,
-    "Content-Length": String(range.isPartial ? range.end - range.start + 1 : totalSize),
+    "Content-Length": String(range.end - range.start + 1),
   };
   if (range.isPartial) {
     outHeaders["Content-Range"] = `bytes ${range.start}-${range.end}/${totalSize}`;
