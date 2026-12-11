@@ -166,6 +166,7 @@ describe("yt-dlp download subprocesses", () => {
 
   test("startProgressiveDownload fails with a truncation error when the staging file shrinks", async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-truncate-"));
+    let truncHandle: ProgressiveDownloadHandle | undefined;
     try {
       // The stub shrinks the file only once the go file exists, which the test creates after the
       // poll has published all 200 bytes
@@ -183,7 +184,7 @@ exec sleep 5`,
       truncCfg.playback.enableBgutilPot = false;
       const truncRunner = createYtDlpRunner(truncCfg);
       const truncOut = path.join(tmpRoot, "trunc.webm");
-      const truncHandle = await truncRunner.startProgressiveDownload!(
+      truncHandle = await truncRunner.startProgressiveDownload!(
         "dQw4w9WgXcQ",
         "313",
         truncOut,
@@ -197,7 +198,7 @@ exec sleep 5`,
           maxTotalTimeoutMs: 10_000,
         },
       );
-      await truncHandle.waitForBytes(200, undefined, 5_000);
+      await truncHandle.waitForBytes(200, undefined, 2_000);
       fs.writeFileSync(goFile, "");
       let truncErr: Error | null = null;
       try {
@@ -209,6 +210,8 @@ exec sleep 5`,
       expect(truncErr!.message).toContain("truncated");
       expect(truncHandle.getStatus()).toBe("failed");
     } finally {
+      // Kills the stub, which otherwise waits for the go file forever, when a step above failed
+      truncHandle?.cancel("Test finished");
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
@@ -540,6 +543,9 @@ wait`,
         useAuth: false,
         timeoutMs: 10_000,
       });
+      // Also handled here, so a failed assertion before the rejects check below leaves no unhandled
+      // rejection once the finally block stops the runner
+      descPending.catch(() => {});
       // Poll until the stub has forked its grandchild and written its PID
       const waitDeadline = Date.now() + 3_000;
       while (!fs.existsSync(pidFile) && Date.now() < waitDeadline) {
