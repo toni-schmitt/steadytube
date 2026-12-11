@@ -304,8 +304,6 @@ export class VideoResolver {
       forceRefresh?: boolean;
       minTier?: PlaybackTier;
       maxTier?: PlaybackTier;
-      skipFastInnertube?: boolean;
-      publishToCache?: boolean;
       requireDashPair?: boolean;
     } = {},
   ): Promise<ResolvedVideoRecord> {
@@ -313,10 +311,9 @@ export class VideoResolver {
     this.metrics.totalRequests++;
     const minTier = options.minTier ?? 1;
     const maxTier = options.maxTier ?? 3;
-    const publishToCache = options.publishToCache ?? true;
     const requireDashPair = options.requireDashPair ?? false;
 
-    const cached = !options.forceRefresh && minTier === 1 && publishToCache
+    const cached = !options.forceRefresh && minTier === 1
       ? this.getCached(videoId)
       : undefined;
     const cachedUsable =
@@ -325,21 +322,6 @@ export class VideoResolver {
       (!requireDashPair || hasCompleteDashPair(cached!.adaptiveFormats));
     if (cachedUsable) {
       return rebindRecordOrigin(cached!, origin);
-    }
-
-    // Mid-playback refreshes (`publishToCache: false`) are already single-flighted per
-    // manifest generation by `singleFlightRefresh`; bypass the cache inflight key so two
-    // different manifest generations never collide inside `cache.getOrCompute`.
-    if (!publishToCache) {
-      const resolved = await this.executeEscalationLadder(
-        videoId,
-        CACHE_ORIGIN,
-        minTier,
-        maxTier,
-        Boolean(options.skipFastInnertube),
-        requireDashPair,
-      );
-      return rebindRecordOrigin(resolved, origin);
     }
 
     const forceBecauseStaleOrIncomplete = Boolean(cached && !cachedUsable);
@@ -351,7 +333,7 @@ export class VideoResolver {
       maxTier === 3;
     const inflightKey = usePrimaryInflightKey
       ? `${videoId}:primary`
-      : `${videoId}:t${minTier}-${maxTier}:${requireDashPair ? "dash" : "any"}:${options.skipFastInnertube ? "ytdlp" : "all"}`;
+      : `${videoId}:t${minTier}-${maxTier}:${requireDashPair ? "dash" : "any"}`;
     const callerForceRefresh = Boolean(options.forceRefresh || forceBecauseStaleOrIncomplete);
 
     // Always pass `cache: false` to `getOrCompute` (single-flight coalescing only) so ALL primary
@@ -366,7 +348,6 @@ export class VideoResolver {
         CACHE_ORIGIN,
         minTier,
         maxTier,
-        Boolean(options.skipFastInnertube),
         requireDashPair,
       );
       resolved.startedAt = producerStartedAt;
@@ -451,8 +432,8 @@ export class VideoResolver {
    * mid-playback (403, 410, 429, 5xx, stall). Escalates silently:
    *   Tier 1 -> Tier 1 refresh (if stale) or Tier 2 (Firefox cookies) -> Tier 3 (local disk buffer).
    *
-   * Remote refresh steps resolve with `publishToCache: false` and `maxTier` caps so
-   * incompatible layouts or lower tiers never poison the live cache or clobber other tracks.
+   * Remote refresh steps build their records outside the cache and publish only a verified
+   * target, so incompatible layouts never poison the live cache or clobber other tracks.
    */
   async recoverFormatMidPlayback(
     videoId: string,
@@ -600,7 +581,8 @@ export class VideoResolver {
       logger: this.logger,
       metrics: this.metrics,
       ...this.remoteRecoveryState,
-      resolveVideo: (videoId, origin, options) => this.resolveVideo(videoId, origin, options),
+      tryFastInnertubeDirect: (videoId, origin, hintsPromise) =>
+        this.tryFastInnertubeDirect(videoId, origin, hintsPromise),
       fetchInnertubeHints: (videoId, origin) => this.fetchInnertubeHints(videoId, origin),
       buildResolvedFromYtDlp: (videoId, origin, ytInfo, hints, tier) =>
         this.buildResolvedFromYtDlp(videoId, origin, ytInfo, hints, tier),
@@ -638,7 +620,6 @@ export class VideoResolver {
     origin: string,
     minTier: PlaybackTier,
     maxTier: PlaybackTier = 3,
-    skipFastInnertube = false,
     requireDashPair = false,
   ): Promise<ResolvedVideoRecord> {
     // Launch anonymous IPv4 InnerTube metadata lookup in parallel (non-fatal, capped to 6s)
@@ -655,7 +636,7 @@ export class VideoResolver {
     let tier2Attempted = false;
     let tier2Threw = false;
 
-    if (minTier <= 1 && maxTier >= 1 && !skipFastInnertube) {
+    if (minTier <= 1 && maxTier >= 1) {
       const tier1a = await this.executeTier1aFastInnertube(ctx);
       if (tier1a.record) return tier1a.record;
       lastError = tier1a.error;
