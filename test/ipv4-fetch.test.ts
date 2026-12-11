@@ -702,11 +702,12 @@ describe("ipv4-fetch", () => {
   });
 
   test("a premature close of the upstream connection fails the body and rotates the sticky IPv4 address", async () => {
-    // Promises 100 bytes, sends 6 and closes the connection.
+    // Promises 100 bytes and sends 6; the test closes the connection once the client has read them.
+    const sockets: net.Socket[] = [];
     const closingServer = net.createServer((socket) => {
+      sockets.push(socket);
       socket.once("data", () => {
         socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nchunk1");
-        setTimeout(() => socket.destroy(), 20);
       });
     });
     await new Promise<void>((resolve) => closingServer.listen(0, "127.0.0.1", resolve));
@@ -715,11 +716,15 @@ describe("ipv4-fetch", () => {
     try {
       clearIpv4DnsCache();
       const res = await ipv4Fetch(`http://premature-close.example:${port}/`);
-      await expect(res.text()).rejects.toThrow(/^Upstream connection (aborted|closed prematurely)$/);
+      const reader = res.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("chunk1");
+      for (const socket of sockets) socket.destroy();
+      await expect(reader.read()).rejects.toThrow(/^Upstream connection (aborted|closed prematurely)$/);
       expect(await resolveIpv4("premature-close.example")).toBe("93.184.216.35");
     } finally {
       resolveSpy.mockRestore();
       clearIpv4DnsCache();
+      for (const socket of sockets) socket.destroy();
       closingServer.close();
     }
   });
