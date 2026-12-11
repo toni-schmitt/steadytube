@@ -170,6 +170,10 @@ describe("ipv4-fetch", () => {
             }),
           );
         }
+        const redirectStatus = /^\/redirect-status\/(\d+)$/.exec(url.pathname);
+        if (redirectStatus) {
+          return new Response(null, { status: Number(redirectStatus[1]), headers: { Location: "/echo-host" } });
+        }
         const chain = /^\/redirect-chain\/(\d+)$/.exec(url.pathname);
         if (chain) {
           const left = Number(chain[1]);
@@ -617,15 +621,20 @@ describe("ipv4-fetch", () => {
     expect((await decodedAtLimit.text()).length).toBe(1000);
   });
 
-  test("returns the redirect itself with redirect: manual and rejects it with redirect: error", async () => {
+  test("returns a redirect with redirect: manual, rejects every redirect status with redirect: error and follows it by default", async () => {
     const manual = await ipv4Fetch(`${baseUrl}/redirect`, { redirect: "manual" });
     expect(manual.status).toBe(302);
     expect(manual.headers.get("location")).toBe("/echo-host");
     expect(manual.url).toBe(`${baseUrl}/redirect`);
 
-    await expect(ipv4Fetch(`${baseUrl}/redirect`, { redirect: "error" })).rejects.toThrow(
-      `Unexpected redirect (302) for ${baseUrl}/redirect`,
-    );
+    for (const status of [301, 302, 303, 307, 308]) {
+      const url = `${baseUrl}/redirect-status/${status}`;
+      await expect(ipv4Fetch(url, { redirect: "error" })).rejects.toThrow(`Unexpected redirect (${status}) for ${url}`);
+      const followed = await ipv4Fetch(url);
+      expect(followed.url).toBe(`${baseUrl}/echo-host`);
+      expect(followed.status).toBe(200);
+      await followed.arrayBuffer();
+    }
   });
 
   test("follows at most eight redirects", async () => {
