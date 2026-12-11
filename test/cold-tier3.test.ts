@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { EphemeralStore } from "../src/cache/ephemeral-store.ts";
 import { noopLogger } from "../src/logger.ts";
 import type { YtDlpVideoInfo } from "../src/media/ytdlp.ts";
-import { selectColdTier3Formats } from "../src/media/video-resolver.ts";
+import { selectColdTier3Formats, type StreamTarget } from "../src/media/video-resolver.ts";
 import { createApp } from "../src/server.ts";
 import { makeMockInnertube, makeTestConfig } from "./helpers/app.ts";
 import { makeGlobalSidxMp4Bytes } from "./helpers/media-bytes.ts";
@@ -228,6 +229,124 @@ describe("cold Tier 3 downloads", () => {
       expect(rev2Target?.kind === "local" && rev2Target.size).toBe(vidB.byteLength);
     } finally {
       appColdRev?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("cold Tier 3 downloads pick a fresh path beside surviving files, keep the reused video's sourceRev when the audio download fails, and leave sourceRev unset when lmt is missing or the declared filesize does not match", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-cold-meta-"));
+    let appCold: ReturnType<typeof createApp> | undefined;
+    try {
+      const mp4Bytes = makeGlobalSidxMp4Bytes(400);
+      const audBytes = makeGlobalSidxMp4Bytes(280);
+
+      const dirCold = path.join(tmpDir, "r6-cold-meta");
+      new EphemeralStore(dirCold, 50_000, 60_000).close();
+      const survivorDir = path.join(dirCold, "vidColdR611");
+      fs.mkdirSync(survivorDir, { recursive: true });
+      const existingBase = path.join(survivorDir, "tier3-v-137.mp4");
+      const existingGen1 = path.join(survivorDir, "tier3-v-137-g1.mp4");
+      fs.writeFileSync(existingBase, new Uint8Array([1, 2, 3, 4])); // invalid/unindexed survivor
+      fs.writeFileSync(existingGen1, new Uint8Array([5, 6, 7, 8])); // surviving -g1 file from previous run!
+      let coldPhase = 1;
+      let failAudio = false;
+      appCold = createApp(makeTestConfig(dirCold, { authEnabled: false }), {
+        logger: noopLogger,
+        innertube: makeMockInnertube(),
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            // Phase 1: exact filesize + lmt=111, Phase 2: audio fails, Phase 3: no lmt (must NOT reuse lmt=111!),
+            // Phase 4: declared filesize mismatch (must NOT stamp sourceRev/xtags!)
+            const lmtPart = coldPhase <= 2 ? "&lmt=111" : coldPhase === 4 ? "&lmt=444&xtags=acont=original" : "";
+            const declSize = coldPhase === 4 ? mp4Bytes.byteLength + 999 : mp4Bytes.byteLength;
+            return {
+              id: videoId,
+              title: `Cold Phase ${coldPhase}`,
+              duration: 60,
+              formats: [
+                {
+                  format_id: "137",
+                  ext: "mp4",
+                  protocol: "m3u8_native",
+                  vcodec: "avc1.640028",
+                  acodec: "none",
+                  width: 1920,
+                  height: 1080,
+                  fps: 30,
+                  filesize: declSize,
+                  url: `https://rr1---sn.googlevideo.com/videoplayback?itag=137${lmtPart}`,
+                },
+                {
+                  format_id: "140",
+                  ext: "m4a",
+                  protocol: "m3u8_native",
+                  vcodec: "none",
+                  acodec: "mp4a.40.2",
+                  abr: 128,
+                  filesize: audBytes.byteLength,
+                  url: `https://rr1---sn.googlevideo.com/videoplayback?itag=140${lmtPart}`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, sel, outPath) {
+            if (sel === "140" && failAudio) {
+              throw new Error("audio download failed");
+            }
+            fs.writeFileSync(outPath, sel === "137" ? mp4Bytes : audBytes);
+            return outPath;
+          },
+        },
+      });
+
+      const rCold1 = await appCold.resolver.resolveVideo("vidColdR611", "http://127.0.0.1:8787", { minTier: 3 });
+      const vTarget1 = rCold1.targetsByFid.get("tier3-v-137");
+      expect(vTarget1?.kind).toBe("local");
+      const vLocal1 = vTarget1 as Extract<StreamTarget, { kind: "local" }>;
+      // #4: Existing base & -g1 survivors were NOT clobbered (fresh unique path allocated)
+      expect(vLocal1.filePath).not.toBe(existingBase);
+      expect(vLocal1.filePath).not.toBe(existingGen1);
+      expect(fs.readFileSync(existingGen1)).toEqual(Buffer.from([5, 6, 7, 8]));
+      const vEntry1 = appCold.ephemeralStore.getByKey(vLocal1.storeKey!)!;
+      expect(vEntry1.meta?.sourceRev).toBe("111");
+      expect(vEntry1.meta?.initHash).toBeTruthy();
+
+      // #9: Phase 2 reuses cached video while audio must re-download and fails -> video sidecar MUST stay completely intact!
+      const aLocal1 = rCold1.targetsByFid.get("tier3-a-140") as Extract<StreamTarget, { kind: "local" }>;
+      appCold.ephemeralStore.deleteByKey(aLocal1.storeKey!);
+      coldPhase = 2;
+      failAudio = true;
+      appCold.resolver.invalidateVideo("vidColdR611");
+      await expect(
+        appCold.resolver.resolveVideo("vidColdR611", "http://127.0.0.1:8787", { minTier: 3 }),
+      ).rejects.toThrow();
+      const vEntryAfterFail = appCold.ephemeralStore.getByKey(vLocal1.storeKey!)!;
+      expect(vEntryAfterFail.meta?.sourceRev).toBe("111");
+      expect(vEntryAfterFail.meta?.layout).toBe(vEntry1.meta?.layout);
+      expect(vEntryAfterFail.meta?.initHash).toBe(vEntry1.meta?.initHash);
+      expect(vEntryAfterFail.meta?.indexHash).toBe(vEntry1.meta?.indexHash);
+
+      // #5a: Phase 3 omits lmt -> MUST NOT reuse entry tagged with sourceRev="111"!
+      coldPhase = 3;
+      failAudio = false;
+      appCold.resolver.invalidateVideo("vidColdR611");
+      const rCold3 = await appCold.resolver.resolveVideo("vidColdR611", "http://127.0.0.1:8787", { minTier: 3 });
+      const vLocal3 = rCold3.targetsByFid.get("tier3-v-137") as Extract<StreamTarget, { kind: "local" }>;
+      expect(vLocal3.filePath).not.toBe(vLocal1.filePath);
+      const vEntry3 = appCold.ephemeralStore.getByKey(vLocal3.storeKey!)!;
+      expect(vEntry3.meta?.sourceRev ?? null).toBeNull();
+
+      // #5b: Phase 4 declared filesize mismatches downloaded raw bytes -> MUST NOT stamp sourceRev/xtags!
+      coldPhase = 4;
+      appCold.resolver.invalidateVideo("vidColdR611");
+      const rCold4 = await appCold.resolver.resolveVideo("vidColdR611", "http://127.0.0.1:8787", { minTier: 3 });
+      const vLocal4 = rCold4.targetsByFid.get("tier3-v-137") as Extract<StreamTarget, { kind: "local" }>;
+      const vEntry4 = appCold.ephemeralStore.getByKey(vLocal4.storeKey!)!;
+      expect(vEntry4.meta?.sourceRev ?? null).toBeNull();
+      expect(vEntry4.meta?.xtags ?? null).toBeNull();
+    } finally {
+      appCold?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

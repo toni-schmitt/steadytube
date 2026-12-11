@@ -4,10 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { noopLogger } from "../src/logger.ts";
 import type { YtDlpVideoInfo } from "../src/media/ytdlp.ts";
+import type { StreamTarget } from "../src/media/video-resolver.ts";
 import { createApp } from "../src/server.ts";
 import { makeMockInnertube, makeTestConfig } from "./helpers/app.ts";
 import { makeFakeVideoSource } from "./helpers/fake-video-source.ts";
-import { makeMp4StreamBytes } from "./helpers/media-bytes.ts";
+import { makeMp4StreamBytes, makeWebmStreamBytes } from "./helpers/media-bytes.ts";
 
 describe("upstream requests", () => {
   test("forwards a request with If-Range upstream without its Range header", async () => {
@@ -271,6 +272,99 @@ describe("upstream requests", () => {
       expect(directUnsolicited.status).toBe(502);
     } finally {
       appFraming?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("an unsolicited or malformed upstream 416 is not forwarded, a ranged HEAD on a stale target gets 200 from Tier 2 without the format's inherited range header, and a legacy itag-251 WebM entry whose cached metadata has no MIME type is served as audio/webm", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-416-head-legacy-webm-"));
+    let appMisc: ReturnType<typeof createApp> | undefined;
+    try {
+      const webmFixture = makeWebmStreamBytes(180);
+
+      let mode11: "unsolicited-416" | "malformed-416" | "head-ok" = "unsolicited-416";
+      const seenRanges13: Array<string | null> = [];
+      appMisc = createApp(makeTestConfig(path.join(tmpDir, "r6-misc11"), { authEnabled: true }), {
+        logger: noopLogger,
+        innertube: makeMockInnertube(),
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            return {
+              id: videoId,
+              title: "Misc R6",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "18",
+                  ext: "mp4",
+                  protocol: "https",
+                  vcodec: "avc1.42001E",
+                  acodec: "mp4a.40.2",
+                  width: 640,
+                  height: 360,
+                  fps: 30,
+                  url: `https://rr1---${useAuth ? "t2-misc" : "t1-misc"}.googlevideo.com/videoplayback?itag=18&dur=60&expire=1999999999`,
+                  http_headers: { range: "bytes=0-1", "if-range": '"injected"', "User-Agent": "CustomUA" },
+                },
+              ],
+            };
+          },
+          async downloadFormat() { throw new Error("unused"); },
+        },
+        fetchRawFn: async (_u, init) => {
+          const hdrs = new Headers(init?.headers);
+          seenRanges13.push(hdrs.get("range"));
+          if (mode11 === "unsolicited-416") {
+            return new Response(null, { status: 416, headers: { "Content-Range": "bytes */100" } });
+          }
+          if (mode11 === "malformed-416") {
+            return new Response(null, { status: 416, headers: { "Content-Range": "bytes 0-9/100" } });
+          }
+          return new Response(null, { status: 200, headers: { "Content-Length": "500" } });
+        },
+      });
+      appMisc.config.playback.ephemeralBuffer.enabled = false;
+      const vMiscUrl = ((await (await appMisc.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/vidMiscR611"))).json()) as any).formatStreams[0].url as string;
+
+      // #11a: Unsolicited 416 (no outbound Range) is rejected (not forwarded as 416)
+      mode11 = "unsolicited-416";
+      const unsol416 = await appMisc.fetch(new Request(vMiscUrl));
+      expect(unsol416.status).not.toBe(416);
+
+      // #11b: 416 with partial Content-Range (`bytes 0-9/100` instead of `bytes */100`) is rejected
+      mode11 = "malformed-416";
+      const bad416 = await appMisc.fetch(new Request(vMiscUrl, { headers: { Range: "bytes=500-600" } }));
+      expect(bad416.status).not.toBe(416);
+
+      // #12 & #13: Ranged HEAD on stale target recovers cleanly AND strips inherited lowercase `range` header!
+      mode11 = "head-ok";
+      seenRanges13.length = 0;
+      const tMisc = appMisc.resolver.getStreamTarget("vidMiscR611", "18", 18) as Extract<StreamTarget, { kind: "remote" }>;
+      tMisc.stale = true;
+      const rangedHeadRec = await appMisc.fetch(
+        new Request(vMiscUrl, { method: "HEAD", headers: { Range: "bytes=999999999-999999999" } }),
+      );
+      expect(rangedHeadRec.status).toBe(200);
+      expect(rangedHeadRec.headers.get("x-steadytube-tier")).toBe("2");
+      expect(seenRanges13[0]).toBeNull(); // Inherited lowercase range was stripped!
+
+      // #16: Cache-miss disk shortcut upgrades legacy audio itag 251 .webm without sidecar mimeType to audio/webm
+      const legacyPath = appMisc.ephemeralStore.getPathFor("vidWebmDisk", "legacy-a", "webm");
+      fs.writeFileSync(legacyPath, webmFixture.bytes);
+      const legacyEntry = appMisc.ephemeralStore.register("vidWebmDisk", "legacy-a", legacyPath, "video/webm");
+      // Simulate pre-sidecar legacy entry whose metadata lacks mimeType
+      legacyEntry.meta = { formatId: "legacy-a" };
+      const diskAudioRes = await appMisc.fetch(
+        new Request(
+          `http://127.0.0.1:8787/videoplayback?v=vidWebmDisk&fid=legacy-a&itag=251&clen=${webmFixture.bytes.byteLength}`,
+          { headers: { Range: "bytes=0-31" } },
+        ),
+      );
+      expect(diskAudioRes.status).toBe(206);
+      expect(diskAudioRes.headers.get("content-type")).toBe("audio/webm");
+    } finally {
+      appMisc?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

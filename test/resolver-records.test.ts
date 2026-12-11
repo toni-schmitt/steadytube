@@ -7,7 +7,7 @@ import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import type { YtDlpVideoInfo } from "../src/media/ytdlp.ts";
 import { createApp } from "../src/server.ts";
 import { makeTestConfig } from "./helpers/app.ts";
-import { makeMp4StreamBytes } from "./helpers/media-bytes.ts";
+import { makeGlobalSidxMp4Bytes, makeMp4StreamBytes } from "./helpers/media-bytes.ts";
 
 describe("resolved video records", () => {
   test("a slower resolveVideo without a complete DASH pair does not overwrite a faster complete record", async () => {
@@ -212,6 +212,79 @@ describe("resolved video records", () => {
       expect(appR3.resolver.getCached("abc123XYZ99")?.tier).toBe(1);
     } finally {
       appR3?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a late forceRefresh waiter that joins an older in-flight resolveVideo does not overwrite a newer cached record", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-late-waiter-"));
+    let appSeq7: ReturnType<typeof createApp> | undefined;
+    try {
+      const mp4Bytes = makeGlobalSidxMp4Bytes(400);
+      const audBytes = makeGlobalSidxMp4Bytes(280);
+
+      let t2InFlightStarted!: () => void;
+      const t2InFlightStartedP = new Promise<void>((r) => { t2InFlightStarted = r; });
+      let releaseT2InFlight!: () => void;
+      appSeq7 = createApp(makeTestConfig(path.join(tmpDir, "r6-seq7"), { authEnabled: true }), {
+        logger: noopLogger,
+        innertube: {
+          async getClient() {
+            return {
+              async getInfo() {
+                return {
+                  streaming_data: {
+                    adaptive_formats: [
+                      { itag: 137, init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
+                      { itag: 140, init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
+                    ],
+                  },
+                  basic_info: {},
+                  watch_next_feed: [],
+                };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider,
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            if (useAuth) {
+              t2InFlightStarted();
+              await new Promise<void>((r) => { releaseT2InFlight = r; });
+            }
+            return {
+              id: videoId,
+              title: useAuth ? "Old T2" : "New T1",
+              duration: 60,
+              formats: [
+                { format_id: "137", ext: "mp4", protocol: "https", container: "mp4_dash", vcodec: "avc1.640028", acodec: "none", width: 1920, height: 1080, fps: 30, filesize: mp4Bytes.byteLength, url: `https://rr1---${useAuth ? "old-t2" : "new-t1"}.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}` },
+                { format_id: "140", ext: "m4a", protocol: "https", container: "m4a_dash", vcodec: "none", acodec: "mp4a.40.2", tbr: 128, filesize: audBytes.byteLength, url: `https://rr1---${useAuth ? "old-t2" : "new-t1"}.googlevideo.com/videoplayback?itag=140&dur=60&expire=1999999999&clen=${audBytes.byteLength}` },
+              ],
+            };
+          },
+          async downloadFormat() { throw new Error("unused"); },
+        },
+      });
+      const olderT2 = appSeq7.resolver.resolveVideo("vidSeq71111", "http://127.0.0.1:8787", { minTier: 2, maxTier: 2 });
+      await t2InFlightStartedP;
+      const newerT1 = await appSeq7.resolver.resolveVideo("vidSeq71111", "http://127.0.0.1:8787", { requireDashPair: true });
+      expect(newerT1.tier).toBe(1);
+      // Late waiter joins the ALREADY in-flight olderT2 with forceRefresh: true!
+      const lateForceWaiter = appSeq7.resolver.resolveVideo("vidSeq71111", "http://127.0.0.1:8787", {
+        minTier: 2,
+        maxTier: 2,
+        forceRefresh: true,
+      });
+      releaseT2InFlight();
+      const [outOld, outLate] = await Promise.all([olderT2, lateForceWaiter]);
+      // Neither may overwrite newerT1 in the cache!
+      expect(outOld.tier).toBe(1);
+      expect(outLate.tier).toBe(1);
+      expect(appSeq7.resolver.getCached("vidSeq71111")?.tier).toBe(1);
+    } finally {
+      appSeq7?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

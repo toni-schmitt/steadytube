@@ -213,4 +213,88 @@ describe("progressive download fallback", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("a progressive download started by recovery falls back to the remote target when it fails mid-wait", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-recovered-progressive-"));
+    let appProg8: ReturnType<typeof createApp> | undefined;
+    try {
+      const progMp4 = makeMp4StreamBytes(600);
+      let failFirstUpstream8 = true;
+      let failProg8!: () => void;
+      appProg8 = createApp(makeTestConfig(path.join(tmpDir, "r6-prog8"), { authEnabled: false }), {
+        logger: noopLogger,
+        innertube: makeMockInnertube(),
+        fetchRawFn: async (_u, init) => {
+          if (failFirstUpstream8) {
+            failFirstUpstream8 = false;
+            return new Response("Forbidden", { status: 403 });
+          }
+          const range = new Headers(init?.headers).get("range") || "bytes=400-449";
+          const m = /^bytes=(\d+)-(\d+)$/.exec(range)!;
+          const s = Number(m[1]);
+          const e = Number(m[2]);
+          const slice = progMp4.slice(s, e + 1);
+          return new Response(slice, {
+            status: 206,
+            headers: { "Content-Range": `bytes ${s}-${e}/${progMp4.byteLength}`, "Content-Length": String(slice.byteLength) },
+          });
+        },
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            return {
+              id: videoId,
+              title: "Recovered Prog Fallback",
+              duration: 60,
+              formats: [
+                { format_id: "137", ext: "mp4", protocol: "https", container: "mp4_dash", vcodec: "avc1.640028", acodec: "none", width: 1920, height: 1080, fps: 30, filesize: progMp4.byteLength, url: `https://rr1---prog8.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${progMp4.byteLength}` },
+              ],
+            };
+          },
+          async downloadFormat() { throw new Error("unused"); },
+          async startProgressiveDownload(videoId, sel, outPath, opts): Promise<ProgressiveDownloadHandle> {
+            const tmpPath = `${outPath}.p8.tmp.mp4`;
+            fs.writeFileSync(tmpPath, progMp4.subarray(0, 350));
+            let status: "downloading" | "completed" | "failed" = "downloading";
+            const waiters: Array<() => void> = [];
+            const done = new Promise<{ filePath: string; size: number }>((_, reject) => {
+              failProg8 = () => {
+                status = "failed";
+                for (const w of waiters.splice(0)) w();
+                reject(new Error("prog failed mid-wait"));
+              };
+            });
+            return {
+              videoId,
+              formatId: opts.cacheFormatId || sel,
+              mimeType: opts.mimeType,
+              expectedSize: opts.expectedSize,
+              done,
+              getReadablePath: () => tmpPath,
+              getAvailableBytes: () => 350,
+              getStatus: () => status,
+              getError: () => (status === "failed" ? new Error("prog failed mid-wait") : null),
+              touch: () => {},
+              cancel: () => { status = "failed"; },
+              waitForBytes(minBytes) {
+                if (status !== "downloading" || 350 >= minBytes) return Promise.resolve();
+                return new Promise<void>((resolve) => waiters.push(resolve));
+              },
+            };
+          },
+        },
+      });
+      const v8Url = ((await (await appProg8.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/vidProg8111"))).json()) as any).adaptiveFormats[0].url as string;
+      // First request hits 403 -> recovers to progressive handle (in recovered branch) -> waits past 350B -> prog fails -> falls through to fallbackRemote!
+      const req8 = appProg8.fetch(new Request(v8Url, { headers: { Range: "bytes=400-449" } }));
+      await new Promise((r) => setTimeout(r, 25));
+      failProg8();
+      const res8 = await req8;
+      expect(res8.status).toBe(206);
+      expect((await res8.arrayBuffer()).byteLength).toBe(50);
+    } finally {
+      appProg8?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
