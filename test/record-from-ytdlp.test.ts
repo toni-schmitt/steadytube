@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { Semaphore } from "../src/cache/memory-cache.ts";
 import { buildResolvedFromYtDlp } from "../src/media/record-from-ytdlp.ts";
 import type { YtDlpVideoInfo } from "../src/media/ytdlp.ts";
@@ -113,6 +113,50 @@ describe("buildResolvedFromYtDlp", () => {
       expect(record.targetsByFid.get("18")).toMatchObject({ kind: "remote", itag: 18 });
     } finally {
       timers.mockRestore();
+    }
+  });
+
+  test("a DASH probe queued for a slot still runs after the wall clock jumps forward, as it does when the machine wakes from sleep", async () => {
+    const ytInfo: YtDlpVideoInfo = {
+      id: "abc123XYZ99",
+      duration: 10,
+      formats: [
+        { format_id: "137", url: googlevideoUrl(137, ADAPTIVE_EXPIRE_SEC), protocol: "https", ext: "mp4", vcodec: "avc1.640028", acodec: "none", width: 1920, height: 1080 },
+        { format_id: "136", url: googlevideoUrl(136, ADAPTIVE_EXPIRE_SEC), protocol: "https", ext: "mp4", vcodec: "avc1.4d401f", acodec: "none", width: 1280, height: 720 },
+      ],
+    };
+    let firstProbeStarted!: () => void;
+    const firstProbing = new Promise<void>((resolve) => {
+      firstProbeStarted = resolve;
+    });
+    let finishFirstProbe!: () => void;
+    const firstProbeFinished = new Promise<void>((resolve) => {
+      finishFirstProbe = resolve;
+    });
+    const probedItags: string[] = [];
+    try {
+      const build = buildResolvedFromYtDlp(ytInfo.id, "http://127.0.0.1:8787", ytInfo, makeEmptyHints(), 1, {
+        // One slot, so the second probe waits for the first
+        probeSemaphore: new Semaphore(1),
+        fetchRaw: async (url) => {
+          probedItags.push(new URL(String(url)).searchParams.get("itag")!);
+          if (probedItags.length === 1) {
+            firstProbeStarted();
+            await firstProbeFinished;
+          }
+          throw new Error("no network in this test");
+        },
+        nextRecordGen: () => 1,
+      });
+      await firstProbing;
+      // Timers do not run while the machine sleeps, but the wall clock moves on
+      setSystemTime(new Date(Date.now() + 3_600_000));
+      finishFirstProbe();
+      await build;
+
+      expect(probedItags).toEqual(["137", "136"]);
+    } finally {
+      setSystemTime();
     }
   });
 });
