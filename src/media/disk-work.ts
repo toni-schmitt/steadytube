@@ -142,17 +142,15 @@ export class DiskWorkTracker {
     videoId: string,
     baseStorageFormatId: string,
     ext: string,
-    allowReuseExisting = false,
   ): { storageFormatId: string; outPath: string; storeKey: string; releaseClaim: () => void } {
     let storageFormatId = baseStorageFormatId;
     let outPath = this.ephemeralStore.getPathFor(videoId, storageFormatId, ext);
     let storeKey = this.ephemeralStore.makeKey(videoId, storageFormatId);
     while (
       this.claimedDestinations.has(outPath) ||
-      (!allowReuseExisting &&
-        (this.ephemeralStore.isRetired(storeKey, outPath) ||
-          Boolean(this.ephemeralStore.getByKey(storeKey)) ||
-          fs.existsSync(outPath)))
+      this.ephemeralStore.isRetired(storeKey, outPath) ||
+      Boolean(this.ephemeralStore.getByKey(storeKey)) ||
+      fs.existsSync(outPath)
     ) {
       storageFormatId = `${baseStorageFormatId.slice(0, 56)}-g${++this.writerSeq}-${crypto.randomBytes(3).toString("hex")}`;
       outPath = this.ephemeralStore.getPathFor(videoId, storageFormatId, ext);

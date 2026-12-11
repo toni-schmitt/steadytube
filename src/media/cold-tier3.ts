@@ -13,6 +13,7 @@ import {
   hasValidGlobalMp4Sidx,
   probeLocalFileDashRanges,
   probeMp4TrackMetadata,
+  type ProbedMp4TrackMetadata,
 } from "./container-probe.ts";
 import type { DiskWorkTracker } from "./disk-work.ts";
 import type { InnertubeMetaHints } from "./innertube-hints.ts";
@@ -34,7 +35,7 @@ import {
   resolveAudioTrackMeta,
   selectColdTier3Formats,
 } from "./ytdlp-formats.ts";
-import { YtDlpError, type YtDlpRunner, type YtDlpVideoInfo } from "./ytdlp.ts";
+import { YtDlpError, type YtDlpFormat, type YtDlpRunner, type YtDlpVideoInfo } from "./ytdlp.ts";
 
 export interface ColdTier3State {
   coldTier3Inflight: Map<string, Promise<ResolvedVideoRecord>>;
@@ -69,6 +70,35 @@ export interface BuildResolvedFromEphemeralBufferDeps
     ranges: DashRangeIdentity | undefined,
   ) => DashRangeIdentity | undefined;
   nextRecordGen: () => number;
+}
+
+// Where one cold Tier 3 track is written: a reusable cached file, or a freshly claimed path.
+interface ColdSlot {
+  wasCached: boolean;
+  existingEntry: EphemeralFileEntry | null;
+  prevSize: number;
+  storageFormatId: string;
+  outPath: string;
+  storeKey: string;
+  releaseClaim: () => void;
+}
+
+// One track of a cold Tier 3 build. Video and audio run the same sequence; only these differ.
+interface ColdTrack {
+  kind: "video" | "audio";
+  mimeType: "video/mp4" | "audio/mp4";
+  fid: string;
+  slot: ColdSlot;
+  reserveKey: string;
+  selector: string;
+  matchedFmt: YtDlpFormat | null;
+  expectedBytes: number;
+  expectedExactClen: number;
+  sourceRev: string | null;
+  sourceXtags: string | null;
+  // Why the probed file cannot serve as this track (wrong track type, too tall), or null.
+  rejectProbed: (probed: ProbedMp4TrackMetadata | null) => string | null;
+  downloaded: boolean;
 }
 
 export async function buildResolvedFromEphemeralBuffer(
@@ -182,7 +212,7 @@ export async function buildResolvedFromEphemeralBuffer(
       xtags: string | null,
       exactClen: number,
       mimeType: string,
-    ) => {
+    ): ColdSlot => {
       const reusable = findReusableColdEntry(fid, sourceRev, xtags, exactClen, mimeType);
       if (reusable) {
         const releaseClaim = deps.diskWork.claimExistingDestination(reusable.filePath);
@@ -199,13 +229,8 @@ export async function buildResolvedFromEphemeralBuffer(
       }
       // Always claim a strictly non-colliding path (checked against claims, retired paths,
       // registered entries, AND existing files on disk) so surviving revisions are never overwritten.
-      const claimed = deps.diskWork.claimUniqueDestination(videoId, fid, ext, false);
-      return {
-        wasCached: false,
-        existingEntry: null as EphemeralFileEntry | null,
-        prevSize: 0,
-        ...claimed,
-      };
+      const claimed = deps.diskWork.claimUniqueDestination(videoId, fid, ext);
+      return { wasCached: false, existingEntry: null, prevSize: 0, ...claimed };
     };
 
     return await deps.coldTier3Semaphore.run(async () => {
@@ -223,7 +248,7 @@ export async function buildResolvedFromEphemeralBuffer(
       );
       // The `finally` below releases both claims, but it is not armed yet: release the video
       // claim here if choosing the audio slot fails.
-      let audioSlot: ReturnType<typeof selectColdSlot>;
+      let audioSlot: ColdSlot;
       try {
         audioSlot = selectColdSlot(
           audioFid,
@@ -238,11 +263,7 @@ export async function buildResolvedFromEphemeralBuffer(
         throw err;
       }
 
-      const videoStoreFormatId = videoSlot.storageFormatId;
-      const videoPath = videoSlot.outPath;
       const videoStoreKey = videoSlot.storeKey;
-      const audioStoreFormatId = audioSlot.storageFormatId;
-      const audioPath = audioSlot.outPath;
       const audioStoreKey = audioSlot.storeKey;
       const videoReserveKey = `${videoStoreKey}:w${deps.diskWork.nextWriterSeq()}`;
       const audioReserveKey = `${audioStoreKey}:w${deps.diskWork.nextWriterSeq()}`;
@@ -250,215 +271,187 @@ export async function buildResolvedFromEphemeralBuffer(
       deps.ephemeralStore.pin(videoStoreKey);
       deps.ephemeralStore.pin(audioStoreKey);
 
-      let downloadedVideo = false;
-      let downloadedAudio = false;
+      // Download the exact selected format_id so advertised codec/resolution/fps match the file 1:1.
+      // When ytInfo is unavailable, strictly constrain selectors to MP4/M4A <= maxH (never bare bestvideo/bestaudio).
+      // Video comes first and is registered with its complete verified sidecar metadata before the
+      // audio download starts, so an audio failure can never wipe the video's playback identity.
+      const tracks: ColdTrack[] = [
+        {
+          kind: "video",
+          mimeType: "video/mp4",
+          fid: videoFid,
+          slot: videoSlot,
+          reserveKey: videoReserveKey,
+          selector: matchedVideoFmt
+            ? matchedVideoFmt.format_id
+            : `bestvideo[height<=${maxH}][ext=mp4][vcodec^=avc1]/bestvideo[height<=${maxH}][ext=mp4]`,
+          matchedFmt: matchedVideoFmt,
+          expectedBytes: expectedVideoBytes,
+          expectedExactClen: expectedVideoExactClen,
+          sourceRev: videoSourceRev,
+          sourceXtags: videoSourceXtags,
+          rejectProbed: (probed) => {
+            if (probed?.height && probed.height > maxH) {
+              return `Tier 3 downloaded video height ${probed.height}p exceeds maxFormatHeight ${maxH}p`;
+            }
+            if (probed?.isAudio && !probed.isVideo) return "Tier 3 video download produced an audio-only track";
+            return null;
+          },
+          downloaded: false,
+        },
+        {
+          kind: "audio",
+          mimeType: "audio/mp4",
+          fid: audioFid,
+          slot: audioSlot,
+          reserveKey: audioReserveKey,
+          selector: matchedAudioFmt
+            ? matchedAudioFmt.format_id
+            : `bestaudio[ext=m4a][acodec^=mp4a]/bestaudio[ext=mp4][acodec^=mp4a]/bestaudio[ext=m4a]/bestaudio[ext=mp4]`,
+          matchedFmt: matchedAudioFmt,
+          expectedBytes: expectedAudioBytes,
+          expectedExactClen: expectedAudioExactClen,
+          sourceRev: audioSourceRev,
+          sourceXtags: audioSourceXtags,
+          rejectProbed: (probed) =>
+            probed?.isVideo && !probed.isAudio ? "Tier 3 audio download produced a video-only track" : null,
+          downloaded: false,
+        },
+      ];
+
       try {
-        // Download the exact selected format_id so advertised codec/resolution/fps match the file 1:1.
-        // When ytInfo is unavailable, strictly constrain selectors to MP4/M4A <= maxH (never bare bestvideo/bestaudio).
-        const videoSelector = matchedVideoFmt
-          ? matchedVideoFmt.format_id
-          : `bestvideo[height<=${maxH}][ext=mp4][vcodec^=avc1]/bestvideo[height<=${maxH}][ext=mp4]`;
-        const audioSelector = matchedAudioFmt
-          ? matchedAudioFmt.format_id
-          : `bestaudio[ext=m4a][acodec^=mp4a]/bestaudio[ext=mp4][acodec^=mp4a]/bestaudio[ext=m4a]/bestaudio[ext=mp4]`;
-
-        let videoSourceVerified = videoSlot.wasCached;
-        if (!videoSlot.wasCached) {
-          const videoBudget = deps.ephemeralStore.getAvailableBudgetFor(videoReserveKey);
-          if (expectedVideoBytes > 0) {
-            if (!deps.ephemeralStore.reserveBytes(videoReserveKey, expectedVideoBytes)) {
+        // One loop body instead of a helper: an async helper would add a microtask layer to a
+        // build that runs inside a shared in-flight promise, a semaphore and a disk job.
+        const prepared = [];
+        let registeredBytes = 0;
+        for (const track of tracks) {
+          const { slot, reserveKey } = track;
+          // A cached entry counts as verified only when it stored the source identity it was
+          // downloaded under; a fresh download is verified against the yt-dlp listing below.
+          let sourceVerified =
+            slot.wasCached &&
+            Boolean(
+              slot.existingEntry?.meta?.sourceRev ||
+                slot.existingEntry?.meta?.xtags ||
+                slot.existingEntry?.meta?.sourceClen !== undefined,
+            );
+          if (!slot.wasCached) {
+            const budget = deps.ephemeralStore.getAvailableBudgetFor(reserveKey);
+            if (track.expectedBytes > 0) {
+              if (!deps.ephemeralStore.reserveBytes(reserveKey, track.expectedBytes)) {
+                throw new Error(
+                  `Tier 3 ${track.kind} track exceeds available ephemeral disk budget (${track.expectedBytes} > ${maxCacheBytes})`,
+                );
+              }
+            } else if (budget <= 0) {
+              throw new Error(`Insufficient ephemeral disk budget for Tier 3 ${track.kind} track`);
+            }
+            const dl = await downloadWithAuthFallback(deps, videoId, track.selector, slot.outPath, {
+              preferAuth: ytInfoUsedAuth,
+              maxBytes: Math.min(maxCacheBytes, budget),
+              // reserveBytes replaces the key's amount: keep the up-front size until the file outgrows it
+              onStagingBytes: (bytes) =>
+                deps.ephemeralStore.reserveBytes(reserveKey, Math.max(track.expectedBytes, bytes)),
+            });
+            track.downloaded = true;
+            if (deps.diskWork.isStopped()) throw new Error("Server shutting down");
+            const actualRawSize = fs.statSync(slot.outPath).size;
+            sourceVerified =
+              Boolean(track.matchedFmt) &&
+              dl.usedAuth === ytInfoUsedAuth &&
+              (track.expectedExactClen === 0 || actualRawSize === track.expectedExactClen);
+            if (!deps.ephemeralStore.reserveBytes(reserveKey, actualRawSize)) {
               throw new Error(
-                `Tier 3 video track exceeds available ephemeral disk budget (${expectedVideoBytes} > ${maxCacheBytes})`,
+                `Tier 3 ${track.kind} track exceeds shared ephemeral disk budget (${actualRawSize} > ${maxCacheBytes})`,
               );
             }
-          } else if (videoBudget <= 0) {
-            throw new Error("Insufficient ephemeral disk budget for Tier 3 video track");
           }
-          const videoDl = await downloadWithAuthFallback(deps, videoId, videoSelector, videoPath, {
-            preferAuth: ytInfoUsedAuth,
-            maxBytes: Math.min(maxCacheBytes, videoBudget),
-            // reserveBytes replaces the key's amount: keep the up-front size until the file outgrows it
-            onStagingBytes: (bytes) =>
-              deps.ephemeralStore.reserveBytes(videoReserveKey, Math.max(expectedVideoBytes, bytes)),
-          });
-          downloadedVideo = true;
-          if (deps.diskWork.isStopped()) throw new Error("Server shutting down");
-          const actualRawVideoSize = fs.statSync(videoPath).size;
-          videoSourceVerified =
-            Boolean(matchedVideoFmt) &&
-            videoDl.usedAuth === ytInfoUsedAuth &&
-            (expectedVideoExactClen === 0 || actualRawVideoSize === expectedVideoExactClen);
-          if (!deps.ephemeralStore.reserveBytes(videoReserveKey, actualRawVideoSize)) {
+          const finalPath = await deps.ensureDashIndexedFile(
+            slot.outPath,
+            track.mimeType,
+            reserveKey,
+            slot.wasCached ? slot.prevSize : 0,
+          );
+          if (deps.diskWork.isStopped() || deps.ephemeralStore.isClosed()) {
+            throw new Error("Server shutting down");
+          }
+          const size = fs.statSync(finalPath).size;
+          deps.ephemeralStore.releaseReservation(reserveKey);
+          const growth = slot.wasCached ? Math.max(0, size - slot.prevSize) : size;
+          if (
+            registeredBytes + size > maxCacheBytes ||
+            growth > deps.ephemeralStore.getAvailableBudgetFor(reserveKey)
+          ) {
             throw new Error(
-              `Tier 3 video track exceeds shared ephemeral disk budget (${actualRawVideoSize} > ${maxCacheBytes})`,
+              registeredBytes > 0
+                ? `Tier 3 combined tracks exceed maxCacheBytes (${registeredBytes + size} > ${maxCacheBytes})`
+                : `Tier 3 ${track.kind} track exceeds maxCacheBytes (${size} > ${maxCacheBytes})`,
             );
           }
-        }
-        const finalVideoPath = await deps.ensureDashIndexedFile(
-          videoPath,
-          "video/mp4",
-          videoReserveKey,
-          videoSlot.wasCached ? videoSlot.prevSize : 0,
-        );
-        if (deps.diskWork.isStopped() || deps.ephemeralStore.isClosed()) {
-          throw new Error("Server shutting down");
-        }
-        const videoSize = fs.statSync(finalVideoPath).size;
-        deps.ephemeralStore.releaseReservation(videoReserveKey);
-        const videoGrowth = videoSlot.wasCached ? Math.max(0, videoSize - videoSlot.prevSize) : videoSize;
-        if (videoSize > maxCacheBytes || videoGrowth > deps.ephemeralStore.getAvailableBudgetFor(videoReserveKey)) {
-          throw new Error(
-            `Tier 3 video track exceeds maxCacheBytes (${videoSize} > ${maxCacheBytes})`,
-          );
-        }
 
-        // Validate, probe, and register the video track with its COMPLETE verified sidecar metadata
-        // BEFORE awaiting audio so a subsequent audio failure can NEVER wipe the video's playback identity!
-        const videoRanges = hasValidGlobalMp4Sidx(finalVideoPath)
-          ? probeLocalFileDashRanges(finalVideoPath, "video/mp4")
-          : null;
-        if (!videoRanges) {
-          if (videoSlot.wasCached) deps.ephemeralStore.deleteByKey(videoStoreKey);
-          throw new Error("Tier 3 downloaded video track lacks valid global DASH index ranges");
-        }
-        const probedVideo = probeMp4TrackMetadata(finalVideoPath);
-        if (probedVideo?.height && probedVideo.height > maxH) {
-          if (videoSlot.wasCached) deps.ephemeralStore.deleteByKey(videoStoreKey);
-          throw new Error(
-            `Tier 3 downloaded video height ${probedVideo.height}p exceeds maxFormatHeight ${maxH}p`,
-          );
-        }
-        if (probedVideo?.isAudio && !probedVideo.isVideo) {
-          if (videoSlot.wasCached) deps.ephemeralStore.deleteByKey(videoStoreKey);
-          throw new Error("Tier 3 video download produced an audio-only track");
-        }
-        const videoDashRanges: DashRangeIdentity = deps.attachVerifiedLocalHashes(finalVideoPath, {
-          init: videoRanges.init,
-          index: videoRanges.index,
-        })!;
-        const videoRev = computeRepresentationRev({ dashRanges: videoDashRanges });
-        const effectiveVideoSourceRev = videoSourceVerified ? videoSourceRev : null;
-        const effectiveVideoXtags = videoSourceVerified ? videoSourceXtags : null;
-        const effectiveVideoSourceClen =
-          videoSourceVerified && expectedVideoExactClen > 0 ? expectedVideoExactClen : undefined;
-        const videoEntry =
-          videoSlot.wasCached &&
-          videoSlot.existingEntry &&
-          videoSize === videoSlot.prevSize &&
-          videoSlot.existingEntry.meta?.layout === formatDashLayoutKey(videoDashRanges) &&
-          videoSlot.existingEntry.meta?.rev === videoRev &&
-          videoSlot.existingEntry.meta?.initHash === videoDashRanges.initHash &&
-          videoSlot.existingEntry.meta?.indexHash === videoDashRanges.indexHash
-            ? videoSlot.existingEntry
-            : deps.ephemeralStore.register(videoId, videoStoreFormatId, finalVideoPath, "video/mp4", {
-                formatId: videoFid,
-                layout: formatDashLayoutKey(videoDashRanges),
-                rev: videoRev,
-                sourceRev: effectiveVideoSourceRev,
-                ...(effectiveVideoSourceClen !== undefined ? { sourceClen: effectiveVideoSourceClen } : {}),
-                xtags: effectiveVideoXtags,
-                initHash: videoDashRanges.initHash,
-                indexHash: videoDashRanges.indexHash,
-              });
-
-        let audioSourceVerified =
-          audioSlot.wasCached &&
-          Boolean(
-            audioSlot.existingEntry?.meta?.sourceRev ||
-              audioSlot.existingEntry?.meta?.xtags ||
-              audioSlot.existingEntry?.meta?.sourceClen !== undefined,
-          );
-        if (!audioSlot.wasCached) {
-          const audioBudget = deps.ephemeralStore.getAvailableBudgetFor(audioReserveKey);
-          if (expectedAudioBytes > 0) {
-            if (!deps.ephemeralStore.reserveBytes(audioReserveKey, expectedAudioBytes)) {
-              throw new Error(
-                `Tier 3 audio track exceeds available ephemeral disk budget (${expectedAudioBytes} > ${maxCacheBytes})`,
-              );
-            }
-          } else if (audioBudget <= 0) {
-            throw new Error("Insufficient ephemeral disk budget for Tier 3 audio track");
+          const ranges = hasValidGlobalMp4Sidx(finalPath)
+            ? probeLocalFileDashRanges(finalPath, track.mimeType)
+            : null;
+          if (!ranges) {
+            if (slot.wasCached) deps.ephemeralStore.deleteByKey(slot.storeKey);
+            throw new Error(`Tier 3 downloaded ${track.kind} track lacks valid global DASH index ranges`);
           }
-          const audioDl = await downloadWithAuthFallback(deps, videoId, audioSelector, audioPath, {
-            preferAuth: ytInfoUsedAuth,
-            maxBytes: Math.min(maxCacheBytes, audioBudget),
-            onStagingBytes: (bytes) =>
-              deps.ephemeralStore.reserveBytes(audioReserveKey, Math.max(expectedAudioBytes, bytes)),
-          });
-          downloadedAudio = true;
-          if (deps.diskWork.isStopped()) throw new Error("Server shutting down");
-          const actualRawAudioSize = fs.statSync(audioPath).size;
-          audioSourceVerified =
-            Boolean(matchedAudioFmt) &&
-            audioDl.usedAuth === ytInfoUsedAuth &&
-            (expectedAudioExactClen === 0 || actualRawAudioSize === expectedAudioExactClen);
-          if (!deps.ephemeralStore.reserveBytes(audioReserveKey, actualRawAudioSize)) {
-            throw new Error(
-              `Tier 3 audio track exceeds shared ephemeral disk budget (${actualRawAudioSize} > ${maxCacheBytes})`,
-            );
+          const probed = probeMp4TrackMetadata(finalPath);
+          const rejection = track.rejectProbed(probed);
+          if (rejection) {
+            if (slot.wasCached) deps.ephemeralStore.deleteByKey(slot.storeKey);
+            throw new Error(rejection);
           }
+          const dashRanges: DashRangeIdentity = deps.attachVerifiedLocalHashes(finalPath, {
+            init: ranges.init,
+            index: ranges.index,
+          })!;
+          const rev = computeRepresentationRev({ dashRanges });
+          const effectiveSourceRev = sourceVerified ? track.sourceRev : null;
+          const effectiveXtags = sourceVerified ? track.sourceXtags : null;
+          const effectiveSourceClen =
+            sourceVerified && track.expectedExactClen > 0 ? track.expectedExactClen : undefined;
+          const entry =
+            slot.wasCached &&
+            slot.existingEntry &&
+            size === slot.prevSize &&
+            slot.existingEntry.meta?.layout === formatDashLayoutKey(dashRanges) &&
+            slot.existingEntry.meta?.rev === rev &&
+            slot.existingEntry.meta?.initHash === dashRanges.initHash &&
+            slot.existingEntry.meta?.indexHash === dashRanges.indexHash
+              ? slot.existingEntry
+              : deps.ephemeralStore.register(videoId, slot.storageFormatId, finalPath, track.mimeType, {
+                  formatId: track.fid,
+                  layout: formatDashLayoutKey(dashRanges),
+                  rev,
+                  sourceRev: effectiveSourceRev,
+                  ...(effectiveSourceClen !== undefined ? { sourceClen: effectiveSourceClen } : {}),
+                  xtags: effectiveXtags,
+                  initHash: dashRanges.initHash,
+                  indexHash: dashRanges.indexHash,
+                });
+          registeredBytes += entry.size;
+          prepared.push({ finalPath, entry, dashRanges, rev, probed, sourceVerified, effectiveSourceRev, effectiveXtags });
         }
-        const finalAudioPath = await deps.ensureDashIndexedFile(
-          audioPath,
-          "audio/mp4",
-          audioReserveKey,
-          audioSlot.wasCached ? audioSlot.prevSize : 0,
-        );
-        if (deps.diskWork.isStopped() || deps.ephemeralStore.isClosed()) {
-          throw new Error("Server shutting down");
-        }
-        const audioSize = fs.statSync(finalAudioPath).size;
-        deps.ephemeralStore.releaseReservation(audioReserveKey);
-        const audioGrowth = audioSlot.wasCached ? Math.max(0, audioSize - audioSlot.prevSize) : audioSize;
-        if (
-          videoEntry.size + audioSize > maxCacheBytes ||
-          audioGrowth > deps.ephemeralStore.getAvailableBudgetFor(audioReserveKey)
-        ) {
-          throw new Error(
-            `Tier 3 combined tracks exceed maxCacheBytes (${videoEntry.size + audioSize} > ${maxCacheBytes})`,
-          );
-        }
-
-        const audioRanges = hasValidGlobalMp4Sidx(finalAudioPath)
-          ? probeLocalFileDashRanges(finalAudioPath, "audio/mp4")
-          : null;
-        if (!audioRanges) {
-          if (audioSlot.wasCached) deps.ephemeralStore.deleteByKey(audioStoreKey);
-          throw new Error("Tier 3 downloaded audio track lacks valid global DASH index ranges");
-        }
-        const probedAudio = probeMp4TrackMetadata(finalAudioPath);
-        if (probedAudio?.isVideo && !probedAudio.isAudio) {
-          if (audioSlot.wasCached) deps.ephemeralStore.deleteByKey(audioStoreKey);
-          throw new Error("Tier 3 audio download produced a video-only track");
-        }
-        const audioDashRanges: DashRangeIdentity = deps.attachVerifiedLocalHashes(finalAudioPath, {
-          init: audioRanges.init,
-          index: audioRanges.index,
-        })!;
-        const audioRev = computeRepresentationRev({ dashRanges: audioDashRanges });
-        const effectiveAudioSourceRev = audioSourceVerified ? audioSourceRev : null;
-        const effectiveAudioXtags = audioSourceVerified ? audioSourceXtags : null;
-        const effectiveAudioSourceClen =
-          audioSourceVerified && expectedAudioExactClen > 0 ? expectedAudioExactClen : undefined;
-        const audioEntry =
-          audioSlot.wasCached &&
-          audioSlot.existingEntry &&
-          audioSize === audioSlot.prevSize &&
-          audioSlot.existingEntry.meta?.layout === formatDashLayoutKey(audioDashRanges) &&
-          audioSlot.existingEntry.meta?.rev === audioRev &&
-          audioSlot.existingEntry.meta?.initHash === audioDashRanges.initHash &&
-          audioSlot.existingEntry.meta?.indexHash === audioDashRanges.indexHash
-            ? audioSlot.existingEntry
-            : deps.ephemeralStore.register(videoId, audioStoreFormatId, finalAudioPath, "audio/mp4", {
-                formatId: audioFid,
-                layout: formatDashLayoutKey(audioDashRanges),
-                rev: audioRev,
-                sourceRev: effectiveAudioSourceRev,
-                ...(effectiveAudioSourceClen !== undefined ? { sourceClen: effectiveAudioSourceClen } : {}),
-                xtags: effectiveAudioXtags,
-                initHash: audioDashRanges.initHash,
-                indexHash: audioDashRanges.indexHash,
-              });
+        const {
+          finalPath: finalVideoPath,
+          entry: videoEntry,
+          dashRanges: videoDashRanges,
+          rev: videoRev,
+          probed: probedVideo,
+          effectiveSourceRev: effectiveVideoSourceRev,
+          effectiveXtags: effectiveVideoXtags,
+        } = prepared[0]!;
+        const {
+          finalPath: finalAudioPath,
+          entry: audioEntry,
+          dashRanges: audioDashRanges,
+          rev: audioRev,
+          probed: probedAudio,
+          sourceVerified: audioSourceVerified,
+          effectiveSourceRev: effectiveAudioSourceRev,
+          effectiveXtags: effectiveAudioXtags,
+        } = prepared[1]!;
 
         const resolvedDurationSec = Math.max(
           1,
@@ -510,8 +503,8 @@ export async function buildResolvedFromEphemeralBuffer(
         targetsByItag.set(vItag, videoTarget);
 
         adaptiveFormats.push({
-          index: videoRanges.index,
-          init: videoRanges.init,
+          index: videoDashRanges.index,
+          init: videoDashRanges.init,
           bitrate: String(Math.max(100_000, Math.round((videoEntry.size * 8) / resolvedDurationSec))),
           url: buildProxyPlaybackUrl({
             origin,
@@ -569,8 +562,8 @@ export async function buildResolvedFromEphemeralBuffer(
             })
           : null;
         adaptiveFormats.push({
-          index: audioRanges.index,
-          init: audioRanges.init,
+          index: audioDashRanges.index,
+          init: audioDashRanges.init,
           bitrate: String(Math.max(32_000, Math.round((audioEntry.size * 8) / resolvedDurationSec))),
           url: buildProxyPlaybackUrl({
             origin,
@@ -647,11 +640,10 @@ export async function buildResolvedFromEphemeralBuffer(
         };
       } catch (err) {
         // Clean up untracked files if one download failed mid-way
-        if (downloadedVideo && !deps.ephemeralStore.getByKey(videoStoreKey) && fs.existsSync(videoPath)) {
-          try { fs.unlinkSync(videoPath); } catch { /* ignore */ }
-        }
-        if (downloadedAudio && !deps.ephemeralStore.getByKey(audioStoreKey) && fs.existsSync(audioPath)) {
-          try { fs.unlinkSync(audioPath); } catch { /* ignore */ }
+        for (const { downloaded, slot } of tracks) {
+          if (downloaded && !deps.ephemeralStore.getByKey(slot.storeKey) && fs.existsSync(slot.outPath)) {
+            try { fs.unlinkSync(slot.outPath); } catch { /* ignore */ }
+          }
         }
         throw err;
       } finally {
