@@ -208,8 +208,9 @@ describe("DASH audio track variants", () => {
         logger: noopLogger,
         ytDlp: descYtDlp,
         innertube: descYtDlpInnertube,
-        // A format that loses its descriptive mark misses its range hint and is probed; answer locally.
-        fetchRawFn: async () => new Response(mp4Bytes, { status: 200 }),
+        // A format that misses its range hint is probed. Answer locally, with a layout (index
+        // 152-195) that no hint carries, so a lost hint shows in the ranges.
+        fetchRawFn: async () => new Response(makeGlobalSidxMp4Bytes(), { status: 200 }),
       });
       const descMpd = await (await appDescYt.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang04"))).text();
       const descAudioSets = [...descMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
