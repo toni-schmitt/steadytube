@@ -248,14 +248,20 @@ describe("comment replies", () => {
     const parent = {
       ...commentThread("parent", { reply_count: "3" }),
       has_replies: true,
-      // In youtubei.js, getReplies() returns the thread with its first replies under `replies`, and
-      // the thread's getContinuation() returns the next batch under `contents`.
+      // In youtubei.js, getReplies() returns the thread with its first replies loaded, and each
+      // getContinuation() a page of further replies; both list them under `replies`.
       async getReplies() {
         return {
           replies: [commentThread("reply1"), commentThread("reply2")],
           has_continuation: true,
           async getContinuation() {
-            return { contents: [commentThread("reply3")], has_continuation: false };
+            return {
+              replies: [commentThread("reply3")],
+              has_continuation: true,
+              async getContinuation() {
+                return { replies: [commentThread("reply4")], has_continuation: false };
+              },
+            };
           },
         };
       },
@@ -270,7 +276,10 @@ describe("comment replies", () => {
     expect(replies.continuation).toEqual(expect.any(String));
 
     const more = await getCommentsJson(routes, `?continuation=${encodeURIComponent(replies.continuation)}`);
-    expect(more).toEqual({ comments: [expect.objectContaining({ commentId: "reply3" })], continuation: null });
+    expect(more).toEqual({ comments: [expect.objectContaining({ commentId: "reply3" })], continuation: expect.any(String) });
+
+    const last = await getCommentsJson(routes, `?continuation=${encodeURIComponent(more.continuation)}`);
+    expect(last).toEqual({ comments: [expect.objectContaining({ commentId: "reply4" })], continuation: null });
   });
 });
 
