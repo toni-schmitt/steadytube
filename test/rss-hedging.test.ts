@@ -9,6 +9,7 @@ import { makeMockInnertube, makeTestConfig, ROUTER_CONFIG_OVERRIDES, ROUTER_INNE
 describe("RSS feed hedging", () => {
   test("RSS feed hedges slow/stalled attempts on a fresh connection + alternate IPv4 and aborts the loser", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-hedge-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const calls: Array<{
         id: string;
@@ -105,7 +106,7 @@ describe("RSS feed hedging", () => {
       const cfg = makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
       // Concurrency 2 gives 1 primary permit + 1 spare permit for hedging without exceeding the cap.
       cfg.rss.maxConcurrentUpstream = 2;
-      const app = createApp(cfg, {
+      app = createApp(cfg, {
         logger: noopLogger,
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
@@ -194,8 +195,8 @@ describe("RSS feed hedging", () => {
       expect(abortCalls[0]!.signal?.aborted).toBe(true);
 
       expect(peakActiveUpstream).toBeLessThanOrEqual(2);
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
