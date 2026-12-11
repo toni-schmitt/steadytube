@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { noopLogger } from "../src/logger.ts";
-import { createYtDlpRunner, YtDlpError } from "../src/media/ytdlp.ts";
+import { BudgetExceededError, createYtDlpRunner, YtDlpError } from "../src/media/ytdlp.ts";
 import {
   startProgressiveDownload,
   type ProgressiveDownloadHandle,
@@ -54,11 +54,9 @@ describe("yt-dlp download subprocesses", () => {
         { useAuth: false, mimeType: "video/webm", expectedSize: 1500, maxBytes: 1000 },
       );
       // Registered before the first poll, so the poll that sees all 1500 bytes decides the waiter
-      await expect(handle.waitForBytes(1500, undefined, 2_000)).rejects.toMatchObject({
-        name: "BudgetExceededError",
-      });
+      await expect(handle.waitForBytes(1500, undefined, 2_000)).rejects.toBeInstanceOf(BudgetExceededError);
       expect(handle.getAvailableBytes()).toBeLessThanOrEqual(1000);
-      await expect(handle.done).rejects.toMatchObject({ name: "BudgetExceededError" });
+      await expect(handle.done).rejects.toBeInstanceOf(BudgetExceededError);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
@@ -643,7 +641,7 @@ exec sleep 5`,
         capErr = err as Error;
       }
       expect(capErr).not.toBeNull();
-      expect(capErr!.name).toBe("BudgetExceededError");
+      expect(capErr).toBeInstanceOf(BudgetExceededError);
       expect(fs.readdirSync(capDir)).toEqual([]);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -702,7 +700,7 @@ exec sleep 10`,
         fastErr = err as Error;
       }
       expect(fastErr).not.toBeNull();
-      expect(fastErr!.name).toBe("BudgetExceededError");
+      expect(fastErr).toBeInstanceOf(BudgetExceededError);
       expect(fs.existsSync(fastOut)).toBe(false);
       expect(fs.readdirSync(fastDir)).toEqual([]);
     } finally {
@@ -738,7 +736,7 @@ head -c 1500 /dev/zero > "$OUT-Frag1"`,
         dlSidecarErr = err as Error;
       }
       expect(dlSidecarErr).not.toBeNull();
-      expect(dlSidecarErr!.name).toBe("BudgetExceededError");
+      expect(dlSidecarErr).toBeInstanceOf(BudgetExceededError);
       expect(fs.existsSync(sidecarOut)).toBe(false);
       expect(fs.readdirSync(sidecarDir)).toEqual([]);
 
@@ -769,7 +767,7 @@ head -c 1500 /dev/zero > "$OUT-Frag1"`,
         progSidecarErr = err as Error;
       }
       expect(progSidecarErr).not.toBeNull();
-      expect(progSidecarErr!.name).toBe("BudgetExceededError");
+      expect(progSidecarErr).toBeInstanceOf(BudgetExceededError);
       expect(sawStagingBytes).toBeGreaterThanOrEqual(1700);
       expect(fs.existsSync(progSidecarOut)).toBe(false);
       expect(fs.readdirSync(sidecarDir)).toEqual([]);
