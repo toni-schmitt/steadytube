@@ -51,9 +51,13 @@ export function createIpv4ResponseStream(
     }
   }
 
+  // Outside start() so cancel() can set it too. The `aborted` handler, which Bun fires synchronously
+  // inside res.destroy(), rotates the address only while it is unset, so a body the caller cancels
+  // or that exceeds maxBodyBytes does not count as an upstream failure.
+  let closed = false;
+
   return new ReadableStream<Uint8Array>({
     start(controller) {
-      let closed = false;
       let receivedBytes = 0;
       const cleanup = () => {
         setBodyAbort(null);
@@ -169,7 +173,7 @@ export function createIpv4ResponseStream(
 
       res.on("aborted", () => {
         cleanup();
-        if (!options.alternateIpv4 && !options.signal?.aborted) {
+        if (!closed && !options.alternateIpv4 && !options.signal?.aborted) {
           rotateIpv4();
         }
         if (sourceStream !== res) sourceStream.destroy();
@@ -211,6 +215,7 @@ export function createIpv4ResponseStream(
       sourceStream.resume();
     },
     cancel() {
+      closed = true;
       setBodyAbort(null);
       options.signal?.removeEventListener("abort", onAbort);
       sourceStream.destroy();
