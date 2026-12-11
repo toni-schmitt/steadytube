@@ -302,7 +302,7 @@ describe("config validation and loading", () => {
     );
   });
 
-  test("rejects out-of-range, non-integer and non-numeric limits, naming the setting and the config file", () => {
+  test("rejects out-of-range, fractional and numeric-string limits, naming the setting and the config file", () => {
     const dir = makeTempDir();
 
     const invalidNumericCases: Array<[string, Record<string, unknown>]> = [
@@ -391,7 +391,7 @@ describe("config validation and loading", () => {
     });
   });
 
-  test("rejects a bgutilPotUrl that is not an http(s) URL with a host", () => {
+  test("rejects malformed bgutilPotUrl values and non-HTTP(S) URLs", () => {
     const dir = makeTempDir();
 
     // Invalid bgutilPotUrl (including forms that Python urlsplit parses without host)
@@ -409,7 +409,7 @@ describe("config validation and loading", () => {
     }
   });
 
-  test("rejects empty or non-string string settings from the config file and from the environment", () => {
+  test("rejects blank or non-string string settings from the config file and whitespace-only environment overrides", () => {
     const dir = makeTempDir();
 
     // Invalid string settings from file and env
