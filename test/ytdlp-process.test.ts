@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, setSystemTime, test } from "bun:test";
+import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { noopLogger } from "../src/logger.ts";
 import { createYtDlpRunner, YtDlpError } from "../src/media/ytdlp.ts";
 import {
@@ -109,6 +109,42 @@ describe("yt-dlp download subprocesses", () => {
       );
       await expect(handle.done).rejects.toMatchObject({ name: "SizeMismatchError" });
     } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("startProgressiveDownload reports SizeMismatchError when the file outgrows the expected size within one poll", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-poll-growth-"));
+    const realStatSync = fs.statSync;
+    let grown = false;
+    // The poll measures the staging file twice per tick, once with its own stat and once in the
+    // directory scan. Growing the file from 900 to 1500 bytes right after the first measurement
+    // that sees 900 forces growth past the expected size between the two, whichever runs first.
+    const statSpy = spyOn(fs, "statSync").mockImplementation(((filePath: fs.PathLike, ...rest: unknown[]) => {
+      const stats = (realStatSync as (...args: unknown[]) => fs.Stats | undefined)(filePath, ...rest);
+      if (!grown && String(filePath).startsWith(tmpRoot) && stats?.size === 900) {
+        grown = true;
+        fs.appendFileSync(String(filePath), new Uint8Array(600));
+      }
+      return stats;
+    }) as typeof fs.statSync);
+    let handle: ProgressiveDownloadHandle | undefined;
+    try {
+      const runner = createYtDlpRunner(makeStubConfig(tmpRoot, `head -c 900 /dev/zero > "$OUT"\nexec sleep 5`));
+      handle = await runner.startProgressiveDownload!("dQw4w9WgXcQ", "313", path.join(tmpRoot, "poll-growth.webm"), {
+        useAuth: false,
+        mimeType: "video/webm",
+        expectedSize: 1000,
+        maxBytes: 10_000,
+        // A full cache: the shared budget has room for the expected size and nothing more.
+        onStagingBytes: (bytes) => bytes <= 1000,
+      });
+      await expect(handle.done).rejects.toMatchObject({ name: "SizeMismatchError" });
+      expect(grown).toBe(true);
+    } finally {
+      statSpy.mockRestore();
+      handle?.cancel("Test finished");
+      await Promise.race([handle?.done.catch(() => {}), Bun.sleep(500)]);
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
