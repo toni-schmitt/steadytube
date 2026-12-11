@@ -20,16 +20,8 @@ export function readMetaSidecar(filePath: string): EphemeralEntryMeta | undefine
   }
 }
 
-export function writeMetaSidecar(filePath: string, meta?: EphemeralEntryMeta): boolean {
+export function writeMetaSidecar(filePath: string, meta: EphemeralEntryMeta): boolean {
   const metaPath = getMetaSidecarPath(filePath);
-  if (!meta) {
-    try {
-      if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
-    } catch {
-      // Ignore
-    }
-    return true;
-  }
   const tmpPath = `${metaPath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   try {
     fs.writeFileSync(tmpPath, JSON.stringify(meta));

@@ -328,11 +328,16 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       fs.writeFileSync(audioTier3, new Uint8Array(100));
       const video248 = path.join(vDir, "248.webm");
       fs.writeFileSync(video248, new Uint8Array(100));
+      fs.writeFileSync(path.join(vDir, "251-drc.webm"), new Uint8Array(100));
+      fs.writeFileSync(path.join(vDir, "2510.webm"), new Uint8Array(100));
 
       const storeMime = new EphemeralStore(mimeDir, 50_000, 60_000);
       expect(storeMime.get("vidLegacy", "251")?.mimeType).toBe("audio/webm");
       expect(storeMime.get("vidLegacy", "tier3-a-251")?.mimeType).toBe("audio/webm");
       expect(storeMime.get("vidLegacy", "248")?.mimeType).toBe("video/webm");
+      // Only the whole leading number counts as the itag
+      expect(storeMime.get("vidLegacy", "251-drc")?.mimeType).toBe("audio/webm");
+      expect(storeMime.get("vidLegacy", "2510")?.mimeType).toBe("video/webm");
       storeMime.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
