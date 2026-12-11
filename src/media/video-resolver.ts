@@ -962,6 +962,7 @@ export class VideoResolver {
         ffmpegPath: this.config.binaries.ffmpeg,
         ephemeralStore: this.ephemeralStore,
         diskWork: this.diskWork,
+        logger: this.logger,
       },
       filePath,
       mimeType,

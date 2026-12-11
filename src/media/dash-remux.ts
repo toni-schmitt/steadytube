@@ -5,6 +5,7 @@ import {
   unregisterActiveStagingDir,
   type EphemeralStore,
 } from "../cache/ephemeral-store.ts";
+import type { Logger } from "../logger.ts";
 import { hasValidGlobalMp4Sidx, probeLocalFileDashRanges } from "./container-probe.ts";
 import type { ActiveRemuxProc, DiskWorkTracker } from "./disk-work.ts";
 import { withTimeoutNull } from "./with-timeout.ts";
@@ -14,6 +15,7 @@ export interface EnsureDashIndexedFileDeps {
   ffmpegPath: string | null;
   ephemeralStore: EphemeralStore;
   diskWork: DiskWorkTracker;
+  logger: Logger;
 }
 
 export async function ensureDashIndexedFile(
@@ -31,7 +33,11 @@ export async function ensureDashIndexedFile(
     return filePath;
   }
   const ffmpeg = deps.ffmpegPath;
-  if (!ffmpeg || deps.diskWork.isStopped()) return filePath;
+  if (!ffmpeg) {
+    deps.logger.warn("Cannot remux to a DASH-indexed MP4: ffmpeg is not available", { filePath });
+    return filePath;
+  }
+  if (deps.diskWork.isStopped()) return filePath;
 
   const inputSize = fs.statSync(filePath).size;
   const remuxReserveKey = reserveKey ? `${reserveKey}:remux` : null;
@@ -50,8 +56,6 @@ export async function ensureDashIndexedFile(
 
   const parentDir = path.dirname(filePath);
   const remuxStageDir = path.join(parentDir, `.stage-${process.pid}-${Date.now()}-remux-${deps.diskWork.nextRemuxSeq()}`);
-  fs.mkdirSync(remuxStageDir, { recursive: true });
-  registerActiveStagingDir(remuxStageDir);
   const remuxPath = path.join(remuxStageDir, "remux.dash.mp4");
 
   let code = -1;
@@ -71,6 +75,9 @@ export async function ensureDashIndexedFile(
   };
 
   try {
+    // Inside the try, so a failed mkdir still releases the remux reservation in the finally.
+    fs.mkdirSync(remuxStageDir, { recursive: true });
+    registerActiveStagingDir(remuxStageDir);
     if (deps.diskWork.isStopped()) {
       throw new Error("Server shutting down");
     }
@@ -132,7 +139,9 @@ export async function ensureDashIndexedFile(
 
     code = await proc.exited;
     proc.killGroupSync();
-    await withTimeoutNull(proc.stderrPromise, timedOut || budgetExceeded ? 100 : 500);
+    const stderr = await withTimeoutNull(proc.stderrPromise, timedOut || budgetExceeded ? 100 : 500);
+    // ffmpeg prints its banner and stream details first and the error last.
+    const stderrTail = stderr?.slice(-400) ?? "";
 
     if (budgetExceeded) {
       const budgetErr = new Error(`Remux output exceeded shared ephemeral disk budget for ${filePath}`);
@@ -140,25 +149,33 @@ export async function ensureDashIndexedFile(
       throw budgetErr;
     }
 
-    if (
-      !deps.diskWork.isStopped() &&
-      !timedOut &&
-      code === 0 &&
-      fs.existsSync(remuxPath)
-    ) {
-      const finalRemuxSize = fs.statSync(remuxPath).size;
-      if (remuxReserveKey && !deps.ephemeralStore.reserveBytes(remuxReserveKey, finalRemuxSize)) {
-        const budgetErr = new Error(
-          `Remux final output (${finalRemuxSize} bytes) exceeded shared ephemeral disk budget`,
-        );
-        budgetErr.name = "BudgetExceededError";
-        throw budgetErr;
-      }
-      if (hasValidGlobalMp4Sidx(remuxPath) && probeLocalFileDashRanges(remuxPath, "video/mp4")) {
-        fs.renameSync(remuxPath, filePath);
-        return filePath;
-      }
+    if (deps.diskWork.isStopped()) return filePath;
+    if (timedOut) {
+      deps.logger.warn("ffmpeg remux timed out", { filePath, timeoutMs: remuxTimeoutMs, stderr: stderrTail });
+      return filePath;
     }
+    if (code !== 0 || !fs.existsSync(remuxPath)) {
+      deps.logger.warn("ffmpeg remux failed", { filePath, exitCode: code, stderr: stderrTail });
+      return filePath;
+    }
+
+    const finalRemuxSize = fs.statSync(remuxPath).size;
+    if (remuxReserveKey && !deps.ephemeralStore.reserveBytes(remuxReserveKey, finalRemuxSize)) {
+      const budgetErr = new Error(
+        `Remux final output (${finalRemuxSize} bytes) exceeded shared ephemeral disk budget`,
+      );
+      budgetErr.name = "BudgetExceededError";
+      throw budgetErr;
+    }
+    if (!hasValidGlobalMp4Sidx(remuxPath) || !probeLocalFileDashRanges(remuxPath, "video/mp4")) {
+      deps.logger.warn("ffmpeg remux output has no usable global DASH index", {
+        filePath,
+        outputBytes: finalRemuxSize,
+        stderr: stderrTail,
+      });
+      return filePath;
+    }
+    fs.renameSync(remuxPath, filePath);
     return filePath;
   } finally {
     if (timer) clearTimeout(timer);
