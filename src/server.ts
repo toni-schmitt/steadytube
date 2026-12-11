@@ -85,6 +85,25 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): Runn
     logger,
   });
 
+  return {
+    config,
+    logger,
+    ephemeralStore,
+    resolver,
+    fetch: handler,
+    ...createShutdown(mediaProxy, resolver, ephemeralStore),
+  };
+}
+
+/**
+ * Builds `stop` and `awaitShutdown`. Both share one memoised drain promise, which closes the
+ * store once all disk work has settled.
+ */
+function createShutdown(
+  mediaProxy: MediaProxyRoutes,
+  resolver: VideoResolver,
+  ephemeralStore: EphemeralStore,
+): Pick<RunningApp, "stop" | "awaitShutdown"> {
   let drainClosePromise: Promise<void> | null = null;
   const scheduleDrainClose = (): Promise<void> => {
     if (!drainClosePromise) {
@@ -96,12 +115,9 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): Runn
   };
 
   return {
-    config,
-    logger,
-    ephemeralStore,
-    resolver,
-    fetch: handler,
     stop() {
+      // Flushes feed families first: the default persistence check fails once the store begins
+      // shutting down or closes.
       mediaProxy.stop();
       resolver.stop();
       if (resolver.hasActiveDiskWork()) {
