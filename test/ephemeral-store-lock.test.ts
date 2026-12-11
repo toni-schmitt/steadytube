@@ -14,7 +14,7 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
     try {
       new EphemeralStore(tmpDir, 10_000, 60_000).close();
       const vidDir = path.join(tmpDir, "vidStage1");
-      const stageDir = path.join(vidDir, ".stage-999999-456-1");
+      const stageDir = path.join(vidDir, ".stage-99999999-456-1");
       fs.mkdirSync(stageDir, { recursive: true });
       fs.writeFileSync(path.join(stageDir, "media.mp4-Frag1"), new Uint8Array(500));
       fs.writeFileSync(path.join(vidDir, "137.mp4-Frag2"), new Uint8Array(500));
@@ -463,7 +463,7 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       const defaultDir = path.join(tmpDir, "default-legacy");
       const warmVidDir = path.join(defaultDir, "dQw4w9WgXcQ");
       const expiredVidDir = path.join(defaultDir, "oldVid12345");
-      const orphanStageDir = path.join(defaultDir, "crashedVid1", ".stage-999999-1-1");
+      const orphanStageDir = path.join(defaultDir, "crashedVid1", ".stage-99999999-1-1");
       fs.mkdirSync(warmVidDir, { recursive: true });
       fs.mkdirSync(expiredVidDir, { recursive: true });
       fs.mkdirSync(orphanStageDir, { recursive: true });
