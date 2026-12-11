@@ -73,6 +73,9 @@ describe("RSS feed cancellation", () => {
     let appM15: ReturnType<typeof createApp> | undefined;
     try {
       let liveFeedCalls = 0;
+      let sharedFeedCalls = 0;
+      let sharedFetchStarted!: () => void;
+      const sharedFetchStartedP = new Promise<void>((r) => { sharedFetchStarted = r; });
       let abortedUpstreamSignals = 0;
       let releaseHolder!: () => void;
       const cfgM15 = makeTestConfig(path.join(tmpDir, "m15"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
@@ -95,6 +98,8 @@ describe("RSS feed cancellation", () => {
             return new Response("<feed>should-not-run</feed>", { status: 200 });
           }
           if (u.includes("UULF_SHARED")) {
+            sharedFeedCalls++;
+            sharedFetchStarted();
             await new Promise((r) => setTimeout(r, 25));
             if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
             liveFeedCalls++;
@@ -122,10 +127,14 @@ describe("RSS feed cancellation", () => {
       const c1 = new AbortController();
       const s1 = appM15.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF_SHARED1", { signal: c1.signal }));
       const s2 = appM15.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF_SHARED1"));
+      // Abort while the upstream fetch runs, so that a fetch not shared with s2 would be one s1 loses.
+      await sharedFetchStartedP;
       c1.abort();
       expect((await s1).status).toBe(499);
       expect((await s2).status).toBe(200);
       expect(liveFeedCalls).toBe(1);
+      // Started calls too, so an aborted first call and a second one that completes cannot pass as one.
+      expect(sharedFeedCalls).toBe(1);
     } finally {
       appM15?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
