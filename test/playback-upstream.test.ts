@@ -276,7 +276,7 @@ describe("upstream requests", () => {
     }
   });
 
-  test("an unsolicited or malformed upstream 416 is not forwarded, a ranged HEAD on a stale target recovers without the format's inherited range header, and a legacy itag-251 WebM entry without a MIME type is served as audio/webm", async () => {
+  test("an unsolicited or malformed upstream 416 is not forwarded, a ranged HEAD on a stale target gets 200 from Tier 2 without the format's inherited range header, and a legacy itag-251 WebM entry whose cached metadata has no MIME type is served as audio/webm", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-416-head-legacy-webm-"));
     let appMisc: ReturnType<typeof createApp> | undefined;
     try {
