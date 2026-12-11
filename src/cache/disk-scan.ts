@@ -125,7 +125,7 @@ export function performDiskScan(options: DiskScanOptions): DiskScanResult {
           }
           // Expire by write time, unlike runtime cleanup, which expires by last access: the access
           // times the store keeps in memory are gone after a restart, and the OS access time is
-          // unreliable (Linux relatime or noatime, macOS without strictatime skip updates on read).
+          // unreliable (Linux relatime or noatime, macOS without strictatime can skip updates on read).
           if (now - stat.mtimeMs >= ttlMs) {
             if (canCleanStaging) {
               if (!unlinkWithMetaSidecar(filePath)) {
