@@ -18,37 +18,42 @@ export interface Logger {
 
 const MAX_LOG_FILE_BYTES = 10 * 1024 * 1024; // 10 MiB
 
-export function createLogger(options: {
-  level: LogLevel;
-  logDir?: string;
-  writeToConsole?: boolean;
-}): Logger {
+export function createLogger(options: { level: LogLevel; logDir?: string }): Logger {
   const minWeight = LEVEL_WEIGHT[options.level] ?? LEVEL_WEIGHT.info;
-  const writeToConsole = options.writeToConsole ?? true;
   let logFilePath: string | null = null;
+  // Read once here and then counted per line, so a line costs one append and no stat.
+  let logFileBytes = 0;
 
   if (options.logDir) {
     try {
       fs.mkdirSync(options.logDir, { recursive: true });
-      logFilePath = path.join(options.logDir, "daemon.log");
+      const filePath = path.join(options.logDir, "daemon.log");
+      // Creates the file, so an unwritable one is found now and the console takes over.
+      fs.appendFileSync(filePath, "");
+      logFileBytes = fs.statSync(filePath).size;
+      logFilePath = filePath;
     } catch {
       logFilePath = null;
     }
   }
 
-  function rotateIfNeeded(): void {
-    if (!logFilePath) return;
-    try {
-      if (fs.existsSync(logFilePath)) {
-        const stat = fs.statSync(logFilePath);
-        if (stat.size >= MAX_LOG_FILE_BYTES) {
-          const prev = `${logFilePath}.1`;
-          fs.renameSync(logFilePath, prev);
-        }
+  // Under launchd or a Homebrew service, stdout and stderr go to files that nothing rotates, so
+  // the console gets a copy only in a terminal, or every line when there is no log file.
+  const writeToConsole = !logFilePath || Boolean(process.stdout.isTTY);
+
+  function appendToLogFile(filePath: string, line: string): void {
+    if (logFileBytes >= MAX_LOG_FILE_BYTES) {
+      // Reset before the rename, so a file that cannot be renamed is retried after the next
+      // 10 MiB instead of on every line.
+      logFileBytes = 0;
+      try {
+        fs.renameSync(filePath, `${filePath}.1`);
+      } catch {
+        // Best-effort log rotation
       }
-    } catch {
-      // Best-effort log rotation
     }
+    fs.appendFileSync(filePath, line);
+    logFileBytes += Buffer.byteLength(line);
   }
 
   function emit(level: LogLevel, msg: string, meta?: Record<string, unknown>): void {
@@ -67,8 +72,7 @@ export function createLogger(options: {
 
     if (logFilePath) {
       try {
-        rotateIfNeeded();
-        fs.appendFileSync(logFilePath, line);
+        appendToLogFile(logFilePath, line);
       } catch {
         // Ignore logging IO errors to avoid crashing daemon
       }
