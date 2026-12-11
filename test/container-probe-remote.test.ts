@@ -38,14 +38,20 @@ describe("container-probe against remote googlevideo ranges", () => {
       });
     };
 
+    const deadline = new AbortController();
     const ranges = await probeRemoteDashRanges(
       "https://rr1---sn-test.googlevideo.com/videoplayback?itag=251",
       "audio/webm",
       mockFetch,
+      undefined,
+      deadline.signal,
     );
     expect(ranges).not.toBeNull();
     expect(seenOpts.length).toBe(2);
+    deadline.abort();
     for (const opts of seenOpts) {
+      // The caller's signal reaches the Cues request too, not only the first one
+      expect(opts.signal?.aborted).toBe(true);
       expect(opts.httpsOnly).toBe(true);
       expect(opts.publicIpv4Only).toBe(true);
       expect(typeof opts.allowedHost).toBe("function");
