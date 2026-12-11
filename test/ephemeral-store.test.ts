@@ -1,8 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EphemeralStore, parseHttpRangeHeader } from "../src/cache/ephemeral-store.ts";
+import { getMetaSidecarPath } from "../src/cache/meta-sidecar.ts";
+import { noopLogger } from "../src/logger.ts";
 
 describe("EphemeralStore & HTTP Range parsing", () => {
   test("parses standard, open-ended, suffix, and unsatisfiable byte ranges", () => {
@@ -176,6 +178,93 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(fs.existsSync(p5)).toBe(true);
       store.unpin(store.makeKey("vid4", "137"));
       store.releaseReservation("vid3:137");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("reserveBytes runs cleanup only when the reservation does not fit", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-resv-fit-"));
+    try {
+      const store = new EphemeralStore(tmpDir, 2000, 60_000);
+      const p1 = store.getPathFor("vid1", "137", "mp4");
+      fs.writeFileSync(p1, new Uint8Array(1000));
+      store.register("vid1", "137", p1, "video/mp4");
+      const cleanupSpy = spyOn(store, "cleanup");
+
+      // 1000 registered + 800 reserved fits in 2000, so a download poll re-reserving it evicts nothing
+      expect(store.reserveBytes("vid2:137", 800)).toBe(true);
+      expect(store.reserveBytes("vid2:137", 800)).toBe(true);
+      expect(cleanupSpy).not.toHaveBeenCalled();
+      expect(fs.existsSync(p1)).toBe(true);
+
+      // 1000 registered + 1500 reserved does not fit, so cleanup evicts the unpinned vid1
+      expect(store.reserveBytes("vid2:137", 1500)).toBe(true);
+      expect(cleanupSpy).toHaveBeenCalledTimes(1);
+      expect(fs.existsSync(p1)).toBe(false);
+      expect(store.getReservedBytes()).toBe(1500);
+      store.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("reserveBytes retries a failed unlink even when the reservation fits", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-resv-retry-"));
+    try {
+      const store = new EphemeralStore(tmpDir, 2000, 60_000);
+      const p1 = store.getPathFor("vidStuck", "137", "mp4");
+      fs.writeFileSync(p1, new Uint8Array(1200));
+      store.register("vidStuck", "137", p1, "video/mp4");
+      const unlinkSpy = spyOn(fs, "unlinkSync").mockImplementation(() => {
+        throw new Error("EBUSY: resource busy or locked");
+      });
+      try {
+        store.delete("vidStuck", "137");
+      } finally {
+        unlinkSpy.mockRestore();
+      }
+      expect(store.getStats().totalBytes).toBe(1200);
+
+      // 1200 stuck + 600 fits; the retry it triggers frees the stuck bytes for the larger poll after it
+      expect(store.reserveBytes("vid2:137", 600)).toBe(true);
+      expect(fs.existsSync(p1)).toBe(false);
+      expect(store.reserveBytes("vid2:137", 1000)).toBe(true);
+      store.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a failed metadata sidecar write is logged, keeps the entry and removes the previous sidecar", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-sidecar-fail-"));
+    try {
+      const warnings: string[] = [];
+      const logger = { ...noopLogger, warn: (msg: string) => warnings.push(msg) };
+      const store = new EphemeralStore(tmpDir, 10_000, 60_000, logger);
+      const p1 = store.getPathFor("vid1", "137", "mp4");
+      fs.writeFileSync(p1, new Uint8Array(100));
+      store.register("vid1", "137", p1, "video/mp4", { rev: "old" });
+      expect(fs.existsSync(getMetaSidecarPath(p1))).toBe(true);
+
+      const renameSpy = spyOn(fs, "renameSync").mockImplementation(() => {
+        throw new Error("ENOSPC: no space left on device");
+      });
+      try {
+        store.register("vid1", "137", p1, "video/mp4", { rev: "new" });
+      } finally {
+        renameSpy.mockRestore();
+      }
+      expect(store.get("vid1", "137")?.meta?.rev).toBe("new");
+      expect(warnings).toContain("Failed to write cache metadata sidecar");
+      expect(fs.existsSync(getMetaSidecarPath(p1))).toBe(false);
+      expect(fs.readdirSync(path.dirname(p1))).toEqual([path.basename(p1)]);
+      store.close();
+
+      // After a restart the entry carries no identity instead of the previous file's revision
+      const restarted = new EphemeralStore(tmpDir, 10_000, 60_000);
+      expect(restarted.get("vid1", "137")?.meta).toBeUndefined();
+      restarted.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

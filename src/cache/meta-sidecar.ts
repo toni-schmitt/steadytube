@@ -20,7 +20,7 @@ export function readMetaSidecar(filePath: string): EphemeralEntryMeta | undefine
   }
 }
 
-export function writeMetaSidecar(filePath: string, meta?: EphemeralEntryMeta): void {
+export function writeMetaSidecar(filePath: string, meta?: EphemeralEntryMeta): boolean {
   const metaPath = getMetaSidecarPath(filePath);
   if (!meta) {
     try {
@@ -28,18 +28,23 @@ export function writeMetaSidecar(filePath: string, meta?: EphemeralEntryMeta): v
     } catch {
       // Ignore
     }
-    return;
+    return true;
   }
   const tmpPath = `${metaPath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   try {
     fs.writeFileSync(tmpPath, JSON.stringify(meta));
     fs.renameSync(tmpPath, metaPath);
+    return true;
   } catch {
-    try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore
+    // A sidecar left from an earlier file at this path would give these bytes its identity after a restart
+    for (const stalePath of [tmpPath, metaPath]) {
+      try {
+        if (fs.existsSync(stalePath)) fs.unlinkSync(stalePath);
+      } catch {
+        // Ignore
+      }
     }
+    return false;
   }
 }
 
