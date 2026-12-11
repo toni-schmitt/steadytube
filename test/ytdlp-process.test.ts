@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import { createYtDlpRunner } from "../src/media/ytdlp.ts";
-import { makeTestConfig } from "./helpers/app.ts";
+import { makeTestConfig, YTDLP_CONFIG_OVERRIDES } from "./helpers/app.ts";
 
 // Writes an executable POSIX sh script into `dir` that stands in for yt-dlp: it reads the path
 // after -o into $OUT and then runs `body`, which simulates the download by writing there.
@@ -41,7 +41,7 @@ sleep 0.15
 head -c 50 /dev/zero > "$OUT"
 exec sleep 5`,
       );
-      const truncCfg = makeTestConfig();
+      const truncCfg = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
       truncCfg.binaries.ytDlp = truncStub;
       truncCfg.playback.enableBgutilPot = false;
       const truncRunner = createYtDlpRunner(truncCfg);
@@ -90,7 +90,7 @@ sleep 0.08
 head -c 100 /dev/zero >> "$OUT"
 exec sleep 5`,
       );
-      const idleCfg = makeTestConfig();
+      const idleCfg = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
       idleCfg.binaries.ytDlp = slowStub;
       idleCfg.playback.enableBgutilPot = false;
       const idleRunner = createYtDlpRunner(idleCfg);
@@ -138,7 +138,7 @@ exec sleep 5`,
         `head -c 64 /dev/zero > "$OUT"
 exec sleep 5`,
       );
-      const cancelCfg = makeTestConfig();
+      const cancelCfg = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
       cancelCfg.binaries.ytDlp = cancelStub;
       cancelCfg.playback.enableBgutilPot = false;
       const cancelRunner = createYtDlpRunner(cancelCfg);
@@ -183,7 +183,7 @@ head -c 256 /dev/zero > "$OUT-Frag1"
 head -c 256 /dev/zero > "$OUT-Frag2"
 exec sleep 5`,
       );
-      const fragCfg = makeTestConfig();
+      const fragCfg = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
       fragCfg.binaries.ytDlp = fragStub;
       fragCfg.playback.enableBgutilPot = false;
       const fragRunner = createYtDlpRunner(fragCfg);
@@ -211,7 +211,7 @@ exec sleep 5`,
         `head -c 1500 /dev/zero > "$OUT"
 exec sleep 5`,
       );
-      const capCfg = makeTestConfig();
+      const capCfg = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
       capCfg.binaries.ytDlp = capStub;
       capCfg.playback.enableBgutilPot = false;
       const capRunner = createYtDlpRunner(capCfg);
@@ -245,7 +245,7 @@ exec sleep 5`,
         `head -c 128 /dev/zero > "$OUT"
 exec sleep 10`,
       );
-      const stopCfg = makeTestConfig();
+      const stopCfg = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
       stopCfg.binaries.ytDlp = stopStub;
       stopCfg.playback.enableBgutilPot = false;
       const stopRunner = createYtDlpRunner(stopCfg);
@@ -270,7 +270,7 @@ exec sleep 10`,
       const fastDir = path.join(tmpRoot, "vid-fast-budget");
       const fastOut = path.join(fastDir, "137.mp4");
       const fastStub = writeStub(tmpRoot, "stub-fast.sh", `head -c 512 /dev/zero > "$OUT"`);
-      const fastCfg = makeTestConfig();
+      const fastCfg = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
       fastCfg.binaries.ytDlp = fastStub;
       fastCfg.playback.enableBgutilPot = false;
       const fastRunner = createYtDlpRunner(fastCfg);
@@ -306,7 +306,7 @@ exec sleep 10`,
         `head -c 200 /dev/zero > "$OUT"
 head -c 1500 /dev/zero > "$OUT-Frag1"`,
       );
-      const sidecarCfg = makeTestConfig();
+      const sidecarCfg = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
       sidecarCfg.binaries.ytDlp = sidecarStub;
       sidecarCfg.playback.enableBgutilPot = false;
       const sidecarRunner = createYtDlpRunner(sidecarCfg);
@@ -375,7 +375,7 @@ head -c 1500 /dev/zero > "$OUT-Frag1"`,
 echo $! > "${pidFile}"
 wait`,
       );
-      const descCfg = makeTestConfig();
+      const descCfg = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
       descCfg.binaries.ytDlp = descStub;
       descCfg.playback.enableBgutilPot = false;
       const descRunner = createYtDlpRunner(descCfg);

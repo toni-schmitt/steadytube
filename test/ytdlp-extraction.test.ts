@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import { createYtDlpRunner, YtDlpError } from "../src/media/ytdlp.ts";
-import { makeTestConfig } from "./helpers/app.ts";
+import { makeTestConfig, YTDLP_CONFIG_OVERRIDES } from "./helpers/app.ts";
 
 // Writes a yt-dlp stand-in that marks each start with a file in `started/` and then sleeps,
 // so every call it serves stays in flight until the runner stops it.
@@ -41,7 +41,7 @@ echo '{"id":"dQw4w9WgXcQ","formats":[]}'
 `,
         { mode: 0o755 },
       );
-      const concCfg = makeTestConfig();
+      const concCfg = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
       concCfg.binaries.ytDlp = concScript;
       concCfg.playback.enableBgutilPot = false;
       const concRunner = createYtDlpRunner(concCfg);
@@ -75,7 +75,7 @@ echo '{"id":"dQw4w9WgXcQ","formats":[]}'
       const { sleepStub, startedDir } = writeSleepStub(tmpRoot);
 
       // Semaphore wait timeout -> YtDlpError("timeout")
-      const cfg = makeTestConfig();
+      const cfg = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
       cfg.binaries.ytDlp = sleepStub;
       cfg.playback.enableBgutilPot = false;
       cfg.playback.ytDlpTimeoutMs = 10_000;
@@ -119,7 +119,7 @@ echo '{"id":"dQw4w9WgXcQ","formats":[]}'
 
       // Full extraction queue (4 active + 256 queued) -> immediate YtDlpError("timeout"),
       //    while runner.stop() still rejects queued callers with kind "unknown"
-      const cfg = makeTestConfig();
+      const cfg = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
       cfg.binaries.ytDlp = sleepStub;
       cfg.playback.enableBgutilPot = false;
       cfg.playback.ytDlpTimeoutMs = 10_000;
@@ -164,7 +164,7 @@ echo '{"id":"dQw4w9WgXcQ","formats":[]}'
       const { sleepStub } = writeSleepStub(tmpRoot);
 
       // startProgressiveDownload waitForBytes deadline -> YtDlpError("timeout")
-      const cfg = makeTestConfig();
+      const cfg = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
       cfg.binaries.ytDlp = sleepStub;
       cfg.playback.enableBgutilPot = false;
       const runner = createYtDlpRunner(cfg);

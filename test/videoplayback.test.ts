@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { EphemeralStore } from "../src/cache/ephemeral-store.ts";
 import { TtlLruCache } from "../src/cache/memory-cache.ts";
-import type { AppConfig } from "../src/config.ts";
 import { noopLogger } from "../src/logger.ts";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import { DiskWorkTracker } from "../src/media/disk-work.ts";
@@ -26,85 +25,8 @@ import {
 } from "../src/media/video-resolver.ts";
 import { withStallWatchdog } from "../src/routes/videoplayback.ts";
 import { createApp } from "../src/server.ts";
+import { makeMockInnertube, makeTestConfig } from "./helpers/app.ts";
 import { makeGlobalSidxMp4Bytes, makeMp4StreamBytes, makeWebmStreamBytes } from "./helpers/media-bytes.ts";
-
-function makeTestConfig(
-  cacheDir: string,
-  overrides?: {
-    authEnabled?: boolean;
-    streamStallTimeoutMs?: number;
-    maxCacheBytes?: number;
-  },
-): AppConfig {
-  const authEnabled = overrides?.authEnabled ?? true;
-  return {
-    host: "127.0.0.1",
-    port: 8787,
-    allowRemoteBind: false,
-    logLevel: "error",
-    configPath: "/tmp/test-config.json",
-    cacheDir,
-    logDir: "/tmp/test-logs",
-    binaries: { ytDlp: "yt-dlp", deno: "deno", ffmpeg: null },
-    playback: {
-      videoCacheTtlSec: 1800,
-      ytDlpTimeoutMs: 10_000,
-      streamStallTimeoutMs: overrides?.streamStallTimeoutMs ?? 500,
-      bgutilPotUrl: "http://127.0.0.1:4416",
-      enableBgutilPot: false,
-      authFallback: {
-        enabled: authEnabled,
-        cookiesFromBrowser: "firefox",
-        firefoxProfile: authEnabled ? "yt-fallback" : "",
-      },
-      ephemeralBuffer: {
-        enabled: true,
-        maxCacheBytes: overrides?.maxCacheBytes ?? 50 * 1024 * 1024,
-        ttlSeconds: 3600,
-        maxFormatHeight: 1080,
-      },
-    },
-    rss: {
-      cacheTtlSec: 300,
-      negativeCacheTtlSec: 60,
-      maxConcurrentUpstream: 4,
-    },
-    thumbnails: {
-      cacheTtlSec: 1800,
-      maxEntries: 100,
-      maxEntryBytes: 1024 * 1024,
-    },
-  };
-}
-
-function makeMockInnertube(): AnonymousInnertubeProvider {
-  const fakeClient = {
-    async getInfo() {
-      return {
-        streaming_data: {
-          adaptive_formats: [
-            {
-              itag: 137,
-              init_range: { start: 0, end: 231 },
-              index_range: { start: 232, end: 303 },
-            },
-          ],
-        },
-        secondary_info: null,
-        basic_info: { category: "Education", is_family_safe: true },
-        watch_next_feed: [],
-        storyboards: null,
-        captions: null,
-      };
-    },
-  };
-  return {
-    async getClient() {
-      return fakeClient as any;
-    },
-    reset() {},
-  } as unknown as AnonymousInnertubeProvider;
-}
 
 describe("withStallWatchdog & client-abort isolation", () => {
   test("does NOT call onStall when client aborts req.signal mid-chunk", async () => {
