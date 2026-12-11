@@ -13,10 +13,10 @@ describe("resolved video records", () => {
   test("a slower resolveVideo without a complete DASH pair does not overwrite a faster complete record", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-primary-record-"));
     let appM6: ReturnType<typeof createApp> | undefined;
+    let releaseSlowMuxed: (() => void) | undefined;
     try {
       const mp4Bytes = makeMp4StreamBytes(600);
 
-      let releaseSlowMuxed!: () => void;
       let slowMuxedStarted!: () => void;
       const slowStartedPromise = new Promise<void>((r) => { slowMuxedStarted = r; });
       let extractIdx = 0;
@@ -112,12 +112,13 @@ describe("resolved video records", () => {
         requireDashPair: true,
       });
       expect(fastDashRec.adaptiveFormats.length).toBe(2);
-      releaseSlowMuxed();
+      releaseSlowMuxed!();
       const slowResolved = await slowVideoPromise;
       // Primary cache MUST remain the complete DASH record (NOT overwritten by slower muxed-only call!)
       expect(slowResolved.adaptiveFormats.length).toBe(2);
       expect(appM6.resolver.getCached("abc123XYZ99")?.adaptiveFormats.length).toBe(2);
     } finally {
+      releaseSlowMuxed?.();
       appM6?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -126,12 +127,12 @@ describe("resolved video records", () => {
   test("an older, slower Tier 2 resolveVideo does not overwrite a newer complete Tier 1 record", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-slow-tier2-"));
     let appR3: ReturnType<typeof createApp> | undefined;
+    let releaseSlowTier2: (() => void) | undefined;
     try {
       const mp4Bytes = makeMp4StreamBytes(600);
 
       let slowStarted!: () => void;
       const slowStartedP = new Promise<void>((r) => { slowStarted = r; });
-      let releaseSlowTier2!: () => void;
       appR3 = createApp(makeTestConfig(path.join(tmpDir, "r3"), { authEnabled: true }), {
         logger: noopLogger,
         innertube: {
@@ -204,11 +205,12 @@ describe("resolved video records", () => {
         requireDashPair: true,
       });
       expect(newerFastTier1.tier).toBe(1);
-      releaseSlowTier2();
+      releaseSlowTier2!();
       const slowOut = await olderSlowTier2;
       expect(slowOut.tier).toBe(1);
       expect(appR3.resolver.getCached("abc123XYZ99")?.tier).toBe(1);
     } finally {
+      releaseSlowTier2?.();
       appR3?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -217,13 +219,13 @@ describe("resolved video records", () => {
   test("a late forceRefresh waiter that joins an older in-flight resolveVideo does not overwrite a newer cached record", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-late-waiter-"));
     let appSeq7: ReturnType<typeof createApp> | undefined;
+    let releaseT2InFlight: (() => void) | undefined;
     try {
       const mp4Bytes = makeGlobalSidxMp4Bytes(400);
       const audBytes = makeGlobalSidxMp4Bytes(280);
 
       let t2InFlightStarted!: () => void;
       const t2InFlightStartedP = new Promise<void>((r) => { t2InFlightStarted = r; });
-      let releaseT2InFlight!: () => void;
       appSeq7 = createApp(makeTestConfig(path.join(tmpDir, "r6-seq7"), { authEnabled: true }), {
         logger: noopLogger,
         innertube: {
@@ -274,13 +276,14 @@ describe("resolved video records", () => {
         maxTier: 2,
         forceRefresh: true,
       });
-      releaseT2InFlight();
+      releaseT2InFlight!();
       const [outOld, outLate] = await Promise.all([olderT2, lateForceWaiter]);
       // Neither may overwrite newerT1 in the cache!
       expect(outOld.tier).toBe(1);
       expect(outLate.tier).toBe(1);
       expect(appSeq7.resolver.getCached("vidSeq71111")?.tier).toBe(1);
     } finally {
+      releaseT2InFlight?.();
       appSeq7?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
