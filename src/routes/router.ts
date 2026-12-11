@@ -164,60 +164,6 @@ async function dispatch(
     return await deps.playbackRoute.handle(req, url, origin);
   }
 
-  // Thumbnails (/vi/<videoId>/<file>.jpg)
-  if (pathname.startsWith("/vi/")) {
-    return await deps.mediaProxy.handleVideoThumbnail(pathname, method, req.signal);
-  }
-
-  // Avatars / banners / storyboards (/ggpht/*)
-  if (pathname.startsWith("/ggpht/")) {
-    return await deps.mediaProxy.handleGgphtProxy(pathname, url.search, method, req.signal);
-  }
-
-  // RSS subscription feeds
-  const feedPlaylistMatch = /^\/feed\/playlist\/([^/]+)$/.exec(pathname);
-  if (feedPlaylistMatch) {
-    const id = safeDecodeParam(feedPlaylistMatch[1]!);
-    if (id === null) return Response.json({ error: "Malformed path parameter" }, { status: 400 });
-    return await deps.mediaProxy.handleFeed("playlist", id, method, req.signal);
-  }
-
-  const feedChannelMatch = /^\/feed\/channel\/([^/]+)$/.exec(pathname);
-  if (feedChannelMatch) {
-    const id = safeDecodeParam(feedChannelMatch[1]!);
-    if (id === null) return Response.json({ error: "Malformed path parameter" }, { status: 400 });
-    return await deps.mediaProxy.handleFeed("channel", id, method, req.signal);
-  }
-
-  // Video playback & manifests
-  const videoMatch = /^\/api\/v1\/videos\/([^/]+)$/.exec(pathname);
-  if (videoMatch) {
-    const id = safeDecodeParam(videoMatch[1]!);
-    if (id === null) return Response.json({ error: "Malformed path parameter" }, { status: 400 });
-    return await deps.videoRoutes.handleVideo(id, origin);
-  }
-
-  const dashMatch = /^\/api\/manifest\/dash\/id\/([^/]+)$/.exec(pathname);
-  if (dashMatch) {
-    const id = safeDecodeParam(dashMatch[1]!);
-    if (id === null) return Response.json({ error: "Malformed path parameter" }, { status: 400 });
-    return await deps.videoRoutes.handleDashManifest(id, origin);
-  }
-
-  const captionsMatch = /^\/api\/v1\/captions\/([^/]+)$/.exec(pathname);
-  if (captionsMatch) {
-    const id = safeDecodeParam(captionsMatch[1]!);
-    if (id === null) return Response.json({ error: "Malformed path parameter" }, { status: 400 });
-    return await deps.videoRoutes.handleCaptions(id, url, origin, req.signal);
-  }
-
-  const storyboardsMatch = /^\/api\/v1\/storyboards\/([^/]+)$/.exec(pathname);
-  if (storyboardsMatch) {
-    const id = safeDecodeParam(storyboardsMatch[1]!);
-    if (id === null) return Response.json({ error: "Malformed path parameter" }, { status: 400 });
-    return await deps.videoRoutes.handleStoryboards(id, url, origin);
-  }
-
   // Anonymous IPv4 browsing routes
   if (pathname === "/api/v1/search/suggestions") {
     return await deps.browseRoutes.handleSearchSuggestions(url);
@@ -231,6 +177,102 @@ async function dispatch(
     return await deps.browseRoutes.handleResolveUrl(url);
   }
 
+  // The route functions are synchronous. They return a malformed-parameter answer as a plain
+  // Response, a handler's promise unawaited, or null when no route matches, so neither a handler
+  // start nor a plain answer waits an extra microtask; only a handler's promise is awaited here.
+  const routeResponse =
+    dispatchMediaRoute(req, url, pathname, method, deps) ??
+    dispatchVideoRoute(req, url, pathname, origin, deps) ??
+    dispatchBrowseRoute(url, pathname, origin, deps);
+  if (routeResponse === null) {
+    return Response.json({ error: `Not Found: ${pathname}` }, { status: 404 });
+  }
+  if (routeResponse instanceof Response) return routeResponse;
+  return await routeResponse;
+}
+
+/** Thumbnails, avatars and RSS feeds. Returns null when the path is not a media route. */
+function dispatchMediaRoute(
+  req: Request,
+  url: URL,
+  pathname: string,
+  method: string,
+  deps: RouterDeps,
+): Response | Promise<Response> | null {
+  // Thumbnails (/vi/<videoId>/<file>.jpg)
+  if (pathname.startsWith("/vi/")) {
+    return deps.mediaProxy.handleVideoThumbnail(pathname, method, req.signal);
+  }
+
+  // Avatars / banners / storyboards (/ggpht/*)
+  if (pathname.startsWith("/ggpht/")) {
+    return deps.mediaProxy.handleGgphtProxy(pathname, url.search, method, req.signal);
+  }
+
+  // RSS subscription feeds
+  const feedPlaylistMatch = /^\/feed\/playlist\/([^/]+)$/.exec(pathname);
+  if (feedPlaylistMatch) {
+    const id = safeDecodeParam(feedPlaylistMatch[1]!);
+    if (id === null) return Response.json({ error: "Malformed path parameter" }, { status: 400 });
+    return deps.mediaProxy.handleFeed("playlist", id, method, req.signal);
+  }
+
+  const feedChannelMatch = /^\/feed\/channel\/([^/]+)$/.exec(pathname);
+  if (feedChannelMatch) {
+    const id = safeDecodeParam(feedChannelMatch[1]!);
+    if (id === null) return Response.json({ error: "Malformed path parameter" }, { status: 400 });
+    return deps.mediaProxy.handleFeed("channel", id, method, req.signal);
+  }
+
+  return null;
+}
+
+/** Video playback & manifests. Returns null when the path is not a video route. */
+function dispatchVideoRoute(
+  req: Request,
+  url: URL,
+  pathname: string,
+  origin: string,
+  deps: RouterDeps,
+): Response | Promise<Response> | null {
+  const videoMatch = /^\/api\/v1\/videos\/([^/]+)$/.exec(pathname);
+  if (videoMatch) {
+    const id = safeDecodeParam(videoMatch[1]!);
+    if (id === null) return Response.json({ error: "Malformed path parameter" }, { status: 400 });
+    return deps.videoRoutes.handleVideo(id, origin);
+  }
+
+  const dashMatch = /^\/api\/manifest\/dash\/id\/([^/]+)$/.exec(pathname);
+  if (dashMatch) {
+    const id = safeDecodeParam(dashMatch[1]!);
+    if (id === null) return Response.json({ error: "Malformed path parameter" }, { status: 400 });
+    return deps.videoRoutes.handleDashManifest(id, origin);
+  }
+
+  const captionsMatch = /^\/api\/v1\/captions\/([^/]+)$/.exec(pathname);
+  if (captionsMatch) {
+    const id = safeDecodeParam(captionsMatch[1]!);
+    if (id === null) return Response.json({ error: "Malformed path parameter" }, { status: 400 });
+    return deps.videoRoutes.handleCaptions(id, url, origin, req.signal);
+  }
+
+  const storyboardsMatch = /^\/api\/v1\/storyboards\/([^/]+)$/.exec(pathname);
+  if (storyboardsMatch) {
+    const id = safeDecodeParam(storyboardsMatch[1]!);
+    if (id === null) return Response.json({ error: "Malformed path parameter" }, { status: 400 });
+    return deps.videoRoutes.handleStoryboards(id, url, origin);
+  }
+
+  return null;
+}
+
+/** Channel, comment and playlist pages. Returns null when the path is not a browse route. */
+function dispatchBrowseRoute(
+  url: URL,
+  pathname: string,
+  origin: string,
+  deps: RouterDeps,
+): Response | Promise<Response> | null {
   const channelTabMatch = /^\/api\/v1\/channels\/([^/]+)\/([^/]+)$/.exec(pathname);
   if (channelTabMatch) {
     const channelId = safeDecodeParam(channelTabMatch[1]!);
@@ -238,7 +280,7 @@ async function dispatch(
     if (channelId === null || tab === null) {
       return Response.json({ error: "Malformed path parameter" }, { status: 400 });
     }
-    return await deps.browseRoutes.handleChannelTab(
+    return deps.browseRoutes.handleChannelTab(
       channelId,
       tab.toLowerCase(),
       url,
@@ -250,7 +292,7 @@ async function dispatch(
   if (channelMatch) {
     const id = safeDecodeParam(channelMatch[1]!);
     if (id === null) return Response.json({ error: "Malformed path parameter" }, { status: 400 });
-    return await deps.browseRoutes.handleChannel(id, origin);
+    return deps.browseRoutes.handleChannel(id, origin);
   }
 
   const commentsMatch = /^\/api\/v1\/comments\/([^/]+)$/.exec(pathname);
@@ -260,15 +302,15 @@ async function dispatch(
     if (!VALID_VIDEO_ID_RE.test(id)) {
       return Response.json({ error: "Invalid video id" }, { status: 400 });
     }
-    return await deps.browseRoutes.handleComments(id, url, origin);
+    return deps.browseRoutes.handleComments(id, url, origin);
   }
 
   const playlistMatch = /^\/api\/v1\/playlists\/([^/]+)$/.exec(pathname);
   if (playlistMatch) {
     const id = safeDecodeParam(playlistMatch[1]!);
     if (id === null) return Response.json({ error: "Malformed path parameter" }, { status: 400 });
-    return await deps.browseRoutes.handlePlaylist(id, url, origin);
+    return deps.browseRoutes.handlePlaylist(id, url, origin);
   }
 
-  return Response.json({ error: `Not Found: ${pathname}` }, { status: 404 });
+  return null;
 }
