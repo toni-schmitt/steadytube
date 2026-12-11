@@ -39,14 +39,16 @@ describe("ytdlp arg builder & error classifier", () => {
   });
 
   test("Tier 2 passes Firefox profile cookies while still enforcing -4 and --no-mark-watched", () => {
-    const config = makeTestConfig("/tmp/cache", { ...YTDLP_CONFIG_OVERRIDES, authEnabled: true, firefoxProfile: "yt-side-account" });
+    // A path is passed through as is; a bare name would be looked up in the profiles.ini of the
+    // home directory, where a profile of that name would change the argument
+    const config = makeTestConfig("/tmp/cache", { ...YTDLP_CONFIG_OVERRIDES, authEnabled: true, firefoxProfile: "/tmp/steadytube-test-profile" });
     const args = buildYtDlpBaseArgs(config, { useAuth: true, bgutilAvailable: false });
 
     expect(args).toContain("-4");
     expect(args).toContain("--no-mark-watched");
     expect(args).not.toContain("--mark-watched");
     expect(args).toContain("--cookies-from-browser");
-    expect(args).toContain("firefox:yt-side-account");
+    expect(args).toContain("firefox:/tmp/steadytube-test-profile");
     expect(args).not.toContain("--no-cookies-from-browser");
   });
 

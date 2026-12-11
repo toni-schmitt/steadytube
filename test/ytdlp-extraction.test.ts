@@ -63,6 +63,7 @@ echo '{"id":"dQw4w9WgXcQ","formats":[]}'
       } finally {
         clearInterval(sampler);
       }
+      expect(peakActive).toBeGreaterThan(0);
       expect(peakActive).toBeLessThanOrEqual(4);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
