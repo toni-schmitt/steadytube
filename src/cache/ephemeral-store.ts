@@ -366,7 +366,9 @@ export class EphemeralStore {
 
     // Fail before evicting unpinned entries if pinned/retired entries already make reservation impossible
     let pinnedBytes = retiredBytes;
+    let totalBytes = retiredBytes;
     for (const entry of this.entries.values()) {
+      totalBytes += entry.size;
       if (entry.key !== key && this.isPinned(entry.key)) {
         pinnedBytes += entry.size;
       }
@@ -377,6 +379,12 @@ export class EphemeralStore {
 
     // Reserve before cleanup so pruneEmptySubdirs never deletes this video's empty directory
     this.reservedBytesByKey.set(key, needed);
+
+    // A running download re-reserves on every poll. When everything already fits, cleanup would
+    // evict nothing and only walk the cache directory; expiry is left to the periodic cleanup.
+    if (totalBytes + otherReserved + needed <= this.maxCacheBytes) {
+      return true;
+    }
 
     // Evict expired/LRU unpinned completed entries to make room for reserved writers
     this.cleanup(otherReserved + needed);
@@ -458,8 +466,8 @@ export class EphemeralStore {
       mimeType,
       ...(meta ?? {}),
     };
-    if (this.cleanupLock.isOwned()) {
-      writeMetaSidecar(safePath, mergedMeta);
+    if (this.cleanupLock.isOwned() && !writeMetaSidecar(safePath, mergedMeta)) {
+      this.logger.warn("Failed to write cache metadata sidecar", { filePath: safePath });
     }
     const entry: EphemeralFileEntry = {
       key,
