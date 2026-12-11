@@ -262,16 +262,7 @@ export async function verifyRemoteDashRangeDigests(
   const fetchExactRangeHash = async (start: number, end: number): Promise<string | null> => {
     const len = end - start + 1;
     if (len <= 0 || len > MAX_DASH_HEADER_PROBE_BYTES) return null;
-    const digestHeaders = buildProbeHeaders(extraHeaders, `bytes=${start}-${end}`);
-    const res = await fetchFn(url, {
-      method: "GET",
-      headers: digestHeaders,
-      timeoutMs: 8_000,
-      signal: AbortSignal.timeout(8_000),
-      httpsOnly: true,
-      publicIpv4Only: true,
-      allowedHost: (h) => ALLOWED_GOOGLEVIDEO_HOST.test(h),
-    });
+    const res = await fetchProbeRange(fetchFn, url, extraHeaders, `bytes=${start}-${end}`);
     if (res.status !== 206 || hasDisallowedContentEncoding(res)) {
       await res.body?.cancel().catch(() => {});
       return null;
