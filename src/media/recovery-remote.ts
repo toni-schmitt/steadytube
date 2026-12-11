@@ -3,7 +3,7 @@ import type { AppConfig } from "../config.ts";
 import type { Logger } from "../logger.ts";
 import type { FetchLike } from "../net/ipv4-fetch.ts";
 import { verifyRemoteDashRangeDigests } from "./container-probe.ts";
-import type { InnertubeMetaHints } from "./innertube-hints.ts";
+import { createEmptyInnertubeHints, type InnertubeMetaHints } from "./innertube-hints.ts";
 import {
   isRecoveredTargetCompatible,
   matchesRemoteIdentity,
@@ -374,7 +374,8 @@ async function executeRemotePhase(
     attemptedRemoteStep = true;
     try {
       // Only the fast InnerTube path: anonymous yt-dlp belongs to Step 1b, and running it here
-      // too would make the player wait for the same extraction twice.
+      // too would make the player wait for the same extraction twice. No metadata lookup either:
+      // recovery reads only the record's targets and expiry, which the hints do not change.
       const fresh = await singleFlightRefresh(
         ctx.videoId,
         1,
@@ -382,7 +383,7 @@ async function executeRemotePhase(
           const record = await deps.tryFastInnertubeDirect(
             ctx.videoId,
             ctx.origin,
-            deps.fetchInnertubeHints(ctx.videoId, ctx.origin),
+            Promise.resolve(createEmptyInnertubeHints()),
           );
           if (record) deps.metrics.tier1Hits++;
           return record;

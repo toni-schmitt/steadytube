@@ -126,12 +126,8 @@ export interface FetchInnertubeHintsDeps {
   logger: Logger;
 }
 
-export async function fetchInnertubeHints(
-  videoId: string,
-  origin: string,
-  deps: FetchInnertubeHintsDeps,
-): Promise<InnertubeMetaHints> {
-  const empty: InnertubeMetaHints = {
+export function createEmptyInnertubeHints(): InnertubeMetaHints {
+  return {
     rangesByKey: new Map(),
     rangesByItag: new Map(),
     colorByItag: new Map(),
@@ -144,6 +140,14 @@ export async function fetchInnertubeHints(
     storyboards: [],
     captions: [],
   };
+}
+
+export async function fetchInnertubeHints(
+  videoId: string,
+  origin: string,
+  deps: FetchInnertubeHintsDeps,
+): Promise<InnertubeMetaHints> {
+  const empty = createEmptyInnertubeHints();
 
   let releaseHintsPermit: (() => void) | null = null;
   try {

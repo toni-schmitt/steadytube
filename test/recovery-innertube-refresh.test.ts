@@ -49,8 +49,15 @@ function fastInnertubeInfo(host: string) {
   };
 }
 
+interface FastInnertubeState {
+  refreshInfo: unknown;
+  refreshed: boolean;
+  // Metadata lookups (getInfo) made after `refreshed` was set.
+  refreshGetInfoCalls: number;
+}
+
 // The first resolution sees `initialInfo`; every later getBasicInfo call sees `refreshInfo`.
-function makeFastInnertube(state: { refreshInfo: unknown; refreshed: boolean }): AnonymousInnertubeProvider {
+function makeFastInnertube(state: FastInnertubeState): AnonymousInnertubeProvider {
   const initialInfo = fastInnertubeInfo("rr1---old");
   return {
     async getClient() {
@@ -59,6 +66,7 @@ function makeFastInnertube(state: { refreshInfo: unknown; refreshed: boolean }):
           return state.refreshed ? state.refreshInfo : initialInfo;
         },
         async getInfo() {
+          if (state.refreshed) state.refreshGetInfoCalls++;
           return { streaming_data: { adaptive_formats: [] }, basic_info: {}, watch_next_feed: [] };
         },
       };
@@ -94,11 +102,15 @@ function ageCachedTarget(app: ReturnType<typeof createApp>, videoId: string, for
 }
 
 describe("Mid-playback recovery of an aged InnerTube target", () => {
-  test("when the fast InnerTube refresh finds nothing, recovery runs anonymous yt-dlp once and serves its audio-only answer with 206", async () => {
+  test("when the fast InnerTube refresh finds nothing, recovery runs anonymous yt-dlp and the metadata lookup once each and serves the audio-only answer with 206", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-fast-refresh-miss-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
-      const state = { refreshInfo: { playability_status: { status: "ERROR" }, streaming_data: {} } as unknown, refreshed: false };
+      const state: FastInnertubeState = {
+        refreshInfo: { playability_status: { status: "ERROR" }, streaming_data: {} },
+        refreshed: false,
+        refreshGetInfoCalls: 0,
+      };
       const extractCalls: boolean[] = [];
       let downloadCalls = 0;
 
@@ -146,6 +158,7 @@ describe("Mid-playback recovery of an aged InnerTube target", () => {
       const segRes = await app.fetch(new Request(audioUrl, { headers: { Range: "bytes=0-99" } }));
       expect(segRes.status).toBe(206);
       expect(extractCalls).toEqual([false]);
+      expect(state.refreshGetInfoCalls).toBe(1);
       expect(downloadCalls).toBe(0);
     } finally {
       app?.stop();
@@ -153,11 +166,11 @@ describe("Mid-playback recovery of an aged InnerTube target", () => {
     }
   });
 
-  test("when the fast InnerTube refresh returns the same format at a new URL, recovery serves it with 206 without running yt-dlp", async () => {
+  test("when the fast InnerTube refresh returns the same format at a new URL, recovery serves it with 206 without yt-dlp or a metadata lookup", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-fast-refresh-hit-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
-      const state = { refreshInfo: fastInnertubeInfo("rr2---new") as unknown, refreshed: false };
+      const state: FastInnertubeState = { refreshInfo: fastInnertubeInfo("rr2---new"), refreshed: false, refreshGetInfoCalls: 0 };
       let extractCalls = 0;
 
       app = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
@@ -185,6 +198,7 @@ describe("Mid-playback recovery of an aged InnerTube target", () => {
       const segRes = await app.fetch(new Request(videoUrl, { headers: { Range: "bytes=0-99" } }));
       expect(segRes.status).toBe(206);
       expect(extractCalls).toBe(0);
+      expect(state.refreshGetInfoCalls).toBe(0);
       const recovered = app.resolver.getStreamTarget("fastHit0001", "137", 137);
       expect(recovered?.kind === "remote" && recovered.url).toBe(streamUrl("rr2---new", 137));
     } finally {
