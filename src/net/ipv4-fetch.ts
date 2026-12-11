@@ -391,7 +391,7 @@ interface HopRequest {
  * The request for the next hop of a followed redirect (`response.location` must be set).
  * It works on a copy of the headers and leaves `current` unchanged.
  */
-function nextRedirectHop(
+export function nextRedirectHop(
   response: { status: number; location: string | null },
   current: HopRequest,
   policy: { httpsOnly?: boolean; allowedHost?: (hostname: string) => boolean },
