@@ -448,10 +448,6 @@ exec sleep 5`,
     }
   });
 
-  // The two tests below pin the clock with setSystemTime. The poll keeps running on real timers
-  // but reads the pinned time, so the test decides when each deadline is reached. Their stub
-  // writes 100 bytes, waits for the go file, writes 100 more and then hangs.
-  //
   // Every wait in the abort test is short enough that, with all of them timing out, the test still
   // drains its child well within Bun's 5-second test deadline. A test cut off by that deadline
   // would run its finally block late, while the next test runs.
@@ -467,7 +463,7 @@ exec sleep 5`,
   async function startWithManualPoll(
     tmpRoot: string,
     limits: { stallTimeoutMs: number; maxTotalTimeoutMs: number },
-  ): Promise<{ handle: ProgressiveDownloadHandle; poll: () => void }> {
+  ): Promise<{ handle: ProgressiveDownloadHandle; poll: (() => void) | undefined }> {
     const runner = createYtDlpRunner(makeStubConfig(tmpRoot, "exec sleep 5"));
     const realSetInterval = globalThis.setInterval;
     let poll: (() => void) | undefined;
@@ -492,8 +488,7 @@ exec sleep 5`,
         idleTimeoutMs: 60_000,
         ...limits,
       });
-      expect(poll).toBeDefined();
-      return { handle, poll: poll! };
+      return { handle, poll };
     } finally {
       intervalSpy.mockRestore();
     }
@@ -507,21 +502,23 @@ exec sleep 5`,
     try {
       const started = await startWithManualPoll(tmpRoot, { stallTimeoutMs: 1_000, maxTotalTimeoutMs: 60_000 });
       handle = started.handle;
+      expect(started.poll).toBeDefined();
+      const poll = started.poll!;
       const stagingFile = handle.getReadablePath();
       fs.writeFileSync(stagingFile, new Uint8Array(100));
-      started.poll();
+      poll();
       setSystemTime(new Date(t0 + 900));
       fs.appendFileSync(stagingFile, new Uint8Array(100));
-      started.poll();
+      poll();
       expect(handle.getAvailableBytes()).toBe(200);
 
       // 1.5 s after the start, but only 0.6 s after the last growth
       setSystemTime(new Date(t0 + 1_500));
-      started.poll();
+      poll();
       expect(handle.getStatus()).toBe("downloading");
 
       setSystemTime(new Date(t0 + 1_900));
-      started.poll();
+      poll();
       expect(handle.getStatus()).toBe("failed");
       expect(handle.getError()).toBeInstanceOf(YtDlpError);
       expect(handle.getError()).toMatchObject({ kind: "timeout", message: expect.stringContaining("stalled") });
@@ -540,18 +537,21 @@ exec sleep 5`,
     try {
       const started = await startWithManualPoll(tmpRoot, { stallTimeoutMs: 60_000, maxTotalTimeoutMs: 1_000 });
       handle = started.handle;
+      expect(started.poll).toBeDefined();
+      const poll = started.poll!;
       const stagingFile = handle.getReadablePath();
       fs.writeFileSync(stagingFile, new Uint8Array(100));
-      started.poll();
+      poll();
       setSystemTime(new Date(t0 + 900));
       fs.appendFileSync(stagingFile, new Uint8Array(100));
-      started.poll();
+      handle.touch();
+      poll();
       expect(handle.getAvailableBytes()).toBe(200);
       expect(handle.getStatus()).toBe("downloading");
 
-      // 1 s after the start, only 0.1 s after the last growth
+      // 1 s after the start, only 0.1 s after the last growth and the last reader activity
       setSystemTime(new Date(t0 + 1_000));
-      started.poll();
+      poll();
       expect(handle.getStatus()).toBe("failed");
       expect(handle.getError()).toBeInstanceOf(YtDlpError);
       expect(handle.getError()).toMatchObject({ kind: "timeout", message: expect.stringContaining("max duration") });
