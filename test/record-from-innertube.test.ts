@@ -66,6 +66,35 @@ describe("tryFastInnertubeDirect", () => {
     expect(muxed).toMatchObject({ kind: "remote", itag: 18, url: MUXED_18.url, mimeType: "video/mp4" });
   });
 
+  test.each([
+    ["answers a status other than OK", () => ({ playability_status: { status: "LOGIN_REQUIRED", reason: "Sign in to confirm you're not a bot" } })],
+    ["throws", () => {
+      throw new Error("Player request failed");
+    }],
+    ["lists no audio format", () => ({ playability_status: { status: "OK" }, streaming_data: { adaptive_formats: [VIDEO_137] } })],
+  ])("tries VISIONOS, ANDROID_VR and IOS in that order while a client %s", async (_name, failingAnswer) => {
+    const iosVideo = { ...VIDEO_137, url: googlevideoUrl(137, ADAPTIVE_EXPIRE_SEC, "&c=IOS") };
+    const clients: string[] = [];
+    const deps = {
+      innertubeProvider: {
+        getClient: async () => ({
+          getBasicInfo: async (_videoId: string, opts: { client: string }) => {
+            clients.push(opts.client);
+            if (opts.client !== "IOS") return failingAnswer();
+            return { playability_status: { status: "OK" }, basic_info: { duration: 10 }, streaming_data: { adaptive_formats: [iosVideo, AUDIO_140] } };
+          },
+        }),
+      } as unknown as AnonymousInnertubeProvider,
+      logger: noopLogger,
+      nextRecordGen: () => 1,
+    };
+
+    const record = await tryFastInnertubeDirect(VIDEO_ID, "http://127.0.0.1:8787", Promise.resolve(makeEmptyHints()), deps);
+
+    expect(clients).toEqual(["VISIONOS", "ANDROID_VR", "IOS"]);
+    expect(record!.targetsByFid.get("137")).toMatchObject({ url: iosVideo.url });
+  });
+
   test("gives a repeated format id a numeric suffix instead of replacing the first format", async () => {
     // Two audio tracks with the same itag and no language or track id build the same format id.
     const secondAudio140 = { ...AUDIO_140, url: googlevideoUrl(140, ADAPTIVE_EXPIRE_SEC, "&xtags=second") };
