@@ -144,7 +144,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         );
         expect(res.status).toBe(200);
         expect(res.headers.get("access-control-allow-origin")).toBe(allowed);
-        expect(res.headers.get("vary")?.split(/\s*,\s*/)).toContain("Origin");
+        expect(res.headers.get("vary")?.toLowerCase().split(/\s*,\s*/)).toContain("origin");
       }
     } finally {
       app?.stop();
