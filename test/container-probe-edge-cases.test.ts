@@ -373,4 +373,15 @@ describe("MP4 box headers and sidx on edge-case input", () => {
     expect(probe(ftyp, moovWithoutDuration, manyFreeBoxes(250_000 - 2), makeSidxBox([100, 200]))).toBeNull();
     expect(probe(ftyp, moovBox, manyFreeBoxes(250_000))).toEqual({ durationSec: 12.5 });
   });
+
+  test("hasValidGlobalMp4Sidx starts a fragment at the styp right before its moof", () => {
+    const styp = makeMp4Box("styp", 12);
+    const stypFrag1 = concatBytes(styp, moof, mdat1);
+    const stypFrag2 = concatBytes(styp, moof, mdat2);
+    const sidx = makeSidxBox([stypFrag1.byteLength, stypFrag2.byteLength]);
+    expect(isGlobalSidx(ftyp, moov, sidx, stypFrag1, stypFrag2)).toBe(true);
+    // The first reference may also start at the moof and leave the styp before it out.
+    const fromFirstMoof = makeSidxBox([frag1.byteLength, stypFrag2.byteLength], { firstOffset: styp.byteLength });
+    expect(isGlobalSidx(ftyp, moov, fromFirstMoof, stypFrag1, stypFrag2)).toBe(true);
+  });
 });
