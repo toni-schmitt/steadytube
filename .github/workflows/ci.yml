@@ -46,12 +46,27 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
-      # The container-probe test that remuxes files with a real ffmpeg skips when there is none.
+      # The container-probe test that remuxes files with a real ffmpeg skips when there is none, so
+      # this step fails unless ffmpeg runs. A pinned static build replaces apt, whose install
+      # sometimes hung until the job's time limit.
       - name: Install ffmpeg
         if: runner.os == 'Linux'
+        timeout-minutes: 3
+        env:
+          # John Van Sickle's static ffmpeg 7.0.2, as released under this tag of
+          # eugeneware/ffmpeg-static; johnvansickle.com moves each build to another URL once a
+          # newer one is out.
+          FFMPEG_URL: https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-linux-x64.gz
+          FFMPEG_SHA256: bfe8a8fc511530457b528c48d77b5737527b504a3797a9bc4866aeca69c2dffa
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          dir="$RUNNER_TEMP/ffmpeg"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/ffmpeg.gz" "$FFMPEG_URL"
+          echo "$FFMPEG_SHA256  $dir/ffmpeg.gz" | sha256sum -c -
+          gunzip "$dir/ffmpeg.gz"
+          chmod +x "$dir/ffmpeg"
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/ffmpeg" -version
 
       - name: Run tests
         run: bun test
