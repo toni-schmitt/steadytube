@@ -12,7 +12,7 @@ import {
 } from "./helpers/app.ts";
 
 describe("RSS feed cancellation", () => {
-  test("a feed request aborted while it waits for the only upstream slot gets 499 and makes no upstream call after the slot frees", async () => {
+  test("a feed request aborted while another request holds the only upstream slot gets 499 and makes no upstream call after the slot frees", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-feed-queued-abort-"));
     let appM15: ReturnType<typeof createApp> | undefined;
     try {
@@ -69,7 +69,7 @@ describe("RSS feed cancellation", () => {
     }
   });
 
-  test("when one of two callers of the same feed aborts, it gets 499 while the other gets 200 from one completed upstream fetch", async () => {
+  test("after a queued feed request was aborted, of two callers of the same feed the one that aborts gets 499 and the other gets 200 from one completed upstream fetch", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-feed-shared-abort-"));
     let appM15: ReturnType<typeof createApp> | undefined;
     try {
@@ -105,6 +105,21 @@ describe("RSS feed cancellation", () => {
           return new Response("<feed>live</feed>", { status: 200 });
         },
       });
+
+      // A queued request aborted first, as in the test above: if its queue entry kept the only slot,
+      // the shared request below would never start.
+      const holderReq = appM15.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF_HOLDER1"));
+      await new Promise((r) => setTimeout(r, 15));
+      const cancelCtrl = new AbortController();
+      const queuedCancelledReq = appM15.fetch(
+        new Request("http://127.0.0.1:8787/feed/playlist/UULF_CANCELLED1", { signal: cancelCtrl.signal }),
+      );
+      await new Promise((r) => setTimeout(r, 10));
+      cancelCtrl.abort();
+      await queuedCancelledReq;
+      releaseHolder();
+      await holderReq;
+      await new Promise((r) => setTimeout(r, 15));
 
       const c1 = new AbortController();
       const s1 = appM15.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF_SHARED1", { signal: c1.signal }));

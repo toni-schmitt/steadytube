@@ -105,7 +105,7 @@ describe("search session generations", () => {
     }
   });
 
-  test("when the first generation's page-2 continuation rejects after a page-1 request installed a second generation, page 2 answers 200 from the second generation", async () => {
+  test("when the first generation's page-2 continuation rejects after a second page-1 request has answered, page 2 answers 200 with the second generation's page", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-search-gen-reject-"));
     let appR5Browse: ReturnType<typeof createApp> | undefined;
     try {
@@ -204,7 +204,7 @@ describe("search session generations", () => {
     }
   });
 
-  test("a warm page-2 request answers 200 from the warm generation while a concurrent page-1 refresh fails with 500", async () => {
+  test("a page-2 request made while a page-1 refresh is pending answers 200 with page 2 when that refresh fails with 500", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-search-refresh-fail-"));
     let appR6Browse: ReturnType<typeof createApp> | undefined;
     try {

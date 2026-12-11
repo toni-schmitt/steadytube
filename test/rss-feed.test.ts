@@ -381,7 +381,7 @@ describe("RSS feed proxy", () => {
     }
   });
 
-  test("a channel feed's GET and HEAD answers carry the body's UTF-8 byte length as Content-Length", async () => {
+  test("a channel feed's GET and HEAD answers carry the upstream feed's UTF-8 byte length as Content-Length", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-feed-content-length-"));
     let appR5Browse: ReturnType<typeof createApp> | undefined;
     try {

@@ -8,7 +8,7 @@ import { createApp } from "../src/server.ts";
 import { makeTestConfig, ROUTER_CONFIG_OVERRIDES } from "./helpers/app.ts";
 
 describe("channel tabs and playlists", () => {
-  test("an unknown channel tab gets 404 without creating an InnerTube client", async () => {
+  test("an unknown channel tab gets 404 without asking the InnerTube provider for a client", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-channel-tab-unknown-"));
     let appBrowse: ReturnType<typeof createApp> | undefined;
     try {
