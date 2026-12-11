@@ -11,7 +11,6 @@ import {
   classifyYtDlpError,
   isBgutilAvailable,
   resolveFirefoxProfileFromIni,
-  YtDlpError,
 } from "../src/media/ytdlp.ts";
 import { makeTestConfig, YTDLP_CONFIG_OVERRIDES } from "./helpers/app.ts";
 
