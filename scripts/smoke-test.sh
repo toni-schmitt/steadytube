@@ -39,9 +39,10 @@ cleanup() {
 trap cleanup EXIT
 
 # Every request has a deadline, so a daemon that accepts a connection and never answers fails the
-# test instead of holding the job until the runner's limit.
+# test instead of holding the job until the runner's limit. -q, which has to come first, skips
+# ~/.curlrc: retries there would stretch the deadline, and --fail would break the status checks.
 fetch() {
-  curl -sS --connect-timeout 2 --max-time 5 "$@"
+  curl -q -sS --connect-timeout 2 --max-time 5 "$@"
 }
 
 STEADYTUBE_PORT="${PORT}" \
