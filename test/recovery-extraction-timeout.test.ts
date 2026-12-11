@@ -10,7 +10,7 @@ import { makeMockInnertube, makeTestConfig } from "./helpers/app.ts";
 import { makeMp4StreamBytes } from "./helpers/media-bytes.ts";
 
 describe("Tier 3 recovery after a yt-dlp lookup timeout", () => {
-  test("when the anonymous fresh lookup of an aged target times out, recovery skips the signed-in lookup and Tier 3, and the request gets 503", async () => {
+  test("when the anonymous fresh lookup of an aged target times out, recovery skips the signed-in lookup, starts no Tier 3 download, and the request gets 503", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-extract-timeout-a-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
@@ -79,7 +79,7 @@ describe("Tier 3 recovery after a yt-dlp lookup timeout", () => {
     }
   });
 
-  test("when the signed-in lookup for a fresh target times out, recovery does not start Tier 3, and the request gets 503", async () => {
+  test("when the signed-in lookup for a fresh target times out, recovery starts no Tier 3 download, and the request gets 503", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-extract-timeout-b-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
@@ -144,7 +144,7 @@ describe("Tier 3 recovery after a yt-dlp lookup timeout", () => {
     }
   });
 
-  test("when the anonymous fresh lookup times out, recovery still serves a compatible local buffer without a download", async () => {
+  test("when the anonymous fresh lookup times out and a compatible local buffer is cached, the request gets 206 without a download", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-extract-timeout-c-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
@@ -222,7 +222,7 @@ describe("Tier 3 recovery after a yt-dlp lookup timeout", () => {
     }
   });
 
-  test("when the anonymous yt-dlp lookup for an aged InnerTube target times out, recovery skips the signed-in lookup and Tier 3, and the request gets 503", async () => {
+  test("when the anonymous yt-dlp lookup for an aged InnerTube target times out, recovery skips the signed-in lookup, starts no Tier 3 download, and the request gets 503", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-extract-timeout-d-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
@@ -313,7 +313,7 @@ describe("Tier 3 recovery after a yt-dlp lookup timeout", () => {
     }
   });
 
-  test("a request whose fresh lookup times out joins a running Tier 3 download of the same format and is served from it", async () => {
+  test("when a second request's fresh lookup times out while a Tier 3 download is running, both requests get 206 and only one download is made", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-extract-timeout-e-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
