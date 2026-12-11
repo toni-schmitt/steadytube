@@ -1,8 +1,7 @@
 import http from "node:http";
 import https from "node:https";
-import zlib from "node:zlib";
-import type { Readable } from "node:stream";
 import { resolveIpv4, rotateIpv4OnError } from "./ipv4-dns.ts";
+import { createIpv4ResponseStream } from "./ipv4-response-stream.ts";
 
 export { clearIpv4DnsCache, isPrivateOrReservedIpv4, resolveIpv4 } from "./ipv4-dns.ts";
 export { readBoundedResponseBytes } from "./bounded-body.ts";
@@ -308,190 +307,13 @@ async function doSingleIpv4Request(
         return;
       }
 
-      let sourceStream: Readable = res;
-      if (!options.raw) {
-        const encoding = (resHeaders.get("content-encoding") || "").toLowerCase().trim();
-        if (encoding === "gzip" || encoding === "x-gzip") {
-          sourceStream = res.pipe(zlib.createGunzip());
-          resHeaders.delete("content-encoding");
-          resHeaders.delete("content-length");
-        } else if (encoding === "deflate") {
-          sourceStream = res.pipe(zlib.createInflate());
-          resHeaders.delete("content-encoding");
-          resHeaders.delete("content-length");
-        } else if (encoding === "br") {
-          sourceStream = res.pipe(zlib.createBrotliDecompress());
-          resHeaders.delete("content-encoding");
-          resHeaders.delete("content-length");
-        }
-      }
-
-      const webStream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          let closed = false;
-          let receivedBytes = 0;
-          const cleanup = () => {
-            onBodyAbort = null;
-            options.signal?.removeEventListener("abort", onAbort);
-          };
-
-          const abortBodyStream = () => {
-            cleanup();
-            if (!closed) {
-              closed = true;
-              try {
-                controller.error(getAbortError());
-              } catch {
-                // Already closed
-              }
-            }
-            if (sourceStream !== res) sourceStream.destroy();
-            res.destroy();
-            req.destroy();
-          };
-
-          onBodyAbort = abortBodyStream;
-          if (options.signal?.aborted) {
-            abortBodyStream();
-            return;
-          }
-
-          if (options.maxBodyBytes && options.maxBodyBytes > 0) {
-            const declaredLen = Number(resHeaders.get("content-length") || "0");
-            if (Number.isFinite(declaredLen) && declaredLen > options.maxBodyBytes) {
-              closed = true;
-              cleanup();
-              if (sourceStream !== res) sourceStream.destroy();
-              res.destroy();
-              req.destroy();
-              controller.error(
-                new Error(
-                  `Upstream response Content-Length exceeded limit (${declaredLen} > ${options.maxBodyBytes})`,
-                ),
-              );
-              return;
-            }
-          }
-
-          sourceStream.on("data", (chunk: Buffer | Uint8Array) => {
-            if (closed) return;
-            try {
-              const bytes = chunk instanceof Uint8Array
-                ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
-                : new Uint8Array(chunk);
-              receivedBytes += bytes.byteLength;
-              if (options.maxBodyBytes && options.maxBodyBytes > 0 && receivedBytes > options.maxBodyBytes) {
-                closed = true;
-                cleanup();
-                if (sourceStream !== res) sourceStream.destroy();
-                req.destroy();
-                res.destroy();
-                controller.error(
-                  new Error(
-                    `Upstream response body exceeded limit (${receivedBytes} > ${options.maxBodyBytes})`,
-                  ),
-                );
-                return;
-              }
-              controller.enqueue(bytes);
-              if (controller.desiredSize !== null && controller.desiredSize <= 0) {
-                sourceStream.pause();
-              }
-            } catch {
-              closed = true;
-              cleanup();
-              if (sourceStream !== res) sourceStream.destroy();
-              req.destroy();
-              res.destroy();
-            }
-          });
-
-          sourceStream.on("end", () => {
-            cleanup();
-            if (!closed) {
-              closed = true;
-              try {
-                if (options.signal?.aborted) {
-                  controller.error(getAbortError());
-                } else {
-                  controller.close();
-                }
-              } catch {
-                // Already closed
-              }
-            }
-          });
-
-          const onStreamError = (err: Error) => {
-            cleanup();
-            if (sourceStream !== res) sourceStream.destroy();
-            res.destroy();
-            req.destroy();
-            if (!closed) {
-              closed = true;
-              try {
-                controller.error(options.signal?.aborted ? getAbortError() : err);
-              } catch {
-                // Already closed
-              }
-            }
-          };
-
-          sourceStream.on("error", onStreamError);
-          if (sourceStream !== res) {
-            res.on("error", onStreamError);
-          }
-
-          res.on("aborted", () => {
-            cleanup();
-            if (!options.alternateIpv4 && !options.signal?.aborted) {
-              rotateIpv4OnError(url.hostname, ipv4);
-            }
-            if (sourceStream !== res) sourceStream.destroy();
-            if (!closed) {
-              closed = true;
-              try {
-                controller.error(
-                  options.signal?.aborted
-                    ? getAbortError()
-                    : new Error("Upstream connection aborted"),
-                );
-              } catch {
-                // Already closed
-              }
-            }
-          });
-
-          res.on("close", () => {
-            if (!closed && !res.complete) {
-              cleanup();
-              if (!options.alternateIpv4 && !options.signal?.aborted) {
-                rotateIpv4OnError(url.hostname, ipv4);
-              }
-              if (sourceStream !== res) sourceStream.destroy();
-              closed = true;
-              try {
-                controller.error(
-                  options.signal?.aborted
-                    ? getAbortError()
-                    : new Error("Upstream connection closed prematurely"),
-                );
-              } catch {
-                // Already closed
-              }
-            }
-          });
+      const webStream = createIpv4ResponseStream(res, req, resHeaders, options, {
+        onAbort,
+        getAbortError,
+        setBodyAbort: (handler) => {
+          onBodyAbort = handler;
         },
-        pull() {
-          sourceStream.resume();
-        },
-        cancel() {
-          onBodyAbort = null;
-          options.signal?.removeEventListener("abort", onAbort);
-          sourceStream.destroy();
-          res.destroy();
-          req.destroy();
-        },
+        rotateIpv4: () => rotateIpv4OnError(url.hostname, ipv4),
       });
 
       settled = true;
