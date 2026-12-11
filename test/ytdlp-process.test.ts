@@ -2,7 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
+import { noopLogger } from "../src/logger.ts";
 import { createYtDlpRunner } from "../src/media/ytdlp.ts";
+import {
+  startProgressiveDownload,
+  type ProgressiveDownloadHandle,
+} from "../src/media/ytdlp-progressive.ts";
 import { makeTestConfig, YTDLP_CONFIG_OVERRIDES } from "./helpers/app.ts";
 
 // Writes an executable POSIX sh script into `dir` that stands in for yt-dlp: it reads the path
@@ -28,7 +33,107 @@ ${body}
   return scriptPath;
 }
 
+function makeStubConfig(dir: string, body: string) {
+  const config = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
+  config.binaries.ytDlp = writeStub(dir, "stub.sh", body);
+  config.playback.enableBgutilPot = false;
+  return config;
+}
+
 describe("yt-dlp download subprocesses", () => {
+  test("startProgressiveDownload rejects a waiter instead of waking it when the bytes that would satisfy it exceed maxBytes", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-over-budget-"));
+    try {
+      const runner = createYtDlpRunner(
+        makeStubConfig(tmpRoot, `head -c 1500 /dev/zero > "$OUT"\nexec sleep 5`),
+      );
+      const handle = await runner.startProgressiveDownload!(
+        "dQw4w9WgXcQ",
+        "313",
+        path.join(tmpRoot, "over-budget.webm"),
+        { useAuth: false, mimeType: "video/webm", expectedSize: 1500, maxBytes: 1000 },
+      );
+      // Registered before the first poll, so the poll that sees all 1500 bytes decides the waiter
+      await expect(handle.waitForBytes(1500, undefined, 2_000)).rejects.toMatchObject({
+        name: "BudgetExceededError",
+      });
+      expect(handle.getAvailableBytes()).toBeLessThanOrEqual(1000);
+      await expect(handle.done).rejects.toMatchObject({ name: "BudgetExceededError" });
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("startProgressiveDownload fails with SizeMismatchError when a poll sees more bytes than expected", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-over-expected-"));
+    try {
+      const runner = createYtDlpRunner(
+        makeStubConfig(tmpRoot, `head -c 1500 /dev/zero > "$OUT"\nexec sleep 5`),
+      );
+      const handle = await runner.startProgressiveDownload!(
+        "dQw4w9WgXcQ",
+        "313",
+        path.join(tmpRoot, "over-expected.webm"),
+        { useAuth: false, mimeType: "video/webm", expectedSize: 1000, maxBytes: 10_000 },
+      );
+      await expect(handle.done).rejects.toMatchObject({ name: "SizeMismatchError" });
+      expect(handle.getStatus()).toBe("failed");
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("startProgressiveDownload fails with SizeMismatchError when yt-dlp exits with fewer bytes than expected", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-short-exit-"));
+    try {
+      const runner = createYtDlpRunner(makeStubConfig(tmpRoot, `head -c 800 /dev/zero > "$OUT"`));
+      const outPath = path.join(tmpRoot, "short-exit.webm");
+      const handle = await runner.startProgressiveDownload!("dQw4w9WgXcQ", "313", outPath, {
+        useAuth: false,
+        mimeType: "video/webm",
+        expectedSize: 1000,
+        maxBytes: 10_000,
+      });
+      await expect(handle.done).rejects.toMatchObject({
+        name: "SizeMismatchError",
+        message: expect.stringContaining("expected 1000, got 800"),
+      });
+      expect(fs.existsSync(outPath)).toBe(false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("a cancel while the exited download waits for stderr rejects with the cancel reason", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-grace-cancel-"));
+    try {
+      const config = makeStubConfig(tmpRoot, `head -c 1000 /dev/zero > "$OUT"`);
+      const outPath = path.join(tmpRoot, "grace-cancel.webm");
+      let handle: ProgressiveDownloadHandle | undefined;
+      handle = await startProgressiveDownload(
+        { config, logger: noopLogger, stopped: false, activeJobs: new Set(), stagingSeq: 0 },
+        {
+          buildSpawnEnv: () => process.env,
+          isBgutilAvailable: async () => false,
+          // The download calls this only after yt-dlp exited, to collect its stderr
+          awaitWithGrace: (_promise, _graceMs, fallback) => {
+            handle!.cancel("Cancelled during the stderr grace period");
+            return Promise.resolve(fallback);
+          },
+        },
+        "dQw4w9WgXcQ",
+        "313",
+        outPath,
+        { useAuth: false, mimeType: "video/webm", expectedSize: 1000, maxBytes: 10_000 },
+      );
+      await expect(handle.done).rejects.toThrow("Cancelled during the stderr grace period");
+      expect(handle.getError()?.message).toBe("Cancelled during the stderr grace period");
+      expect(fs.existsSync(outPath)).toBe(false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   test("startProgressiveDownload fails with a truncation error when the staging file shrinks", async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-truncate-"));
     try {
