@@ -780,11 +780,14 @@ describe("nextRedirectHop", () => {
   });
 
   test("303 turns every method but HEAD into a bodyless GET", () => {
-    const put = hop("https://a.example/form", "PUT", { "Content-Type": "text/plain" }, "data");
-    const fromPut = nextRedirectHop({ status: 303, location: "/result" }, put, {});
-    expect(fromPut.method).toBe("GET");
-    expect(fromPut.bodyBuf).toBeNull();
-    expect(fromPut.headers.get("content-type")).toBeNull();
+    for (const method of ["POST", "PUT"]) {
+      const current = hop("https://a.example/form", method, { "Content-Type": "text/plain", "Content-Length": "4" }, "data");
+      const next = nextRedirectHop({ status: 303, location: "/result" }, current, {});
+      expect(next.method).toBe("GET");
+      expect(next.bodyBuf).toBeNull();
+      expect(next.headers.get("content-type")).toBeNull();
+      expect(next.headers.get("content-length")).toBeNull();
+    }
 
     const head = nextRedirectHop({ status: 303, location: "/result" }, hop("https://a.example/form", "HEAD"), {});
     expect(head.method).toBe("HEAD");
