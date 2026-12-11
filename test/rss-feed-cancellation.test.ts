@@ -69,7 +69,7 @@ describe("RSS feed cancellation", () => {
     }
   });
 
-  test("after a queued feed request was aborted, of two callers of the same feed the one that aborts gets 499 and the other gets 200 from one completed upstream fetch", async () => {
+  test("after a feed request was aborted while another request held the only upstream slot, of two callers of the same feed the one that aborts gets 499 and the other gets 200 from one completed upstream fetch", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-feed-shared-abort-"));
     let appM15: ReturnType<typeof createApp> | undefined;
     try {
