@@ -60,7 +60,10 @@ export async function buildResolvedFromYtDlp(
 
   // Resolve DASH init/index ranges: prefer InnerTube hints, probe container header over IPv4
   // for missing formats within a bounded overall probing budget (15s) to prevent tail stalls.
+  // The signal aborts probes still running at the deadline; bounding only the wait for a probe
+  // slot would let a probe that starts just before it run on for its own request timeouts.
   const probeDeadline = Date.now() + 15_000;
+  const probeDeadlineSignal = AbortSignal.timeout(15_000);
   const rangeTasks = directDash.map(async (fmt) => {
     const itag = parseNumericItag(fmt.format_id, fmt.url);
     const isDrcFormat = fmt.format_id.includes("drc") || (fmt.format_note || "").includes("DRC");
@@ -105,7 +108,7 @@ export async function buildResolvedFromYtDlp(
           ranges = await deps.probeSemaphore.run(async () => {
             if (Date.now() >= probeDeadline) return null;
             try {
-              return await probeRemoteDashRanges(fmt.url!, mimeType, deps.fetchRaw, fmt.http_headers);
+              return await probeRemoteDashRanges(fmt.url!, mimeType, deps.fetchRaw, fmt.http_headers, probeDeadlineSignal);
             } catch {
               return null;
             }

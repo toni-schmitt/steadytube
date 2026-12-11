@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { Semaphore } from "../src/cache/memory-cache.ts";
 import { buildResolvedFromYtDlp } from "../src/media/record-from-ytdlp.ts";
 import type { YtDlpVideoInfo } from "../src/media/ytdlp.ts";
@@ -57,5 +57,47 @@ describe("buildResolvedFromYtDlp", () => {
     expect(record.expiresAt).toBe(MUXED_EXPIRE_SEC * 1000);
     expect(record.targetsByFid.get("137")).toMatchObject({ kind: "remote", itag: 137 });
     expect(record.targetsByFid.get("18")).toMatchObject({ kind: "remote", itag: 18, url: googlevideoUrl(18, MUXED_EXPIRE_SEC) });
+  });
+
+  test("a DASH probe still running at the 15-second probe deadline is aborted, and its format drops out", async () => {
+    const ytInfo: YtDlpVideoInfo = {
+      id: "abc123XYZ99",
+      duration: 10,
+      formats: [
+        { format_id: "137", url: googlevideoUrl(137, ADAPTIVE_EXPIRE_SEC), protocol: "https", ext: "mp4", vcodec: "avc1.640028", acodec: "none", width: 1920, height: 1080 },
+        { format_id: "18", url: googlevideoUrl(18, MUXED_EXPIRE_SEC), protocol: "https", ext: "mp4", vcodec: "avc1.42001E", acodec: "mp4a.40.2", width: 640, height: 360 },
+      ],
+    };
+    // The deadline fires when the test says so instead of after 15 seconds
+    const deadline = new AbortController();
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeoutSpy = spyOn(AbortSignal, "timeout").mockImplementation((ms) => (ms === 15_000 ? deadline.signal : realTimeout(ms)));
+    let probeStarted!: () => void;
+    const probing = new Promise<void>((resolve) => {
+      probeStarted = resolve;
+    });
+    try {
+      const build = buildResolvedFromYtDlp(ytInfo.id, "http://127.0.0.1:8787", ytInfo, makeEmptyHints(), 1, {
+        probeSemaphore: new Semaphore(1),
+        // A probe that gets no answer until its signal aborts
+        fetchRaw: (_url, init) =>
+          new Promise((_resolve, reject) => {
+            probeStarted();
+            init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+          }),
+        nextRecordGen: () => 1,
+      });
+      await probing;
+      deadline.abort();
+
+      const outcome = await Promise.race([build, Bun.sleep(1_000).then(() => "still probing" as const)]);
+
+      expect(outcome).not.toBe("still probing");
+      const record = outcome as Awaited<typeof build>;
+      expect(record.targetsByFid.has("137")).toBe(false);
+      expect(record.targetsByFid.get("18")).toMatchObject({ kind: "remote", itag: 18 });
+    } finally {
+      timeoutSpy.mockRestore();
+    }
   });
 });
