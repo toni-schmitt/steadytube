@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import dns from "node:dns/promises";
 import http from "node:http";
 import net from "node:net";
@@ -10,6 +10,19 @@ import {
   isPrivateOrReservedIpv4,
   resolveIpv4,
 } from "../src/net/ipv4-fetch.ts";
+
+async function listenLocal(server: http.Server): Promise<number> {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return (server.address() as net.AddressInfo).port;
+}
+
+/** Answers `hostname` with 127.0.0.1 first and a second address, so a rotation is visible. */
+function spyOnTwoAddressDns(hostname: string) {
+  return spyOn(dns, "resolve4").mockImplementation((async (name: string) => {
+    if (name !== hostname) throw new Error(`Unexpected DNS lookup for ${name}`);
+    return ["127.0.0.1", "93.184.216.35"];
+  }) as typeof dns.resolve4);
+}
 
 describe("ipv4-fetch", () => {
   let server: ReturnType<typeof Bun.serve>;
@@ -225,6 +238,108 @@ describe("ipv4-fetch", () => {
       clearIpv4DnsCache();
       hangServer.closeAllConnections();
       hangServer.close();
+    }
+  });
+
+  test("cancelling a response body does not rotate the sticky IPv4 address", async () => {
+    let serverSawClose!: () => void;
+    const connectionClosed = new Promise<void>((resolve) => {
+      serverSawClose = resolve;
+    });
+    // A raw server, so the test can wait for the client to close the socket.
+    const bodyServer = net.createServer((socket) => {
+      socket.on("close", serverSawClose);
+      socket.once("data", () => {
+        socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nchunk1");
+      });
+    });
+    await new Promise<void>((resolve) => bodyServer.listen(0, "127.0.0.1", resolve));
+    const port = (bodyServer.address() as net.AddressInfo).port;
+    const resolveSpy = spyOnTwoAddressDns("cancel-body.example");
+    try {
+      clearIpv4DnsCache();
+      const res = await ipv4Fetch(`http://cancel-body.example:${port}/`);
+      const reader = res.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("chunk1");
+      await reader.cancel();
+      await connectionClosed;
+      // Leaves time for the response's remaining close events, which could also rotate.
+      await Bun.sleep(50);
+      expect(await resolveIpv4("cancel-body.example")).toBe("127.0.0.1");
+    } finally {
+      resolveSpy.mockRestore();
+      clearIpv4DnsCache();
+      bodyServer.close();
+    }
+  });
+
+  test("a client abort before the response head does not rotate the sticky IPv4 address once the header timeout has passed", async () => {
+    let requestArrived!: () => void;
+    const arrived = new Promise<void>((resolve) => {
+      requestArrived = resolve;
+    });
+    const hangServer = http.createServer(() => {
+      requestArrived();
+    });
+    const port = await listenLocal(hangServer);
+    const resolveSpy = spyOnTwoAddressDns("abort-header-timer.example");
+    try {
+      clearIpv4DnsCache();
+      const ctrl = new AbortController();
+      const pending = ipv4Fetch(`http://abort-header-timer.example:${port}/`, {
+        timeoutMs: 150,
+        signal: ctrl.signal,
+      });
+      await arrived;
+      ctrl.abort(new DOMException("Canceled", "AbortError"));
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      await Bun.sleep(300);
+      expect(await resolveIpv4("abort-header-timer.example")).toBe("127.0.0.1");
+    } finally {
+      resolveSpy.mockRestore();
+      clearIpv4DnsCache();
+      hangServer.closeAllConnections();
+      hangServer.close();
+    }
+  });
+
+  test("bounds a redirect chain by one deadline, and a hop that would start after it fails without rotating", async () => {
+    const requested: string[] = [];
+    const redirectServer = http.createServer((req, res) => {
+      requested.push(req.url ?? "");
+      if (req.url === "/slow-1") {
+        setTimeout(() => res.writeHead(302, { Location: "/slow-2" }).end(), 200);
+      } else if (req.url === "/slow-2") {
+        setTimeout(() => res.writeHead(200).end("ok"), 200);
+      } else if (req.url === "/jump") {
+        // Moves the clock past the deadline while the first hop is in flight.
+        setSystemTime(new Date(Date.now() + 5_000));
+        res.writeHead(302, { Location: "/after-deadline" }).end();
+      } else {
+        res.writeHead(200).end("ok");
+      }
+    });
+    const port = await listenLocal(redirectServer);
+    const resolveSpy = spyOnTwoAddressDns("redirect-deadline.example");
+    try {
+      // Each hop answers within timeoutMs, but the two together take longer.
+      await expect(
+        ipv4Fetch(`http://127.0.0.1:${port}/slow-1`, { timeoutMs: 300 }),
+      ).rejects.toThrow(/timed out/);
+
+      clearIpv4DnsCache();
+      await expect(
+        ipv4Fetch(`http://redirect-deadline.example:${port}/jump`, { timeoutMs: 1_000 }),
+      ).rejects.toThrow(/timed out/);
+      setSystemTime();
+      expect(requested).not.toContain("/after-deadline");
+      expect(await resolveIpv4("redirect-deadline.example")).toBe("127.0.0.1");
+    } finally {
+      setSystemTime();
+      resolveSpy.mockRestore();
+      clearIpv4DnsCache();
+      redirectServer.closeAllConnections();
+      redirectServer.close();
     }
   });
 

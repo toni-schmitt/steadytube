@@ -100,7 +100,10 @@ function buildResponseHeaders(input: http.IncomingHttpHeaders): Headers {
 }
 
 export interface Ipv4FetchOptions extends RequestInit {
-  /** Timeout for DNS resolution + receiving response headers (ms). Default: 20000 */
+  /**
+   * Timeout for DNS resolution + receiving response headers (ms), one deadline shared by every
+   * redirect hop. Default: 20000
+   */
   timeoutMs?: number;
   /** Disable automatic gzip/deflate/br decompression & keep raw Content-Length/Content-Encoding. */
   raw?: boolean;
@@ -138,15 +141,19 @@ function validateUrlPolicy(
   }
 }
 
+function requestTimeoutError(url: URL, timeoutMs: number): Error {
+  return new Error(`IPv4 request timed out after ${timeoutMs}ms: ${url.host}${url.pathname}`);
+}
+
 /**
- * Races `lookup` against the DNS timeout and the abort signal. The caller awaits `promise`
+ * Races `lookup` against the request deadline and the abort signal. The caller awaits `promise`
  * itself and calls `clear` in its own `finally`, so no extra promise hop sits between a
  * shared in-flight lookup settling and the request continuing.
  */
 function raceDnsDeadline(
   lookup: Promise<string>,
   url: URL,
-  options: { signal?: AbortSignal | null; timeoutMs: number },
+  options: { signal?: AbortSignal | null; timeoutMs: number; deadlineAt: number },
   getAbortError: () => Error,
 ): { promise: Promise<string>; clear: () => void } {
   let dnsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -159,7 +166,7 @@ function raceDnsDeadline(
           reject(
             new Error(`IPv4 DNS resolution timed out after ${options.timeoutMs}ms: ${url.hostname}`),
           ),
-        options.timeoutMs,
+        Math.max(0, options.deadlineAt - Date.now()),
       );
       dnsTimer.unref?.();
       if (options.signal) {
@@ -185,6 +192,8 @@ async function doSingleIpv4Request(
   options: {
     signal?: AbortSignal | null;
     timeoutMs: number;
+    /** Epoch ms by which the response head must arrive; shared by every hop of one fetch. */
+    deadlineAt: number;
     raw: boolean;
     publicIpv4Only: boolean;
     httpsOnly: boolean;
@@ -202,7 +211,6 @@ async function doSingleIpv4Request(
 }> {
   validateUrlPolicy(url, options);
 
-  const deadlineAt = Date.now() + options.timeoutMs;
   const isHttps = url.protocol === "https:";
   const defaultPort = isHttps ? 443 : 80;
   const port = url.port ? Number(url.port) : defaultPort;
@@ -233,7 +241,7 @@ async function doSingleIpv4Request(
     dnsLookup.clear();
   }
 
-  const remainingMs = Math.max(100, deadlineAt - Date.now());
+  const remainingMs = Math.max(100, options.deadlineAt - Date.now());
 
   const reqHeaders = buildOutboundHeaders(url, headers, bodyBuf, options.raw);
 
@@ -242,6 +250,9 @@ async function doSingleIpv4Request(
     let onBodyAbort: (() => void) | null = null;
 
     const onAbort = () => {
+      // Under Bun, req.destroy(err) below emits "close" but not "error", so the error handler
+      // never clears the timer; left armed, it would rotate the address after a plain abort.
+      clearTimeout(headerTimer);
       if (!options.alternateIpv4 && isTimeoutSignal(options.signal)) {
         rotateIpv4OnError(url.hostname, ipv4);
       }
@@ -278,14 +289,8 @@ async function doSingleIpv4Request(
       ? https.request(requestOptions)
       : http.request(requestOptions);
 
-    if (options.signal) {
-      options.signal.addEventListener("abort", onAbort, { once: true });
-    }
-
     const headerTimer = setTimeout(() => {
-      const timeoutErr = new Error(
-        `IPv4 request timed out after ${options.timeoutMs}ms: ${url.host}${url.pathname}`,
-      );
+      const timeoutErr = requestTimeoutError(url, options.timeoutMs);
       if (!options.alternateIpv4) {
         rotateIpv4OnError(url.hostname, ipv4);
       }
@@ -295,6 +300,10 @@ async function doSingleIpv4Request(
         reject(timeoutErr);
       }
     }, remainingMs);
+
+    if (options.signal) {
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
 
     req.on("error", (err) => {
       clearTimeout(headerTimer);
@@ -431,10 +440,12 @@ export async function ipv4Fetch(
     bodyBuf = Buffer.from(await input.clone().arrayBuffer());
   }
 
+  const deadlineAt = Date.now() + timeoutMs;
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
     const result = await doSingleIpv4Request(currentUrl, method, headers, bodyBuf, {
       signal,
       timeoutMs,
+      deadlineAt,
       raw,
       publicIpv4Only,
       httpsOnly,
@@ -464,6 +475,8 @@ export async function ipv4Fetch(
         { url: currentUrl, method, headers, bodyBuf },
         { httpsOnly, allowedHost },
       ));
+      // The next host has not been tried, so running out of time is no reason to rotate its address.
+      if (Date.now() >= deadlineAt) throw requestTimeoutError(currentUrl, timeoutMs);
       continue;
     }
 
