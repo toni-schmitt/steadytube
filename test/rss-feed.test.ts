@@ -203,7 +203,7 @@ describe("RSS feed proxy", () => {
       primary = makeApp();
       expect(primary.ephemeralStore.hasExclusiveLock()).toBe(true);
       // A second app would write the shared feed history file without owning the directory.
-      // Assigned so that an app created by mistake is stopped in the finally and releases its lock.
+      // Assigned so that an app created by mistake is stopped in the finally.
       expect(() => {
         nextOwner = makeApp();
       }).toThrow(`Could not lock cache directory "${tmpDir}"`);
