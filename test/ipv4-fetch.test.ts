@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import dns from "node:dns/promises";
 import http from "node:http";
 import net from "node:net";
@@ -8,6 +8,8 @@ import {
   ipv4Fetch,
   ipv4FetchRaw,
   isPrivateOrReservedIpv4,
+  nextRedirectHop,
+  readBoundedResponseBytes,
   resolveIpv4,
 } from "../src/net/ipv4-fetch.ts";
 import { rotateIpv4OnError } from "../src/net/ipv4-dns.ts";
@@ -15,6 +17,19 @@ import { rotateIpv4OnError } from "../src/net/ipv4-dns.ts";
 async function listenLocal(server: http.Server): Promise<number> {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return (server.address() as net.AddressInfo).port;
+}
+
+/**
+ * Rejects if `promise` is still pending after `ms`. A wait that never ends can make bun test hang
+ * instead of reporting a test timeout, for example when the only timer left is unref'd.
+ */
+function settleWithin<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    Bun.sleep(ms).then(() => {
+      throw new Error(`still pending after ${ms} ms`);
+    }),
+  ]);
 }
 
 /** Answers `hostname` with 127.0.0.1 first and a second address, so a rotation is visible. */
@@ -35,7 +50,7 @@ describe("ipv4-fetch", () => {
     server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch(req) {
+      async fetch(req) {
         const url = new URL(req.url);
         if (url.pathname === "/echo-host") {
           return Response.json({
@@ -111,6 +126,59 @@ describe("ipv4-fetch", () => {
         }
         if (url.pathname === "/reset-205") {
           return new Response(null, { status: 205 });
+        }
+        if (url.pathname === "/echo-body") {
+          return Response.json({
+            method: req.method,
+            contentLength: req.headers.get("content-length"),
+            body: await req.text(),
+          });
+        }
+        if (url.pathname === "/deflate") {
+          return new Response(zlib.deflateSync(Buffer.from("hello-ipv4-deflate")), {
+            headers: { "Content-Encoding": "deflate" },
+          });
+        }
+        if (url.pathname === "/br") {
+          return new Response(zlib.brotliCompressSync(Buffer.from("hello-ipv4-br")), {
+            headers: { "Content-Encoding": "br" },
+          });
+        }
+        if (url.pathname === "/gzip-1000") {
+          return new Response(zlib.gzipSync(Buffer.alloc(1000, "a")), {
+            headers: { "Content-Encoding": "gzip" },
+          });
+        }
+        if (url.pathname === "/stream-bytes") {
+          // Sent chunked, without Content-Length, in chunks of up to 4 bytes. With `open`, the
+          // body never ends after the last byte.
+          let left = Number(url.searchParams.get("n"));
+          const keepOpen = url.searchParams.has("open");
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              async pull(controller) {
+                if (left <= 0) {
+                  if (keepOpen) return new Promise<void>(() => {});
+                  controller.close();
+                  return;
+                }
+                const size = Math.min(4, left);
+                left -= size;
+                controller.enqueue(new Uint8Array(size).fill(0x61));
+                await Bun.sleep(1);
+              },
+            }),
+          );
+        }
+        const redirectStatus = /^\/redirect-status\/(\d+)$/.exec(url.pathname);
+        if (redirectStatus) {
+          return new Response(null, { status: Number(redirectStatus[1]), headers: { Location: "/echo-host" } });
+        }
+        const chain = /^\/redirect-chain\/(\d+)$/.exec(url.pathname);
+        if (chain) {
+          const left = Number(chain[1]);
+          if (left === 0) return new Response("end");
+          return new Response(null, { status: 302, headers: { Location: `/redirect-chain/${left - 1}` } });
         }
         return new Response("not found", { status: 404 });
       },
@@ -532,5 +600,328 @@ describe("ipv4-fetch", () => {
     } finally {
       upgradeServer.close();
     }
+  });
+
+  test("maxBodyBytes counts the streamed bytes of a body without Content-Length and the decoded bytes of a compressed one", async () => {
+    const atLimit = await ipv4Fetch(`${baseUrl}/stream-bytes?n=12`, { maxBodyBytes: 12 });
+    expect(atLimit.headers.get("content-length")).toBeNull();
+    expect(await atLimit.text()).toBe("a".repeat(12));
+
+    // The body stays open after 13 bytes, so the limit has to apply before the body ends.
+    const overLimit = await ipv4Fetch(`${baseUrl}/stream-bytes?n=13&open`, { maxBodyBytes: 12 });
+    expect(overLimit.headers.get("content-length")).toBeNull();
+    await expect(settleWithin(overLimit.text(), 2_000)).rejects.toThrow(
+      /^Upstream response body exceeded limit \(\d+ > 12\)$/,
+    );
+
+    // The compressed body is far below the limit; only its decoded size is over it.
+    const decodedOverLimit = await ipv4Fetch(`${baseUrl}/gzip-1000`, { maxBodyBytes: 100 });
+    await expect(decodedOverLimit.text()).rejects.toThrow(/^Upstream response body exceeded limit \(\d+ > 100\)$/);
+    const decodedAtLimit = await ipv4Fetch(`${baseUrl}/gzip-1000`, { maxBodyBytes: 1000 });
+    expect((await decodedAtLimit.text()).length).toBe(1000);
+  });
+
+  test("returns a redirect with redirect: manual, rejects every redirect status with redirect: error and follows it by default", async () => {
+    const manual = await ipv4Fetch(`${baseUrl}/redirect`, { redirect: "manual" });
+    expect(manual.status).toBe(302);
+    expect(manual.headers.get("location")).toBe("/echo-host");
+    expect(manual.url).toBe(`${baseUrl}/redirect`);
+
+    for (const status of [301, 302, 303, 307, 308]) {
+      const url = `${baseUrl}/redirect-status/${status}`;
+      await expect(ipv4Fetch(url, { redirect: "error" })).rejects.toThrow(`Unexpected redirect (${status}) for ${url}`);
+      const followed = await ipv4Fetch(url);
+      expect(followed.url).toBe(`${baseUrl}/echo-host`);
+      expect(followed.status).toBe(200);
+      await followed.arrayBuffer();
+    }
+  });
+
+  test("follows at most eight redirects", async () => {
+    const eight = await ipv4Fetch(`${baseUrl}/redirect-chain/8`);
+    expect(eight.status).toBe(200);
+    expect(eight.url).toBe(`${baseUrl}/redirect-chain/0`);
+    expect(await eight.text()).toBe("end");
+
+    await expect(ipv4Fetch(`${baseUrl}/redirect-chain/9`)).rejects.toThrow(
+      `Too many redirects (>8) fetching ${baseUrl}/redirect-chain/1`,
+    );
+  });
+
+  test("sends every supported request body type with a matching Content-Length", async () => {
+    const send = async (body: BodyInit, method = "POST") => {
+      const res = await ipv4Fetch(`${baseUrl}/echo-body`, { method, body });
+      return (await res.json()) as { method: string; contentLength: string | null; body: string };
+    };
+    const twoChunks = () =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("stream-"));
+          controller.enqueue(new TextEncoder().encode("body"));
+          controller.close();
+        },
+      });
+
+    expect(await send("text-body")).toEqual({ method: "POST", contentLength: "9", body: "text-body" });
+    expect(await send(new URLSearchParams({ a: "1", b: "x y" }))).toEqual({
+      method: "POST",
+      contentLength: "9",
+      body: "a=1&b=x+y",
+    });
+    expect(await send(new TextEncoder().encode("array-buffer").buffer)).toEqual({
+      method: "POST",
+      contentLength: "12",
+      body: "array-buffer",
+    });
+    // Only the bytes the view covers, not the whole buffer behind it.
+    expect(await send(new TextEncoder().encode("[[view]]").subarray(2, 6), "PUT")).toEqual({
+      method: "PUT",
+      contentLength: "4",
+      body: "view",
+    });
+    expect(await send(new Blob(["blob-body"]))).toEqual({ method: "POST", contentLength: "9", body: "blob-body" });
+    expect(await send(twoChunks())).toEqual({ method: "POST", contentLength: "11", body: "stream-body" });
+
+    const request = new Request(`${baseUrl}/echo-body`, { method: "POST", body: "request-body" });
+    const fromRequest = await ipv4Fetch(request);
+    expect(await fromRequest.json()).toEqual({ method: "POST", contentLength: "12", body: "request-body" });
+    // The caller's Request stays unread, so the caller can still send it again.
+    expect(request.bodyUsed).toBe(false);
+  });
+
+  test("decodes deflate and br bodies", async () => {
+    const deflated = await ipv4Fetch(`${baseUrl}/deflate`);
+    expect(deflated.headers.get("content-encoding")).toBeNull();
+    expect(deflated.headers.get("content-length")).toBeNull();
+    expect(await deflated.text()).toBe("hello-ipv4-deflate");
+
+    const brotli = await ipv4Fetch(`${baseUrl}/br`);
+    expect(brotli.headers.get("content-encoding")).toBeNull();
+    expect(brotli.headers.get("content-length")).toBeNull();
+    expect(await brotli.text()).toBe("hello-ipv4-br");
+  });
+
+  test("a premature close of the upstream connection fails the body and rotates the sticky IPv4 address", async () => {
+    // Promises 100 bytes and sends one; the test closes the connection once the client has read it.
+    const sockets: net.Socket[] = [];
+    const closingServer = net.createServer((socket) => {
+      sockets.push(socket);
+      socket.once("data", () => {
+        socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nx");
+      });
+    });
+    await new Promise<void>((resolve) => closingServer.listen(0, "127.0.0.1", resolve));
+    const port = (closingServer.address() as net.AddressInfo).port;
+    const resolveSpy = spyOnTwoAddressDns("premature-close.example");
+    try {
+      clearIpv4DnsCache();
+      const res = await ipv4Fetch(`http://premature-close.example:${port}/`);
+      const reader = res.body!.getReader();
+      // Bounded, so a read that never settles fails the test and still reaches the cleanup below.
+      expect(new TextDecoder().decode((await settleWithin(reader.read(), 2_000)).value)).toBe("x");
+      for (const socket of sockets) socket.destroy();
+      await expect(settleWithin(reader.read(), 2_000)).rejects.toThrow(
+        /^Upstream connection (aborted|closed prematurely)$/,
+      );
+      expect(await resolveIpv4("premature-close.example")).toBe("93.184.216.35");
+    } finally {
+      resolveSpy.mockRestore();
+      clearIpv4DnsCache();
+      for (const socket of sockets) socket.destroy();
+      closingServer.close();
+    }
+  });
+});
+
+describe("nextRedirectHop", () => {
+  const hop = (url: string, method: string, headers: HeadersInit = {}, body: string | null = null) => ({
+    url: new URL(url),
+    method,
+    headers: new Headers(headers),
+    bodyBuf: body === null ? null : Buffer.from(body),
+  });
+  const credentials = { Authorization: "Bearer t", Cookie: "SID=1", "X-Keep": "1" };
+
+  test("strips Authorization and Cookie on a cross-origin hop and keeps them on a same-origin one", () => {
+    const current = hop("https://a.example/dir/page", "GET", credentials);
+
+    const sameOrigin = nextRedirectHop({ status: 302, location: "../other?q=1" }, current, {});
+    expect(sameOrigin.url.toString()).toBe("https://a.example/other?q=1");
+    expect(sameOrigin.headers.get("authorization")).toBe("Bearer t");
+    expect(sameOrigin.headers.get("cookie")).toBe("SID=1");
+
+    for (const location of ["https://b.example/", "https://a.example:8443/", "http://a.example/"]) {
+      const crossOrigin = nextRedirectHop({ status: 302, location }, current, {});
+      expect(crossOrigin.url.toString()).toBe(location);
+      expect(crossOrigin.headers.get("authorization")).toBeNull();
+      expect(crossOrigin.headers.get("cookie")).toBeNull();
+      expect(crossOrigin.headers.get("x-keep")).toBe("1");
+    }
+    // The next hop works on a copy.
+    expect(current.headers.get("authorization")).toBe("Bearer t");
+    expect(current.headers.get("cookie")).toBe("SID=1");
+  });
+
+  test("307 and 308 keep the method, the body and its headers", () => {
+    for (const status of [307, 308]) {
+      const current = hop("https://a.example/form", "POST", { "Content-Type": "text/plain", "Content-Length": "4" }, "data");
+      const next = nextRedirectHop({ status, location: "/moved" }, current, {});
+      expect(next.method).toBe("POST");
+      expect(next.bodyBuf?.toString()).toBe("data");
+      expect(next.headers.get("content-type")).toBe("text/plain");
+      expect(next.headers.get("content-length")).toBe("4");
+    }
+  });
+
+  test("301 and 302 turn POST into a bodyless GET and keep other methods", () => {
+    for (const status of [301, 302]) {
+      const post = hop(
+        "https://a.example/form",
+        "POST",
+        { ...credentials, "Content-Type": "text/plain", "Content-Length": "4" },
+        "data",
+      );
+      // Cross-origin, so the rewrite to GET must strip the credentials as well.
+      const fromPost = nextRedirectHop({ status, location: "https://b.example/moved" }, post, {});
+      expect(fromPost.method).toBe("GET");
+      expect(fromPost.bodyBuf).toBeNull();
+      expect(fromPost.headers.get("content-type")).toBeNull();
+      expect(fromPost.headers.get("content-length")).toBeNull();
+      expect(fromPost.headers.get("authorization")).toBeNull();
+      expect(fromPost.headers.get("cookie")).toBeNull();
+
+      const put = hop("https://a.example/form", "PUT", { "Content-Type": "text/plain" }, "data");
+      const fromPut = nextRedirectHop({ status, location: "/moved" }, put, {});
+      expect(fromPut.method).toBe("PUT");
+      expect(fromPut.bodyBuf?.toString()).toBe("data");
+    }
+  });
+
+  test("303 turns every method but HEAD into a bodyless GET", () => {
+    for (const method of ["POST", "PUT"]) {
+      const current = hop("https://a.example/form", method, { "Content-Type": "text/plain", "Content-Length": "4" }, "data");
+      const next = nextRedirectHop({ status: 303, location: "/result" }, current, {});
+      expect(next.method).toBe("GET");
+      expect(next.bodyBuf).toBeNull();
+      expect(next.headers.get("content-type")).toBeNull();
+      expect(next.headers.get("content-length")).toBeNull();
+    }
+
+    const head = nextRedirectHop({ status: 303, location: "/result" }, hop("https://a.example/form", "HEAD"), {});
+    expect(head.method).toBe("HEAD");
+  });
+
+  test("applies the URL policy to the redirect target", () => {
+    const current = hop("https://www.youtube.com/watch", "GET");
+    const policy = { httpsOnly: true, allowedHost: (host: string) => host.endsWith(".youtube.com") };
+    expect(nextRedirectHop({ status: 302, location: "https://m.youtube.com/watch" }, current, policy).url.host).toBe(
+      "m.youtube.com",
+    );
+    expect(() =>
+      nextRedirectHop({ status: 302, location: "http://www.youtube.com/" }, current, policy),
+    ).toThrow("Refusing non-HTTPS URL: http://www.youtube.com");
+    expect(() =>
+      nextRedirectHop({ status: 302, location: "https://evil.example/" }, current, policy),
+    ).toThrow("Refusing disallowed upstream host: evil.example");
+    expect(() => nextRedirectHop({ status: 302, location: "ftp://www.youtube.com/" }, current, {})).toThrow(
+      "Unsupported protocol for ipv4Fetch: ftp:",
+    );
+  });
+});
+
+describe("resolveIpv4 DNS lookups", () => {
+  const spies: { mockRestore(): void }[] = [];
+  const track = <T extends { mockRestore(): void }>(spy: T): T => {
+    spies.push(spy);
+    return spy;
+  };
+  afterEach(() => {
+    for (const spy of spies.splice(0)) spy.mockRestore();
+    clearIpv4DnsCache();
+  });
+
+  test("falls back to dns.lookup when resolve4 fails and keeps only its IPv4 answers", async () => {
+    track(spyOn(dns, "resolve4").mockRejectedValue(new Error("queryA ENOTFOUND")));
+    const lookupSpy = track(spyOn(dns, "lookup")).mockResolvedValue([
+      { address: "2001:db8::1", family: 6 },
+      { address: "93.184.216.40", family: 4 },
+      { address: "93.184.216.41", family: 4 },
+    ] as never);
+    clearIpv4DnsCache();
+
+    expect(await resolveIpv4("lookup-fallback.example")).toBe("93.184.216.40");
+    expect(await resolveIpv4("lookup-fallback.example", { alternate: true })).toBe("93.184.216.41");
+    expect(lookupSpy).toHaveBeenCalledWith("lookup-fallback.example", { family: 4, all: true });
+  });
+
+  test("rejects when the dns.lookup fallback finds no IPv4 address", async () => {
+    track(spyOn(dns, "resolve4").mockRejectedValue(new Error("queryA ENODATA")));
+    track(spyOn(dns, "lookup").mockResolvedValue([{ address: "2001:db8::1", family: 6 }] as never));
+    clearIpv4DnsCache();
+
+    await expect(resolveIpv4("ipv6-only.example")).rejects.toThrow(
+      "No IPv4 A records found for host: ipv6-only.example",
+    );
+  });
+
+  test("times out a DNS lookup that does not answer, and an abort ends it early", async () => {
+    let answer!: (ips: string[]) => void;
+    track(
+      spyOn(dns, "resolve4").mockImplementation((() =>
+        new Promise<string[]>((resolve) => {
+          answer = resolve;
+        })) as unknown as typeof dns.resolve4),
+    );
+    clearIpv4DnsCache();
+    try {
+      await expect(settleWithin(ipv4Fetch("http://dns-hang.example/", { timeoutMs: 50 }), 1_000)).rejects.toThrow(
+        "IPv4 DNS resolution timed out after 50ms: dns-hang.example",
+      );
+
+      const ctrl = new AbortController();
+      const pending = ipv4Fetch("http://dns-hang.example/", { timeoutMs: 2_000, signal: ctrl.signal });
+      setTimeout(() => ctrl.abort(), 20);
+      await expect(settleWithin(pending, 1_000)).rejects.toMatchObject({ name: "AbortError" });
+    } finally {
+      answer?.([]);
+    }
+  });
+});
+
+describe("readBoundedResponseBytes", () => {
+  const streamOf = (chunks: string[], onCancel = () => {}) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+        controller.close();
+      },
+      cancel: onCancel,
+    });
+
+  test("joins every chunk of a body up to and including the limit", async () => {
+    const bytes = await readBoundedResponseBytes(new Response(streamOf(["ab", "", "cd", "e"])), 5);
+    expect(new TextDecoder().decode(bytes)).toBe("abcde");
+  });
+
+  test("returns no bytes for a response without a body", async () => {
+    expect((await readBoundedResponseBytes(new Response(null), 5)).byteLength).toBe(0);
+  });
+
+  test("rejects a declared Content-Length over the limit and cancels the body unread", async () => {
+    const onCancel = mock(() => {});
+    const res = new Response(streamOf(["0123456789"], onCancel), { headers: { "Content-Length": "10" } });
+    await expect(readBoundedResponseBytes(res, 5)).rejects.toThrow(
+      "Upstream response Content-Length exceeded limit (10 > 5)",
+    );
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  test("rejects a streamed body over the limit and cancels the stream", async () => {
+    const onCancel = mock(() => {});
+    const res = new Response(streamOf(["abc", "def", "ghi"], onCancel));
+    await expect(readBoundedResponseBytes(res, 5)).rejects.toThrow(
+      "Upstream response body exceeded limit (6 > 5)",
+    );
+    expect(onCancel).toHaveBeenCalledTimes(1);
   });
 });
