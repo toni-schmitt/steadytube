@@ -224,10 +224,12 @@ describe("IPv4 address selection and rotation", () => {
   });
 
   test("a timeout on the alternate address does not rotate the host's address", async () => {
-    let hangRequests = 0;
+    // The caller's timeout fires when the request reaches this server, the alternate address; the
+    // primary is a public address. A fixed timer could fire before a slow runner sends the request.
+    const timeoutCtrl = new AbortController();
     const hangServer = http.createServer((_req, _res) => {
       // Intentionally never respond so timeout/abort paths are exercised deterministically.
-      hangRequests++;
+      timeoutCtrl.abort(new DOMException("The operation timed out.", "TimeoutError"));
     });
     await new Promise<void>((resolve) => hangServer.listen(0, "127.0.0.1", resolve));
 
@@ -260,11 +262,9 @@ describe("IPv4 address selection and rotation", () => {
         ipv4Fetch(`http://triple-alt.example:${hangPort}/`, {
           timeoutMs: 2000,
           alternateIpv4: true,
-          signal: AbortSignal.timeout(40),
+          signal: timeoutCtrl.signal,
         }),
       ).rejects.toMatchObject({ name: "TimeoutError" });
-      // The alternate address is the local server; the primary is a public address.
-      expect(hangRequests).toBe(1);
       expect(await resolveIpv4("triple-alt.example")).toBe("93.184.216.34");
     } finally {
       resolveSpy.mockRestore();
