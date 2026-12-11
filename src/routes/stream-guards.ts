@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { getAbortError } from "../net/abort.ts";
 
 /**
  * Pass-through incremental SHA-256 tap for small init/index byte ranges so
@@ -76,15 +77,10 @@ export function withStallWatchdog(
     onStall();
   };
 
-  const getAbortError = () =>
-    signal?.reason instanceof Error
-      ? signal.reason
-      : new DOMException("The operation was aborted.", "AbortError");
-
   const onSignalAbort = () => {
     clientAborted = true;
     clearTimer();
-    reader.cancel(getAbortError()).catch(() => {});
+    reader.cancel(getAbortError(signal)).catch(() => {});
   };
 
   const cleanup = () => {
@@ -104,9 +100,9 @@ export function withStallWatchdog(
       }
       if (clientAborted || signal?.aborted) {
         cleanup();
-        await reader.cancel(getAbortError()).catch(() => {});
+        await reader.cancel(getAbortError(signal)).catch(() => {});
         try {
-          controller.error(getAbortError());
+          controller.error(getAbortError(signal));
         } catch {
           // Already closed
         }
@@ -137,7 +133,7 @@ export function withStallWatchdog(
         if (clientAborted || signal?.aborted) {
           cleanup();
           try {
-            controller.error(getAbortError());
+            controller.error(getAbortError(signal));
           } catch {
             // Already closed
           }
@@ -181,7 +177,7 @@ export function withStallWatchdog(
             reportStallOnce();
           }
           try {
-            controller.error(clientAborted || signal?.aborted ? getAbortError() : err);
+            controller.error(clientAborted || signal?.aborted ? getAbortError(signal) : err);
           } catch {
             // Already closed
           }

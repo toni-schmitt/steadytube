@@ -2,6 +2,7 @@ import fs from "node:fs";
 import type { ProgressiveStreamSource } from "../cache/ephemeral-store.ts";
 import type { AppConfig } from "../config.ts";
 import type { Logger } from "../logger.ts";
+import { getAbortError } from "../net/abort.ts";
 import { spawnProcessGroup, type ProcessGroupHandle } from "./process-group.ts";
 import {
   assertSafeFormatSelector,
@@ -379,22 +380,14 @@ export async function startProgressiveDownload(
         return Promise.resolve();
       }
       if (signal?.aborted) {
-        return Promise.reject(
-          signal.reason instanceof Error
-            ? signal.reason
-            : new DOMException("The operation was aborted.", "AbortError"),
-        );
+        return Promise.reject(getAbortError(signal));
       }
 
       return new Promise<void>((resolve, reject) => {
         const onAbort = () => {
           waiters.delete(waiter);
           waiter.cleanup();
-          reject(
-            signal?.reason instanceof Error
-              ? signal.reason
-              : new DOMException("The operation was aborted.", "AbortError"),
-          );
+          reject(getAbortError(signal));
         };
         const timer = setTimeout(() => {
           waiters.delete(waiter);

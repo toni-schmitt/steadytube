@@ -1,11 +1,11 @@
 import type { ClientRequest, IncomingMessage } from "node:http";
 import zlib from "node:zlib";
 import type { Readable } from "node:stream";
+import { getAbortError } from "./abort.ts";
 
 export interface ResponseStreamHooks {
   /** The request's abort listener; removed from the signal once the body ends, fails or is cancelled. */
   onAbort: () => void;
-  getAbortError: () => Error;
   /**
    * Sets or clears the handler that `onAbort` hands an abort to while the body streams. The cell
    * belongs to the request, so an abort before and after the response head runs through one listener.
@@ -31,7 +31,7 @@ export function createIpv4ResponseStream(
   },
   hooks: ResponseStreamHooks,
 ): ReadableStream<Uint8Array> {
-  const { onAbort, getAbortError, setBodyAbort, rotateIpv4 } = hooks;
+  const { onAbort, setBodyAbort, rotateIpv4 } = hooks;
 
   let sourceStream: Readable = res;
   if (!options.raw) {
@@ -69,7 +69,7 @@ export function createIpv4ResponseStream(
         if (!closed) {
           closed = true;
           try {
-            controller.error(getAbortError());
+            controller.error(getAbortError(options.signal));
           } catch {
             // Already closed
           }
@@ -141,7 +141,7 @@ export function createIpv4ResponseStream(
           closed = true;
           try {
             if (options.signal?.aborted) {
-              controller.error(getAbortError());
+              controller.error(getAbortError(options.signal));
             } else {
               controller.close();
             }
@@ -159,7 +159,7 @@ export function createIpv4ResponseStream(
         if (!closed) {
           closed = true;
           try {
-            controller.error(options.signal?.aborted ? getAbortError() : err);
+            controller.error(options.signal?.aborted ? getAbortError(options.signal) : err);
           } catch {
             // Already closed
           }
@@ -182,7 +182,7 @@ export function createIpv4ResponseStream(
           try {
             controller.error(
               options.signal?.aborted
-                ? getAbortError()
+                ? getAbortError(options.signal)
                 : new Error("Upstream connection aborted"),
             );
           } catch {
@@ -202,7 +202,7 @@ export function createIpv4ResponseStream(
           try {
             controller.error(
               options.signal?.aborted
-                ? getAbortError()
+                ? getAbortError(options.signal)
                 : new Error("Upstream connection closed prematurely"),
             );
           } catch {
