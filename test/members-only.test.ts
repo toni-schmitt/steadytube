@@ -99,7 +99,6 @@ describe("members-only videos", () => {
       });
 
       const mockYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           extractCalls.push(useAuth);
           if (!useAuth) {
@@ -178,7 +177,6 @@ describe("members-only videos", () => {
       const membersOnlyInnertube = makeMembersOnlyInnertube();
 
       const mockYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           extractCalls.push(useAuth);
           if (!useAuth) {

@@ -97,7 +97,6 @@ describe("Mid-playback recovery state machine", () => {
       let cancelCount = 0;
 
       const mockYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,
@@ -285,7 +284,6 @@ describe("Mid-playback recovery state machine", () => {
 
       // yt-dlp names the exact same byte-length audio track "251-0"
       const mockYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,

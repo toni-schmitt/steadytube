@@ -19,7 +19,6 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-router-"));
     try {
       const dummyYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo() { throw new Error("unused"); },
         async downloadFormat() { throw new Error("unused"); },
       };
@@ -75,7 +74,6 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() {
             ytDlpExtractCalls++;
             throw new Error("should not be called for cold captions");
@@ -112,7 +110,6 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() {
             ytDlpExtractCalls++;
             throw new Error("should not be called for cold captions");
@@ -174,7 +171,6 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() {
             ytDlpExtractCalls++;
             throw new Error("should not be called for cold captions");
@@ -207,7 +203,6 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() {
             ytDlpExtractCalls++;
             throw new Error("should not be called for cold captions");
@@ -289,7 +284,6 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         fetchRawFn: mockFetch,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
           async downloadFormat() { throw new Error("unused"); },
         },
@@ -328,7 +322,6 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
           async downloadFormat() { throw new Error("unused"); },
         },

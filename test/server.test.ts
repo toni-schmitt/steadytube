@@ -34,7 +34,6 @@ const overrides = {
   fetchFn: async () => new Response("unexpected upstream request", { status: 500 }),
   fetchRawFn: async () => new Response("unexpected upstream request", { status: 500 }),
   ytDlp: {
-    async isBgutilAvailable() { return false; },
     async extractVideoInfo(): Promise<never> { throw new Error("unavailable in this test"); },
     async downloadFormat(): Promise<never> { throw new Error("unavailable in this test"); },
   },

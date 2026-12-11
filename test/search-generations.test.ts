@@ -31,7 +31,6 @@ describe("search session generations", () => {
       appBrowse = createApp(makeTestConfig(path.join(tmpDir, "browse"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
           async downloadFormat() { throw new Error("unused"); },
         },
@@ -326,7 +325,6 @@ describe("search session generations", () => {
         logger: noopLogger,
         innertube: fakeInnertube,
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
           async downloadFormat() { throw new Error("unused"); },
         },

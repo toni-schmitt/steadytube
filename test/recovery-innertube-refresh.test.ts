@@ -118,7 +118,6 @@ describe("Mid-playback recovery of an aged InnerTube target", () => {
         logger: noopLogger,
         innertube: makeFastInnertube(state),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
             extractCalls.push(useAuth);
             return {
@@ -177,7 +176,6 @@ describe("Mid-playback recovery of an aged InnerTube target", () => {
         logger: noopLogger,
         innertube: makeFastInnertube(state),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() {
             extractCalls++;
             throw new Error("recovery should not need yt-dlp");

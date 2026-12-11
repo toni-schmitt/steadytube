@@ -73,7 +73,6 @@ describe("request origin rebinding", () => {
         logger: noopLogger,
         innertube: innertubeWithRecs,
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId) {
             extractCalls++;
             extractStarted();
@@ -330,7 +329,6 @@ describe("request origin rebinding", () => {
         logger: noopLogger,
         innertube: fakeInnertube,
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId) {
             return {
               id: videoId,

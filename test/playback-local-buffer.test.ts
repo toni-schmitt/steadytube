@@ -55,7 +55,6 @@ describe("local buffer reuse", () => {
         innertube: makeMockInnertube(),
         fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
             const bytes = revPhase === 1 ? mp4A : mp4B;
             return {

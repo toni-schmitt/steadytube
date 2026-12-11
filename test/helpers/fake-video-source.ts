@@ -28,7 +28,6 @@ export function makeFakeVideoSource() {
   const webmFixture = makeWebmStreamBytes(400);
 
   const mockYtDlp: YtDlpRunner = {
-    async isBgutilAvailable() { return false; },
     async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
       return {
         id: videoId,

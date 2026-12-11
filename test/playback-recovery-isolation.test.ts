@@ -18,7 +18,6 @@ describe("Mid-playback recovery state machine", () => {
       let progressiveStarts = 0;
 
       const mockYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,
@@ -139,7 +138,6 @@ describe("Mid-playback recovery state machine", () => {
       let extractCalls = 0;
 
       const mockYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           extractCalls++;
           // Initial Tier 1 gives clen=mp4Bytes.byteLength; Tier 2 returns an INCOMPATIBLE clen (+500)!
@@ -271,7 +269,6 @@ describe("Mid-playback recovery state machine", () => {
       let phase = 1;
       let candidateBytes = mp4B;
       const ytDlpC2: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           const hostTag = useAuth ? `tier2-p${phase}` : "tier1";
           return {

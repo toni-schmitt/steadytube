@@ -16,7 +16,6 @@ describe("Tier 3 audio language", () => {
     try {
       const tier3Bytes = makeGlobalSidxMp4Bytes(200);
       const unverifiedTier3YtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,
@@ -88,7 +87,6 @@ describe("Tier 3 audio language", () => {
 
       let authFallbackDlCalls = 0;
       const authFallbackYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,
@@ -165,7 +163,6 @@ describe("Tier 3 audio language", () => {
       let lenOnlyLang = "en";
       let lenOnlyDlCalls = 0;
       const lenOnlyYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,

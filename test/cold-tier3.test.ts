@@ -42,7 +42,6 @@ describe("cold Tier 3 downloads", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
             if (!useAuth) throw new Error("bot check");
             return {
@@ -96,7 +95,6 @@ describe("cold Tier 3 downloads", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
             return {
               id: videoId,
@@ -196,7 +194,6 @@ describe("cold Tier 3 downloads", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
             return {
               id: videoId,
@@ -260,7 +257,6 @@ describe("cold Tier 3 downloads", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
             // Phase 1: exact filesize + lmt=111, Phase 2: audio fails, Phase 3: no lmt (must NOT reuse lmt=111!),
             // Phase 4: declared filesize mismatch (must NOT stamp sourceRev/xtags!)
@@ -367,7 +363,6 @@ describe("cold Tier 3 downloads", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
             return { id: videoId, title: "Cold Reservation", duration: 60, formats: [coldVideoFormat(vid.byteLength), coldAudioFormat(aud.byteLength)] };
           },
@@ -470,7 +465,6 @@ describe("cold Tier 3 downloads", () => {
         logger: noopLogger,
         innertube,
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() {
             throw new Error("Sign in to confirm you're not a bot");
           },
@@ -512,7 +506,6 @@ describe("cold Tier 3 downloads", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
             return { id: videoId, title: "Cold Unverified", duration: 60, formats: [untagged(coldVideoFormat(vid.byteLength)), untagged(coldAudioFormat(aud.byteLength))] };
           },

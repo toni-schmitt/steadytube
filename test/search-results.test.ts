@@ -267,7 +267,6 @@ describe("search request validation", () => {
         logger: noopLogger,
         innertube: fakeInnertube,
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
           async downloadFormat() { throw new Error("unused"); },
         },

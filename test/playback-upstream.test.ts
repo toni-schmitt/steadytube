@@ -46,7 +46,6 @@ describe("upstream requests", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
             return {
               id: videoId,
@@ -140,7 +139,6 @@ describe("upstream requests", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
             return {
               id: videoId,
@@ -288,7 +286,6 @@ describe("upstream requests", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
             return {
               id: videoId,

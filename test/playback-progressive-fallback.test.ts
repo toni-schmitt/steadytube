@@ -22,7 +22,6 @@ describe("progressive download fallback", () => {
         innertube: makeMockInnertube(),
         fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
             return {
               id: videoId,
@@ -131,7 +130,6 @@ describe("progressive download fallback", () => {
           return new Response("Forbidden", { status: 403 });
         },
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
             const g = ++genCount;
             return {
@@ -240,7 +238,6 @@ describe("progressive download fallback", () => {
           });
         },
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
             return {
               id: videoId,
