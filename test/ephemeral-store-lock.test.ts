@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EphemeralStore } from "../src/cache/ephemeral-store.ts";
+import { noopLogger } from "../src/logger.ts";
 
 describe("EphemeralStore cache directory scan, lock and ownership", () => {
   test("scanExistingFiles removes orphaned .stage-* dirs and -FragN sidecars on startup", () => {
@@ -251,6 +252,36 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       expect(storeStartup!.getStats().totalBytes).toBe(0);
       storeStartup!.close();
     } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  // Root reads a mode-000 directory anyway, so the directory is only unreadable for other users.
+  test.skipIf(process.getuid?.() === 0)("startup scan skips an unreadable video directory and still scans the others", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-unreadable-dir-"));
+    const unreadableDir = path.join(tmpDir, "vidLocked");
+    try {
+      new EphemeralStore(tmpDir, 10_000, 60_000).close();
+      for (const videoId of ["vidA", "vidLocked", "vidZ"]) {
+        fs.mkdirSync(path.join(tmpDir, videoId));
+        fs.writeFileSync(path.join(tmpDir, videoId, "137.mp4"), new Uint8Array(100));
+      }
+      const emptyDir = path.join(tmpDir, "vidEmpty");
+      fs.mkdirSync(emptyDir);
+      fs.chmodSync(unreadableDir, 0o000);
+
+      const warnings: string[] = [];
+      const logger = { ...noopLogger, warn: (msg: string) => warnings.push(msg) };
+      const store = new EphemeralStore(tmpDir, 10_000, 60_000, logger);
+      expect(store.get("vidA", "137")).not.toBeNull();
+      expect(store.get("vidZ", "137")).not.toBeNull();
+      expect(store.getStats().fileCount).toBe(2);
+      // The cleanup after a completed scan prunes empty video directories, whatever the listing order.
+      expect(fs.existsSync(emptyDir)).toBe(false);
+      expect(warnings).toContain("Skipping unreadable cache directory");
+      store.close();
+    } finally {
+      fs.chmodSync(unreadableDir, 0o755);
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

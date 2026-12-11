@@ -675,6 +675,7 @@ export class EphemeralStore {
       ttlMs: this.ttlMs,
       retiredPaths: this.retiredPaths,
       makeKey: (videoId, formatId) => this.makeKey(videoId, formatId),
+      logger: this.logger,
     });
     for (const entry of failedUnlinkEntries) {
       this.failedUnlinkEntries.set(entry.filePath, entry);
