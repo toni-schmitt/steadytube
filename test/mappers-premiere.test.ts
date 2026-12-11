@@ -235,10 +235,14 @@ describe("upcoming and premiere cards", () => {
     expect(mappedRow3.premiereTimestamp).toBe(dec5Utc);
     expect(mappedRow3.description).toBe("");
 
-    const fixedNow = 1_700_000_000_000;
+    const fixedNow = 1_700_000_000_999;
+    expect(parseScheduledTimeToUnixSec("Premieres in 30 seconds", fixedNow)).toBe(1_700_000_000 + 30);
     expect(parseScheduledTimeToUnixSec("Premieres in 45 minutes", fixedNow)).toBe(1_700_000_000 + 45 * 60);
     expect(parseScheduledTimeToUnixSec("Premieres in 3 hours", fixedNow)).toBe(1_700_000_000 + 3 * 3600);
     expect(parseScheduledTimeToUnixSec("in 2 days", fixedNow)).toBe(1_700_000_000 + 2 * 86400);
+    expect(parseScheduledTimeToUnixSec("in 2 weeks", fixedNow)).toBe(1_700_000_000 + 14 * 86400);
+    expect(parseScheduledTimeToUnixSec("in 2mo", fixedNow)).toBe(1_700_000_000 + 60 * 86400);
+    expect(parseScheduledTimeToUnixSec("in 1 year", fixedNow)).toBe(1_700_000_000 + 365 * 86400);
 
     // US-formatted numeric schedule "Scheduled for 12/5/2026" -> Dec 5, 2026 (not May 12)
     expect(parseScheduledTimeToUnixSec("Scheduled for 12/5/2026")).toBe(

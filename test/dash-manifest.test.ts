@@ -265,9 +265,12 @@ describe("DASH manifest and playback URL builders", () => {
     ]);
 
     expect(xml).toContain("<BaseURL>http://127.0.0.1:8787/videoplayback?v=abc&amp;itag=137</BaseURL>");
-    expect([...xml.matchAll(/<AdaptationSet [^>]*mimeType="([^"]+)"/g)].map((m) => m[1])).toEqual([
-      "video/mp4",
-      "video/webm",
+    const sets = [...xml.matchAll(/<AdaptationSet [^>]*mimeType="([^"]+)"[^>]*>([\s\S]*?)<\/AdaptationSet>/g)].map(
+      (set) => [set[1], [...set[2]!.matchAll(/<Representation id="([^"]+)"/g)].map((r) => r[1])],
+    );
+    expect(sets).toEqual([
+      ["video/mp4", ["137-0", "136-1"]],
+      ["video/webm", ["248-2"]],
     ]);
     expect(xml).toContain('<Representation id="136-1" codecs="" bandwidth="1000000"><BaseURL>');
   });

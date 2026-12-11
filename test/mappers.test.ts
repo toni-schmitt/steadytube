@@ -215,6 +215,7 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
     expect(formatCompactCount(0)).toBe("");
     expect(formatCompactCount(999)).toBe("999");
     expect(formatCompactCount(1_500)).toBe("1.5K");
+    expect(formatCompactCount(1_960)).toBe("2K");
     expect(formatCompactCount(12_300)).toBe("12.3K");
     expect(formatCompactCount(1_000_000)).toBe("1M");
     expect(formatCompactCount(1_230_000)).toBe("1.23M");
@@ -224,7 +225,7 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
   test("parseUploadDateToUnixSec prefers the timestamp and reads YYYYMMDD dates as UTC midnight", () => {
     expect(parseUploadDateToUnixSec("20240115")).toBe(Date.UTC(2024, 0, 15) / 1000);
     expect(parseUploadDateToUnixSec("20240115", 1_700_000_000)).toBe(1_700_000_000);
-    expect(parseUploadDateToUnixSec(undefined, 1_700_000_000_000)).toBe(1_700_000_000);
+    expect(parseUploadDateToUnixSec(undefined, 1_700_000_000_999)).toBe(1_700_000_000);
   });
 
   test("parseRelativeTimeToUnixSec dates a prefixed 'yesterday' one day back", () => {
