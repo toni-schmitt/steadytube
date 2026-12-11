@@ -171,6 +171,7 @@ describe("RSS feed hedging", () => {
       const race429Res = await app.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF_RACE42901"));
       expect(race429Res.status).toBe(200);
       expect(await race429Res.text()).toBe("<feed>primary-beat-429</feed>");
+      expect(calls.filter((c) => c.id === "UULF_RACE42901").length).toBe(2);
 
       const race404Res = await app.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF_RACE40401"));
       expect(race404Res.status).toBe(200);
