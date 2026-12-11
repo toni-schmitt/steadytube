@@ -116,7 +116,7 @@ describe("IPv4 address selection and rotation", () => {
       // Primary socket error rotates sticky IP A -> B so non-alternate retry dials B (not A)
       await expect(
         ipv4Fetch(`http://dual-refused.example:${closedPort}/`, { timeoutMs: 2000 }),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ code: "ECONNREFUSED" });
       expect(await resolveIpv4("dual-refused.example")).toBe("93.184.216.35");
     } finally {
       resolveSpy.mockRestore();
@@ -161,7 +161,7 @@ describe("IPv4 address selection and rotation", () => {
           timeoutMs: 2000,
           signal: AbortSignal.timeout(40),
         }),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ name: "TimeoutError" });
       expect(await resolveIpv4("dual-timeout.example")).toBe("93.184.216.35");
     } finally {
       resolveSpy.mockRestore();
@@ -209,7 +209,7 @@ describe("IPv4 address selection and rotation", () => {
             timeoutMs: 2000,
             signal: abortCtrl.signal,
           }),
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({ name: "AbortError" });
       } finally {
         clearTimeout(abortTimer);
       }
@@ -259,7 +259,7 @@ describe("IPv4 address selection and rotation", () => {
           alternateIpv4: true,
           signal: AbortSignal.timeout(40),
         }),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ name: "TimeoutError" });
       expect(await resolveIpv4("triple-alt.example")).toBe("93.184.216.34");
     } finally {
       resolveSpy.mockRestore();
