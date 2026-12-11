@@ -133,7 +133,7 @@ export class BudgetExceededError extends Error {
 /**
  * Thrown when a progressive download's size differs from the length the cached record expects.
  * When the download already serves that record, the resolver drops the record instead of
- * restoring its remote target: the record's length is wrong.
+ * restoring its remote target: the record's length is most likely wrong.
  */
 export class SizeMismatchError extends Error {
   constructor(message: string) {
