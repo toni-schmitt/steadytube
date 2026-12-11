@@ -34,6 +34,7 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(() => store.getPathFor("..", "137", "mp4")).toThrow();
       const safe = store.getPathFor("abc123XYZ99", "140-drc", "m4a");
       expect(safe.startsWith(path.resolve(tmpDir) + path.sep)).toBe(true);
+      store.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -102,6 +103,7 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(fs.existsSync(p1)).toBe(true); // Pinned!
       expect(fs.existsSync(p2)).toBe(false); // Evicted LRU!
       expect(fs.existsSync(p3)).toBe(true);
+      store.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -138,6 +140,7 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(fs.existsSync(p1)).toBe(false);
       expect(fs.existsSync(p2)).toBe(true);
       store.unpin(key2);
+      store.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -178,6 +181,7 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(fs.existsSync(p5)).toBe(true);
       store.unpin(store.makeKey("vid4", "137"));
       store.releaseReservation("vid3:137");
+      store.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -110,6 +110,7 @@ describe("EphemeralStore progressive serving", () => {
       const received = new Uint8Array(await rangeRes.arrayBuffer());
       expect(received).toEqual(fullData.subarray(100, 300));
       expect(store.isPinned(store.makeKey("progVid1", "137"))).toBe(false);
+      store.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -212,6 +213,7 @@ describe("EphemeralStore progressive serving", () => {
       expect(readerStarts).toBe(1);
       expect(readerEnds).toBe(1);
       expect(store.isPinned(store.makeKey("truncVid1", "313"))).toBe(false);
+      store.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -247,6 +249,7 @@ describe("EphemeralStore progressive serving", () => {
       );
       expect(res.status).toBe(503);
       expect(waited).toBe(false);
+      store.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
