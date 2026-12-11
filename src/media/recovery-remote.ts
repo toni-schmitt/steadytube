@@ -229,8 +229,8 @@ function buildRecoveredRemoteTarget(
   return {
     ...candidate,
     formatId: ctx.cacheFormatId,
-    // Not redundant: the identity check compares only positive lengths, so with an unknown failed
-    // length (0, or -1 and NaN from yt-dlp's `filesize`) this keeps that value over the candidate's.
+    // Not redundant: the identity check compares only positive lengths, so a candidate without a
+    // length (0 or NaN) takes the failed target's, which may itself be -1 or NaN from yt-dlp's `filesize`.
     clen: candidate.clen || ctx.failedTarget.clen,
     dashRanges: verifiedDashRanges,
     lmt: mergedLmt,
