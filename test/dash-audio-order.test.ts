@@ -6,7 +6,7 @@ import { noopLogger } from "../src/logger.ts";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import type { YtDlpRunner, YtDlpVideoInfo } from "../src/media/ytdlp.ts";
 import { createApp } from "../src/server.ts";
-import { makeTestConfig } from "./helpers/app.ts";
+import { makeTestConfig, unusedYtDlp } from "./helpers/app.ts";
 import { makeMp4StreamBytes, makeWebmStreamBytes } from "./helpers/media-bytes.ts";
 
 describe("DASH audio track order", () => {
@@ -119,11 +119,6 @@ describe("DASH audio track order", () => {
       const mp4Bytes = makeMp4StreamBytes();
       const webmFixture = makeWebmStreamBytes(200);
 
-      const unusedYtDlp: YtDlpRunner = {
-        async extractVideoInfo() { throw new Error("should not call yt-dlp"); },
-        async downloadFormat() { throw new Error("unused"); },
-      };
-
       const origOnlyInnertube = {
         async getClient() {
           return {
@@ -202,11 +197,6 @@ describe("DASH audio track order", () => {
     try {
       const mp4Bytes = makeMp4StreamBytes();
       const webmFixture = makeWebmStreamBytes(200);
-
-      const unusedYtDlp: YtDlpRunner = {
-        async extractVideoInfo() { throw new Error("should not call yt-dlp"); },
-        async downloadFormat() { throw new Error("unused"); },
-      };
 
       const defaultDubInnertube = {
         async getClient() {
@@ -288,11 +278,6 @@ describe("DASH audio track order", () => {
     try {
       const mp4Bytes = makeMp4StreamBytes();
       const webmFixture = makeWebmStreamBytes(200);
-
-      const unusedYtDlp: YtDlpRunner = {
-        async extractVideoInfo() { throw new Error("should not call yt-dlp"); },
-        async downloadFormat() { throw new Error("unused"); },
-      };
 
       const explicitOverInferredInnertube = {
         async getClient() {

@@ -6,7 +6,7 @@ import path from "node:path";
 import { noopLogger } from "../src/logger.ts";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import { createApp } from "../src/server.ts";
-import { makeTestConfig, ROUTER_CONFIG_OVERRIDES } from "./helpers/app.ts";
+import { makeTestConfig, ROUTER_CONFIG_OVERRIDES, unusedYtDlp } from "./helpers/app.ts";
 
 describe("search result parsing", () => {
   test("flattens GridShelfView Shorts results on initial search and continuation pages", async () => {
@@ -266,10 +266,7 @@ describe("search request validation", () => {
       app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: fakeInnertube,
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
       });
 
       const hugeQRes = await app.fetch(
