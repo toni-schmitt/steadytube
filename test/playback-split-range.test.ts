@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { EphemeralStore } from "../src/cache/ephemeral-store.ts";
+import { noopLogger } from "../src/logger.ts";
 import type { ResolvedVideoRecord, StreamTargetRemote, VideoResolver } from "../src/media/video-resolver.ts";
 import type { FetchLike } from "../src/net/ipv4-fetch.ts";
 import { VideoPlaybackRoute } from "../src/routes/videoplayback.ts";
@@ -28,10 +29,14 @@ function fixture(fetchRaw: FetchLike, clen = TOTAL) {
   };
   const url = new URL(`http://localhost/videoplayback?v=${target.videoId}&fid=313`);
   const config = makeTestConfig(".", { authEnabled: false });
-  const route = new VideoPlaybackRoute(config, resolver as VideoResolver, {} as EphemeralStore, fetchRaw);
+  const warnings: Array<Record<string, unknown> | undefined> = [];
+  const route = new VideoPlaybackRoute(config, resolver as VideoResolver, {} as EphemeralStore, fetchRaw, {
+    ...noopLogger,
+    warn: (_, meta) => { warnings.push(meta); },
+  });
   const get = (range = RANGE, signal?: AbortSignal) =>
     route.handle(new Request(url, { headers: { Range: range }, signal }), url, url.origin);
-  return { get, target, record, config, resolver };
+  return { get, target, record, config, resolver, warnings };
 }
 
 function partial(start: number, end: number, body: BodyInit, total = TOTAL) {
@@ -139,7 +144,7 @@ test("a later part retries a network error or 5xx once without repeating earlier
   for (const failure of ["network", "503", "persistent"]) {
     const requests: string[] = [];
     let discarded = 0;
-    const { get, target } = fixture(async (url, init) => {
+    const { get, target, warnings } = fixture(async (url, init) => {
       requests.push(`${url} ${new Headers(init?.headers).get("range")}`);
       if (requests.length === 1) return partial(0, PART - 1, new Uint8Array(PART));
       if (requests.length === 2 || failure === "persistent") {
@@ -157,6 +162,13 @@ test("a later part retries a network error or 5xx once without repeating earlier
       expect(bytes.at(-1)).toBe(99);
     }
     expect(Boolean(target.stale)).toBe(failure === "persistent");
+    if (failure === "persistent") {
+      expect(warnings).toContainEqual({
+        range: `bytes=${PART}-${PART}`, status: 503, reason: "Invalid upstream range response",
+      });
+    } else {
+      expect(warnings).toBeEmpty();
+    }
     expect(discarded).toBe(failure === "persistent" ? 2 : failure === "503" ? 1 : 0);
     expect(requests).toEqual([
       `${target.url} bytes=0-${PART - 1}`,
@@ -223,7 +235,7 @@ test("a seek or a stall interrupts the wait for later headers, only a stall mark
     const pending = Promise.withResolvers<void>();
     let interrupted = false;
     let calls = 0;
-    const { get, target, config } = fixture(async (_, init) => {
+    const { get, target, config, warnings } = fixture(async (_, init) => {
       if (++calls === 1) return partial(START, START + PART - 1, new Uint8Array(PART));
       return new Promise<Response>((_, reject) => {
         init!.signal!.addEventListener("abort", () => {
@@ -249,5 +261,6 @@ test("a seek or a stall interrupts the wait for later headers, only a stall mark
     expect(interrupted).toBe(true);
     expect(calls).toBe(2);
     expect(Boolean(target.stale)).toBe(action === "stall");
+    expect(warnings.length).toBe(action === "stall" ? 1 : 0);
   }
 });

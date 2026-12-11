@@ -69,7 +69,7 @@ export async function fetchUpstreamSegment(
   const headers = new Headers(res.headers);
   headers.set("Content-Range", `bytes ${start}-${end}/${expectedTotal}`);
   headers.set("Content-Length", String(end - start + 1));
-  const body = joinSegmentParts(res.body, start, end, expectedTotal, req.signal, fetchRange);
+  const body = joinSegmentParts(res.body, start, end, expectedTotal, req.signal, fetchRange, deps.logger);
   return {
     res: new Response(body, { status: 206, headers }),
     validation: { ok: true, expectedBodyBytes: end - start + 1 },
@@ -85,16 +85,24 @@ function joinSegmentParts(
   total: number,
   client: AbortSignal,
   fetchRange: (range: string, signal: AbortSignal) => Promise<Response>,
+  logger: Logger,
 ): ReadableStream<Uint8Array> {
   const stop = new AbortController();
   const signal = AbortSignal.any([client, stop.signal]);
   let reader = first.getReader();
   let cursor = start;
   let partEnd = start + PART_BYTES - 1;
+  let range = `bytes=${start}-${partEnd}`;
+
+  function partFailure(reason: string, status: number | null): Error {
+    // Transport errors can include the signed upstream URL. Log only the affected bytes and cause.
+    if (!signal.aborted) logger.warn("Upstream playback range failed", { range, status, reason });
+    return new Error(status === null ? reason : `${reason} (${status})`);
+  }
 
   // Retry only before this part has supplied bytes. Stay on the same representation
   // and share the watchdog's remaining time across both attempts.
-  async function fetchNextPart(range: string): Promise<Response> {
+  async function fetchNextPart(): Promise<Response> {
     try {
       const res = await fetchRange(range, signal);
       if (res.status < 500) return res;
@@ -103,32 +111,36 @@ function joinSegmentParts(
       // The connection failed before headers arrived.
     }
     signal.throwIfAborted();
-    return fetchRange(range, signal);
+    return fetchRange(range, signal).catch(() => {
+      throw partFailure("Upstream request failed before headers", null);
+    });
   }
 
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       for (;;) {
         signal.throwIfAborted();
-        const { done, value } = await reader.read();
+        const { done, value } = await reader.read().catch(() => {
+          throw partFailure("Upstream range body read failed", 206);
+        });
         signal.throwIfAborted();
         if (!done) {
           cursor += value.byteLength;
           if (cursor > partEnd + 1) {
             void reader.cancel().catch(() => {});
-            throw new Error("Upstream range exceeded its declared length");
+            throw partFailure("Upstream range exceeded its declared length", 206);
           }
           controller.enqueue(value);
           return;
         }
-        if (cursor !== partEnd + 1) throw new Error("Upstream range truncated");
+        if (cursor !== partEnd + 1) throw partFailure("Upstream range truncated", 206);
         if (cursor > end) {
           controller.close();
           return;
         }
         partEnd = Math.min(end, cursor + PART_BYTES - 1);
-        const range = `bytes=${cursor}-${partEnd}`;
-        const next = await fetchNextPart(range);
+        range = `bytes=${cursor}-${partEnd}`;
+        const next = await fetchNextPart();
         if (
           signal.aborted ||
           next.status !== 206 ||
@@ -136,7 +148,7 @@ function joinSegmentParts(
           !validateUpstreamSegmentResponse(range, next, total).ok
         ) {
           void next.body?.cancel().catch(() => {});
-          throw new Error(`Invalid upstream range response (${next.status})`);
+          throw partFailure("Invalid upstream range response", next.status);
         }
         reader = next.body.getReader();
       }
