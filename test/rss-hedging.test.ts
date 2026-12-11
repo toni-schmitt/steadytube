@@ -331,7 +331,7 @@ describe("RSS feed hedging", () => {
     }
   });
 
-  test("with both upstream slots busy at the hedge delay, a hung feed gets a second attempt within the cap and answers in under 1.5 s, before its 5 s attempt timeout", async () => {
+  test("with two upstream slots and a slower second feed, a hung feed gets a second attempt within the cap and answers in under 1.5 s, before its 5 s attempt timeout", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-cap-b2-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
@@ -399,7 +399,7 @@ describe("RSS feed hedging", () => {
     }
   });
 
-  test("after hedges win for three feeds in a row, the third hung primary attempt is aborted with a TimeoutError instead of an AbortError, and no persisted feed latency reaches 25 ms", async () => {
+  test("when the first attempt of three feeds in a row hangs, all three answer 200, the third hung attempt is aborted with a TimeoutError instead of an AbortError, and no persisted feed latency reaches 25 ms", async () => {
     const rotDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-rot-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
