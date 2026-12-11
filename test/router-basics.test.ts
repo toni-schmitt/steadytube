@@ -18,13 +18,16 @@ afterEach(() => {
 function startApp(innertube: AnonymousInnertubeProvider = makeMockInnertube(ROUTER_INNERTUBE_OPTIONS)) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-router-basics-"));
   const upstreamRequests: string[] = [];
+  // Every upstream request answers with a small image; thumbnails and avatars go through fetchRawFn.
+  const upstream = async (input: string | URL | Request) => {
+    upstreamRequests.push(String(input));
+    return new Response(new Uint8Array([0xff, 0xd8, 0xff]), { headers: { "Content-Type": "image/jpeg" } });
+  };
   const app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
     logger: noopLogger,
     innertube,
-    fetchFn: async (input) => {
-      upstreamRequests.push(String(input));
-      return new Response("unexpected upstream request", { status: 500 });
-    },
+    fetchFn: upstream,
+    fetchRawFn: upstream,
     ytDlp: {
       async isBgutilAvailable() { return false; },
       async extractVideoInfo() { throw new Error("unused"); },
@@ -39,13 +42,15 @@ function startApp(innertube: AnonymousInnertubeProvider = makeMockInnertube(ROUT
 }
 
 describe("router", () => {
-  test("sends Vary: Origin with and without an Origin header", async () => {
+  test("sends Vary: Origin on a cacheable response with and without an Origin header", async () => {
     const { app } = startApp();
+    const thumbnail = `${base}/vi/dQw4w9WgXcQ/default.jpg`;
 
-    const withoutOrigin = await app.fetch(new Request(`${base}/health`));
-    const withOrigin = await app.fetch(new Request(`${base}/health`, { headers: { Origin: "http://localhost:3000" } }));
-    const preflight = await app.fetch(new Request(`${base}/health`, { method: "OPTIONS" }));
+    const withoutOrigin = await app.fetch(new Request(thumbnail));
+    const withOrigin = await app.fetch(new Request(thumbnail, { headers: { Origin: "http://localhost:3000" } }));
+    const preflight = await app.fetch(new Request(thumbnail, { method: "OPTIONS" }));
 
+    expect(withoutOrigin.headers.get("cache-control")).toStartWith("public, max-age=");
     for (const res of [withoutOrigin, withOrigin, preflight]) {
       expect(res.headers.get("vary")).toBe("Origin");
     }
