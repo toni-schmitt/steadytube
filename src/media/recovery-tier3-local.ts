@@ -11,6 +11,7 @@ import {
   computeRepresentationRev,
   type DashRangeIdentity,
   parseRangeBounds,
+  replaceStreamTargetInRecord,
   type ResolvedVideoRecord,
   type StreamTarget,
   type StreamTargetLocal,
@@ -103,20 +104,7 @@ export function promoteToLocalTarget(
     xtags: xtags ?? null,
     tier: 3,
   };
-  const rec = cache.get(videoId);
-  if (rec && (!expectedCurrent || rec.targetsByFid.get(formatId) === expectedCurrent)) {
-    rec.targetsByFid.set(formatId, localTarget);
-    const isDrc = formatId.includes("drc");
-    if (
-      itag > 0 &&
-      (!rec.targetsByItag.has(itag) ||
-        rec.targetsByItag.get(itag) === expectedCurrent ||
-        rec.targetsByItag.get(itag)?.formatId === formatId ||
-        !isDrc)
-    ) {
-      rec.targetsByItag.set(itag, localTarget);
-    }
-  }
+  replaceStreamTargetInRecord(cache, localTarget, expectedCurrent);
   return localTarget;
 }
 
