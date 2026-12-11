@@ -7,9 +7,9 @@ export interface ParsedByteRange {
 /**
  * The two sides of a single `bytes=<start>-<end>` range spec, as the digit strings the header
  * carries (leading zeroes and digit counts beyond the safe-integer range are left to the caller).
- * One side may be empty (`bytes=500-`, `bytes=-500`), not both. Returns null for what RFC 9110
- * §14.2 says to ignore: an empty header, an unknown range unit, a multi-range list, or an invalid
- * spec such as `bytes=abc` or `bytes=-`.
+ * One side may be empty (`bytes=500-`, `bytes=-500`), not both. Returns null, so that the header is
+ * ignored, for an empty header, an unknown range unit, a multi-range list (valid under RFC 9110
+ * §14.2, but only single ranges are served), or an invalid spec such as `bytes=abc` or `bytes=-`.
  */
 export function parseByteRangeSpec(rangeHeader: string): { rawStart: string; rawEnd: string } | null {
   const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
