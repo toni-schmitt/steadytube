@@ -5,6 +5,7 @@ import path from "node:path";
 import { noopLogger } from "../src/logger.ts";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import type { YtDlpRunner, YtDlpVideoInfo } from "../src/media/ytdlp.ts";
+import { findMatchingYtDlpFormatId } from "../src/media/video-resolver.ts";
 import { createApp } from "../src/server.ts";
 import { makeMockInnertube, makeTestConfig } from "./helpers/app.ts";
 import { makeFakeVideoSource } from "./helpers/fake-video-source.ts";
@@ -416,5 +417,50 @@ describe("Mid-playback recovery state machine", () => {
       app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  test("findMatchingYtDlpFormatId rejects a yt-dlp format whose URL lacks the expected lmt and xtags, and accepts one that carries both", async () => {
+    const mp4Bytes = makeMp4StreamBytes(600);
+
+    expect(
+      findMatchingYtDlpFormatId(
+        [
+          {
+            format_id: "137",
+            ext: "mp4",
+            protocol: "https",
+            filesize: mp4Bytes.byteLength,
+            url: `https://rr1---test.googlevideo.com/videoplayback?itag=137&clen=${mp4Bytes.byteLength}`,
+          },
+        ],
+        {
+          formatId: "137",
+          itag: 137,
+          clen: mp4Bytes.byteLength,
+          lmt: "1700000111",
+          xtags: "acont=original",
+        },
+      ),
+    ).toBeNull();
+    expect(
+      findMatchingYtDlpFormatId(
+        [
+          {
+            format_id: "137",
+            ext: "mp4",
+            protocol: "https",
+            filesize: mp4Bytes.byteLength,
+            url: `https://rr1---test.googlevideo.com/videoplayback?itag=137&clen=${mp4Bytes.byteLength}&lmt=1700000111&xtags=acont%3Doriginal`,
+          },
+        ],
+        {
+          formatId: "137",
+          itag: 137,
+          clen: mp4Bytes.byteLength,
+          lmt: "1700000111",
+          xtags: "acont=original",
+        },
+      ),
+    ).toBe("137");
   });
 });
