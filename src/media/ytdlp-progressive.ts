@@ -164,6 +164,10 @@ export async function startProgressiveDownload(
   pollTimer = setInterval(() => {
     if (status !== "downloading") return;
     const now = Date.now();
+    // Scanned before the file's own stat: yt-dlp keeps writing between the two calls, and the file
+    // only grows, so the stat sees at least the bytes the scan counted for it, and an oversize the
+    // budget checks see has already failed the size check below.
+    const dirBytes = getDirectoryBytes(stagingDir);
     // The new size is published only after every check below passed, so a tick that fails the
     // download never wakes a waiter or advertises bytes past a limit
     let fileSize = availableBytes;
@@ -197,7 +201,6 @@ export async function startProgressiveDownload(
       return;
     }
 
-    const dirBytes = getDirectoryBytes(stagingDir);
     const totalBytes = Math.max(fileSize, dirBytes);
     if (opts.maxBytes > 0 && totalBytes > opts.maxBytes) {
       const budgetErr = new Error(
