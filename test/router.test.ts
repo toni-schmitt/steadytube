@@ -129,7 +129,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       const nullPreflight = await app.fetch(
         new Request("http://127.0.0.1:8787/api/v1/stats", {
           method: "OPTIONS",
-          headers: { Origin: "null" },
+          headers: { Origin: "null", "Access-Control-Request-Method": "GET" },
         }),
       );
       expect(nullPreflight.status).toBe(403);
@@ -144,7 +144,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         );
         expect(res.status).toBe(200);
         expect(res.headers.get("access-control-allow-origin")).toBe(allowed);
-        expect(res.headers.get("vary")).toContain("Origin");
+        expect(res.headers.get("vary")?.toLowerCase().split(/\s*,\s*/)).toContain("origin");
       }
     } finally {
       app?.stop();
@@ -189,9 +189,24 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     let app: ReturnType<typeof createApp> | undefined;
     try {
       let ytDlpExtractCalls = 0;
+      let infoLookups = 0;
+      const mockInnertube = makeMockInnertube(ROUTER_INNERTUBE_OPTIONS);
+      const countingInnertube = {
+        async getClient() {
+          const client: any = await mockInnertube.getClient();
+          return {
+            ...client,
+            async getInfo(...args: unknown[]) {
+              infoLookups++;
+              return client.getInfo(...args);
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
       app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
         logger: noopLogger,
-        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
+        innertube: countingInnertube,
         ytDlp: {
           async extractVideoInfo() {
             ytDlpExtractCalls++;
@@ -209,6 +224,8 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       );
       expect(capRes.status).toBe(404);
       expect(ytDlpExtractCalls).toBe(0);
+      // The 404 comes from the anonymous InnerTube lookup, which lists no captions.
+      expect(infoLookups).toBe(1);
     } finally {
       app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -226,13 +243,16 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       startedAtSec: 0,
       allowRemoteBind: "false" as unknown as boolean,
     };
-    const handler = createRequestHandler(stubDeps);
-    const res = await handler(
+    const remoteHealth = () =>
       new Request("http://127.0.0.1:8787/health", {
         headers: { Host: "evil.example.com" },
-      }),
-    );
+      });
+    const handler = createRequestHandler(stubDeps);
+    const res = await handler(remoteHealth());
     expect(res.status).toBe(403);
+
+    const remoteAllowed = createRequestHandler({ ...stubDeps, allowRemoteBind: true });
+    expect((await remoteAllowed(remoteHealth())).status).toBe(200);
   });
 
   test("media proxy enforces body timeout signals and rejects oversized RSS/image responses", async () => {

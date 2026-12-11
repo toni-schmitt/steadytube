@@ -131,13 +131,16 @@ describe("request origin rebinding", () => {
 
       const assertAllUrlsMatchOrigin = (payload: any, expectedOrigin: string) => {
         expect(payload.dashUrl).toBe(`${expectedOrigin}/api/manifest/dash/id/origVid1234`);
+        expect(payload.videoThumbnails.length).toBe(5);
         expect(payload.videoThumbnails.every((t: any) => t.url.startsWith(`${expectedOrigin}/vi/`))).toBe(true);
+        expect(payload.authorThumbnails.length).toBe(4);
         expect(payload.authorThumbnails.every((t: any) => t.url.startsWith(`${expectedOrigin}/ggpht/`))).toBe(true);
         expect(payload.adaptiveFormats.length).toBe(2);
         expect(payload.adaptiveFormats.every((f: any) => f.url.startsWith(`${expectedOrigin}/videoplayback?`))).toBe(true);
         expect(payload.formatStreams.length).toBe(1);
         expect(payload.formatStreams.every((f: any) => f.url.startsWith(`${expectedOrigin}/videoplayback?`))).toBe(true);
         expect(payload.recommendedVideos.length).toBe(1);
+        expect(payload.recommendedVideos[0].videoThumbnails.length).toBe(5);
         expect(
           payload.recommendedVideos[0].videoThumbnails.every((t: any) =>
             t.url.startsWith(`${expectedOrigin}/vi/`),

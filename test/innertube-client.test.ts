@@ -154,12 +154,22 @@ describe("createGuardedInnertubeFetch", () => {
     expect(capturedInnertubeAllowedHost!("evil.example.com")).toBe(false);
   });
 
-  test("a Request's Cookie header is removed, and the wrapped fetch sees an aborted signal when the Request was already aborted", async () => {
+  test("a Request's Cookie header is removed, and the wrapped fetch's signal is aborted when the Request was already aborted and when it aborts during the fetch", async () => {
     let seenAborted = false;
     let seenCookie: string | null = "unset";
-    const wrapped = createGuardedInnertubeFetch(async (_input, init) => {
-      seenAborted = Boolean(init?.signal?.aborted);
-      seenCookie = new Headers(init?.headers).get("cookie");
+    let seenSignal: AbortSignal | undefined;
+    let holdFetch = false;
+    let fetchStarted!: () => void;
+    let finishFetch!: () => void;
+    const wrapped = createGuardedInnertubeFetch(async (input, init) => {
+      // The signal and headers the transport uses: init's when given, else the Request's own.
+      seenSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      seenAborted = Boolean(seenSignal?.aborted);
+      seenCookie = new Headers(init?.headers !== undefined ? init.headers : (input as Request).headers).get("cookie");
+      if (holdFetch) {
+        fetchStarted();
+        await new Promise<void>((r) => { finishFetch = r; });
+      }
       return new Response("ok", { status: 200 });
     });
     const abortedCtrl = new AbortController();
@@ -171,5 +181,17 @@ describe("createGuardedInnertubeFetch", () => {
     await wrapped(reqWithSignalAndCookie);
     expect(seenAborted).toBe(true);
     expect(seenCookie).toBeNull();
+
+    // Aborted while the fetch runs: the abort has to reach the signal the fetch already holds.
+    const laterCtrl = new AbortController();
+    const started = new Promise<void>((r) => { fetchStarted = r; });
+    holdFetch = true;
+    const pending = wrapped(new Request("https://www.youtube.com/sw.js_data", { signal: laterCtrl.signal }));
+    await started;
+    expect(seenSignal?.aborted).toBe(false);
+    laterCtrl.abort();
+    expect(seenSignal?.aborted).toBe(true);
+    finishFetch();
+    await pending;
   });
 });
