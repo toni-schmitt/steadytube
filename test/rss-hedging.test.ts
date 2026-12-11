@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -399,9 +399,13 @@ describe("RSS feed hedging", () => {
     }
   });
 
-  test("when the first attempt of three feeds in a row hangs, all three answer 200, the third hung attempt is aborted with a TimeoutError instead of an AbortError, and each feed's persisted latency stays below the 30 ms hedge delay", async () => {
+  test("when the first attempt of three feeds in a row hangs, all three answer 200, the third hung attempt is aborted with a TimeoutError instead of an AbortError, and each feed's persisted latency is the winning hedge's own", async () => {
     const rotDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-rot-"));
     let app: ReturnType<typeof createApp> | undefined;
+    // Latencies come from Date.now(), which setSystemTime freezes; the mock advances it by hand, so
+    // the persisted values do not depend on how fast the machine runs. Timers still run in real time.
+    const advanceClock = (ms: number) => setSystemTime(new Date(Date.now() + ms));
+    setSystemTime(new Date("2026-01-01T00:00:00Z"));
     try {
       const primaryAbortNames: string[] = [];
       const counts = new Map<string, number>();
@@ -414,6 +418,8 @@ describe("RSS feed hedging", () => {
           const n = (counts.get(id) ?? 0) + 1;
           counts.set(id, n);
           if (n === 1) {
+            // The hedge starts after this attempt has waited 30 ms.
+            advanceClock(30);
             await new Promise<void>((_, reject) => {
               init?.signal?.addEventListener(
                 "abort",
@@ -426,8 +432,7 @@ describe("RSS feed hedging", () => {
               );
             });
           }
-          // A measurable latency, so a feed whose latency was not recorded fails the check below.
-          await Bun.sleep(5);
+          advanceClock(5);
           return new Response("<feed>fast-hedge</feed>", { status: 200 });
         },
         fetchRawFn: async () => new Response("", { status: 404 }),
@@ -457,13 +462,10 @@ describe("RSS feed hedging", () => {
         fs.readFileSync(path.join(rotDir, "rss-families.json"), "utf8"),
       ) as { families: Record<string, Array<{ id: string; slowMs?: number }>> };
       expect((persisted.families["UULF"] ?? []).map((e) => e.id)).toEqual(ids);
-      // Measured from the start of the winning hedge; counted from the first attempt, it would
-      // include the 30 ms hedge delay.
-      for (const entry of persisted.families["UULF"]!) {
-        expect(entry.slowMs).toBeGreaterThan(0);
-        expect(entry.slowMs!).toBeLessThan(30);
-      }
+      // 5 ms is the winning hedge's own latency; counted from the first attempt, it would be 35 ms.
+      expect(persisted.families["UULF"]!.map((e) => e.slowMs)).toEqual([5, 5, 5]);
     } finally {
+      setSystemTime();
       app?.stop();
       fs.rmSync(rotDir, { recursive: true, force: true });
     }
