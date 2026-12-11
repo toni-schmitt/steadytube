@@ -434,9 +434,12 @@ describe("DASH audio languages", () => {
       expect(hintProbedUrls.some((u) => u.includes("sn-es-drc"))).toBe(false);
       expect(hintProbedUrls.some((u) => u.includes("sn-pt-lmt2"))).toBe(true);
       // The video Representation also carries 232-303, so each range is read per format.
-      const indexRangeByFid = new Map(
-        [...hsMpd.matchAll(/fid=([^&<]+)[^<]*<\/BaseURL><SegmentBase indexRange="([^"]+)"/g)].map((m) => [m[1]!, m[2]!]),
+      const fidRanges = [...hsMpd.matchAll(/fid=([^&<]+)[^<]*<\/BaseURL><SegmentBase indexRange="([^"]+)"/g)].map(
+        (m) => [m[1]!, m[2]!] as const,
       );
+      const indexRangeByFid = new Map(fidRanges);
+      // One Representation per format, so a second one cannot hide behind the Map.
+      expect(indexRangeByFid.size).toBe(fidRanges.length);
       expect(indexRangeByFid.get("140-en-orig")).toBe("232-303");
       expect(indexRangeByFid.get("140-en-sec")).toBe("181-250");
       expect(indexRangeByFid.get("140-drc-es")).toBe("211-280");
