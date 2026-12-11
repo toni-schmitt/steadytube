@@ -7,30 +7,31 @@ import {
   CACHE_ORIGIN,
   descriptionToHtml,
   mapChannelHeaderAndMeta,
-  mapSearchResultsList,
   mapYoutubeiPlaylistCard,
   mapYoutubeiVideoNode,
   normalizeAuthorThumbnails,
   parseCompactNumber,
   parseRelativeTimeToUnixSec,
   rebindThumbnailsOrigin,
-  rebindUrlOrigin,
   textOf,
 } from "../innertube/mappers.ts";
 import { CommentRoutes } from "./browse-comments.ts";
+import { rebindBrowseItemsOrigin } from "./browse-origin.ts";
+import {
+  MAX_CONSECUTIVE_EMPTY_SEARCH_PAGES,
+  MAX_SEARCH_PAGES,
+  MAX_SEARCH_QUERY_LEN,
+  SearchRoutes,
+} from "./browse-search.ts";
 import {
   advanceSession,
   type CachedPlaylistSession,
   type CachedSearchSession,
   getOrInitSession,
 } from "./paged-session.ts";
-import { getNextSearchPage, mapSearchFilters } from "./search-filters.ts";
 
 export { mapSearchFilters } from "./search-filters.ts";
 
-const MAX_SEARCH_PAGES = 25;
-const MAX_SEARCH_QUERY_LEN = 500;
-const MAX_CONSECUTIVE_EMPTY_SEARCH_PAGES = 3;
 const MAX_PLAYLIST_OFFSET = 5000;
 const MAX_CONSECUTIVE_EMPTY_PLAYLIST_PAGES = 3;
 const SUPPORTED_CHANNEL_TABS = new Set([
@@ -58,193 +59,40 @@ interface ChannelTabContinuation {
   feed: any;
 }
 
-function rebindBrowseItemOrigin(
-  item: Record<string, unknown>,
-  fromOrigin: string,
-  toOrigin: string,
-): Record<string, unknown> {
-  const copy: Record<string, unknown> = { ...item };
-  if (Array.isArray(item.videoThumbnails)) {
-    copy.videoThumbnails = rebindThumbnailsOrigin(
-      item.videoThumbnails as Array<{ url: string }>,
-      fromOrigin,
-      toOrigin,
-    );
-  }
-  if (Array.isArray(item.authorThumbnails)) {
-    copy.authorThumbnails = rebindThumbnailsOrigin(
-      item.authorThumbnails as Array<{ url: string }>,
-      fromOrigin,
-      toOrigin,
-    );
-  }
-  if (typeof item.playlistThumbnail === "string") {
-    copy.playlistThumbnail = rebindUrlOrigin(item.playlistThumbnail, fromOrigin, toOrigin);
-  }
-  if (Array.isArray(item.videos)) {
-    copy.videos = (item.videos as Array<Record<string, unknown>>).map((v) =>
-      Array.isArray(v.videoThumbnails)
-        ? {
-            ...v,
-            videoThumbnails: rebindThumbnailsOrigin(
-              v.videoThumbnails as Array<{ url: string }>,
-              fromOrigin,
-              toOrigin,
-            ),
-          }
-        : v,
-    );
-  }
-  return copy;
-}
-
-function rebindBrowseItemsOrigin(
-  items: Array<Record<string, unknown>>,
-  fromOrigin: string,
-  toOrigin: string,
-): Array<Record<string, unknown>> {
-  return items.map((item) => rebindBrowseItemOrigin(item, fromOrigin, toOrigin));
-}
-
 export class BrowseRoutes {
-  private readonly searchSessions = new TtlLruCache<string, CachedSearchSession>(100, 10 * 60 * 1000);
   private readonly playlistSessions = new TtlLruCache<string, CachedPlaylistSession>(100, 10 * 60 * 1000);
-  private readonly searchInitInflight = new Map<string, Promise<CachedSearchSession>>();
   private readonly playlistInitInflight = new Map<string, Promise<CachedPlaylistSession>>();
   private readonly channelContinuations = new ContinuationStore<ChannelTabContinuation>(300, 15 * 60 * 1000);
   private readonly commentRoutes: CommentRoutes;
+  private readonly searchRoutes: SearchRoutes;
+  private readonly searchSessions: TtlLruCache<string, CachedSearchSession>;
+  private readonly searchInitInflight: Map<string, Promise<CachedSearchSession>>;
 
   constructor(
     private readonly innertube: AnonymousInnertubeProvider,
     private readonly logger: Logger = noopLogger,
   ) {
     this.commentRoutes = new CommentRoutes(innertube, logger);
+    this.searchRoutes = new SearchRoutes(innertube, logger);
+    // Channel search shares the search session cache and its in-flight map with the search routes.
+    this.searchSessions = this.searchRoutes.searchSessions;
+    this.searchInitInflight = this.searchRoutes.searchInitInflight;
   }
 
   /**
    * GET /api/v1/search?q=...&page=1&sort_by=...&date=...&duration=...&type=...
+   *
+   * Not async, so the router awaits the search module's own promise with no extra microtask.
    */
-  async handleSearch(url: URL, origin: string): Promise<Response> {
-    const q = (url.searchParams.get("q") || "").trim();
-    if (!q) {
-      return Response.json([]);
-    }
-    if (q.length > MAX_SEARCH_QUERY_LEN) {
-      return Response.json({ error: "Search query too long" }, { status: 400 });
-    }
-    const page = Math.max(1, Math.floor(Number(url.searchParams.get("page") || 1) || 1));
-    if (page > MAX_SEARCH_PAGES) {
-      return Response.json([]);
-    }
-    const filters = mapSearchFilters(url);
-    const flattenShortsShelves = filters.type === "shorts";
-    const sessionKey = JSON.stringify({ q, filters });
-
-    try {
-      const client = await this.innertube.getClient();
-      let session = await getOrInitSession(this.searchSessions, this.searchInitInflight, sessionKey, page === 1, async () => {
-        const res: any = await client.search(
-          q,
-          Object.keys(filters).length > 0 ? filters : undefined,
-        );
-        const seenKeys = new Set<string>();
-        const mapped = mapSearchResultsList(res.results, CACHE_ORIGIN, seenKeys, {
-          flattenShortsShelves,
-        });
-        return {
-          pages: [mapped as unknown as Array<Record<string, unknown>>],
-          lastResult: res,
-          seenKeys,
-        };
-      });
-
-      const paging = advanceSession(
-        this.searchSessions,
-        this.searchInitInflight,
-        sessionKey,
-        session,
-        (s) => s.pages.length >= page,
-        (activeSession) => {
-          if (activeSession.exhausted || !activeSession.lastResult?.has_continuation) {
-            return undefined;
-          }
-          return (async () => {
-            let current = activeSession.lastResult;
-            let mapped: Array<Record<string, unknown>> = [];
-            for (let emptyAttempt = 0; emptyAttempt < MAX_CONSECUTIVE_EMPTY_SEARCH_PAGES; emptyAttempt++) {
-              if (!current?.has_continuation) break;
-              const next: any = await getNextSearchPage(current);
-              current = next;
-              const pageItems = mapSearchResultsList(next.results, CACHE_ORIGIN, activeSession.seenKeys, {
-                flattenShortsShelves,
-              });
-              if (pageItems.length > 0) {
-                mapped = pageItems as unknown as Array<Record<string, unknown>>;
-                break;
-              }
-            }
-            activeSession.lastResult = current;
-            activeSession.pages.push(mapped);
-            if (mapped.length === 0) {
-              activeSession.exhausted = true;
-            }
-          })();
-        },
-      );
-      // Awaited here, not in a helper, so the response is built in the same microtask as the last
-      // paging check; see advanceSession.
-      let progress = paging.next();
-      while (!progress.done) {
-        let settled: unknown;
-        try {
-          settled = await progress.value;
-        } catch (err) {
-          progress = paging.throw(err);
-          continue;
-        }
-        progress = paging.next(settled);
-      }
-      session = progress.value;
-
-      return Response.json(rebindBrowseItemsOrigin(session.pages[page - 1] || [], CACHE_ORIGIN, origin));
-    } catch (err) {
-      this.logger.warn("Search failed", {
-        q,
-        page,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return Response.json(
-        { error: err instanceof Error ? err.message : "Search failed" },
-        { status: 500 },
-      );
-    }
+  handleSearch(url: URL, origin: string): Promise<Response> {
+    return this.searchRoutes.handleSearch(url, origin);
   }
 
   /**
    * GET /api/v1/search/suggestions?q=...
    */
-  async handleSearchSuggestions(url: URL): Promise<Response> {
-    const q = (url.searchParams.get("q") || "").trim();
-    if (!q) {
-      return Response.json({ query: "", suggestions: [] });
-    }
-    if (q.length > MAX_SEARCH_QUERY_LEN) {
-      return Response.json({ error: "Search query too long" }, { status: 400 });
-    }
-    try {
-      const client = await this.innertube.getClient();
-      const suggestions = await client.getSearchSuggestions(q);
-      return Response.json({
-        query: q,
-        suggestions: Array.isArray(suggestions) ? suggestions : [],
-      });
-    } catch (err) {
-      this.logger.warn("Search suggestions failed", {
-        q,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return Response.json({ query: q, suggestions: [] });
-    }
+  handleSearchSuggestions(url: URL): Promise<Response> {
+    return this.searchRoutes.handleSearchSuggestions(url);
   }
 
   /**
