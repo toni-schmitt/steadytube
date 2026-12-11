@@ -1,6 +1,7 @@
 import { mapYoutubeiChannelCard } from "./channel-mappers.ts";
 import type { InvidiousSearchItem } from "./invidious-types.ts";
-import { mapYoutubeiPlaylistCard } from "./playlist-card.ts";
+import { LOCKUP_VIDEO_CONTENT_TYPES } from "./lockup-video-card.ts";
+import { LOCKUP_PLAYLIST_CONTENT_TYPES, mapYoutubeiPlaylistCard } from "./playlist-card.ts";
 import { mapYoutubeiVideoNode } from "./video-card.ts";
 
 export function mapSearchResultNode(node: unknown, origin: string): InvidiousSearchItem | null {
@@ -26,13 +27,13 @@ export function mapSearchResultNode(node: unknown, origin: string): InvidiousSea
   }
   if (t === "LockupView") {
     const ct = String(obj.content_type || "");
-    if (ct === "VIDEO" || ct === "MOVIE" || ct === "SHORT" || ct === "STATION") {
+    if (LOCKUP_VIDEO_CONTENT_TYPES.has(ct)) {
       return mapYoutubeiVideoNode(obj, origin);
     }
     if (ct === "CHANNEL") {
       return mapYoutubeiChannelCard(obj, origin);
     }
-    if (["PLAYLIST", "PODCAST", "ALBUM", "COURSE", "SHOW"].includes(ct)) {
+    if (LOCKUP_PLAYLIST_CONTENT_TYPES.has(ct)) {
       return mapYoutubeiPlaylistCard(obj, origin);
     }
   }

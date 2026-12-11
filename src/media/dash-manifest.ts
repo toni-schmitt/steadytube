@@ -1,3 +1,5 @@
+import { escapeHtml } from "../innertube/mapper-helpers.ts";
+
 export function buildMimeTypeFromYtDlp(format: {
   ext?: string;
   container?: string;
@@ -99,13 +101,6 @@ export function buildStaticDashMpdXml(
   durationSec: number,
   adaptiveFormats: AdaptiveFormatOutput[],
 ): string {
-  const xmlEscape = (s: string) =>
-    s
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;");
-
   const videos = adaptiveFormats.filter((f) => f.type.startsWith("video/"));
   const audios = adaptiveFormats.filter((f) => f.type.startsWith("audio/"));
 
@@ -121,7 +116,7 @@ export function buildStaticDashMpdXml(
       ? `<AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="${f.audioChannels}"/>`
       : "";
 
-    return `      <Representation id="${xmlEscape(`${f.itag}-${idx}`)}" codecs="${xmlEscape(codecs)}" bandwidth="${xmlEscape(f.bitrate)}"${widthAttr}${heightAttr}${fpsAttr}${sampleAttr}>${audioCh}<BaseURL>${xmlEscape(f.url)}</BaseURL><SegmentBase indexRange="${xmlEscape(f.index)}"><Initialization range="${xmlEscape(f.init)}"/></SegmentBase></Representation>`;
+    return `      <Representation id="${escapeHtml(`${f.itag}-${idx}`)}" codecs="${escapeHtml(codecs)}" bandwidth="${escapeHtml(f.bitrate)}"${widthAttr}${heightAttr}${fpsAttr}${sampleAttr}>${audioCh}<BaseURL>${escapeHtml(f.url)}</BaseURL><SegmentBase indexRange="${escapeHtml(f.index)}"><Initialization range="${escapeHtml(f.init)}"/></SegmentBase></Representation>`;
   };
 
   const groupByBaseMime = (list: AdaptiveFormatOutput[]) => {
@@ -177,18 +172,18 @@ export function buildStaticDashMpdXml(
   const sets: string[] = [];
   for (const [mime, items] of groupByBaseMime(videos)) {
     sets.push(
-      `    <AdaptationSet id="${setId++}" mimeType="${xmlEscape(mime)}" subsegmentAlignment="true" startWithSAP="1">\n${items.map((f) => renderRep(f, repIdx++, true)).join("\n")}\n    </AdaptationSet>`,
+      `    <AdaptationSet id="${setId++}" mimeType="${escapeHtml(mime)}" subsegmentAlignment="true" startWithSAP="1">\n${items.map((f) => renderRep(f, repIdx++, true)).join("\n")}\n    </AdaptationSet>`,
     );
   }
   for (const { mime, lang, roles, label, items } of groupAudio(audios)) {
-    const langAttr = lang ? ` lang="${xmlEscape(lang)}"` : "";
+    const langAttr = lang ? ` lang="${escapeHtml(lang)}"` : "";
     const roleLines = roles.map(
-      (role) => `      <Role schemeIdUri="urn:mpeg:dash:role:2011" value="${xmlEscape(role)}"/>`,
+      (role) => `      <Role schemeIdUri="urn:mpeg:dash:role:2011" value="${escapeHtml(role)}"/>`,
     );
-    const labelLines = label ? [`      <Label>${xmlEscape(label)}</Label>`] : [];
+    const labelLines = label ? [`      <Label>${escapeHtml(label)}</Label>`] : [];
     const body = [...labelLines, ...roleLines, ...items.map((f) => renderRep(f, repIdx++, false))].join("\n");
     sets.push(
-      `    <AdaptationSet id="${setId++}" mimeType="${xmlEscape(mime)}"${langAttr} subsegmentAlignment="true" startWithSAP="1">\n${body}\n    </AdaptationSet>`,
+      `    <AdaptationSet id="${setId++}" mimeType="${escapeHtml(mime)}"${langAttr} subsegmentAlignment="true" startWithSAP="1">\n${body}\n    </AdaptationSet>`,
     );
   }
 

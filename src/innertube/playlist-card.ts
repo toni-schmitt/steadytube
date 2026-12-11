@@ -9,6 +9,8 @@ import {
   textOf,
 } from "./mapper-helpers.ts";
 
+export const LOCKUP_PLAYLIST_CONTENT_TYPES: ReadonlySet<string> = new Set(["PLAYLIST", "PODCAST", "ALBUM", "COURSE", "SHOW"]);
+
 export function mapYoutubeiPlaylistCard(
   rawNode: unknown,
   origin: string,
@@ -19,12 +21,7 @@ export function mapYoutubeiPlaylistCard(
   const nodeType = String(node.type || "");
 
   if (nodeType === "LockupView") {
-    if (
-      node.content_type &&
-      !["PLAYLIST", "PODCAST", "ALBUM", "COURSE", "SHOW"].includes(node.content_type)
-    ) {
-      return null;
-    }
+    if (node.content_type && !LOCKUP_PLAYLIST_CONTENT_TYPES.has(node.content_type)) return null;
     const playlistId = String(node.content_id || "");
     if (!playlistId) return null;
     const title = textOf(node.metadata?.title);

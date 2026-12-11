@@ -1,5 +1,6 @@
 import type { InvidiousVideoCard } from "./invidious-types.ts";
 import {
+  RELATIVE_TIME_UNITS,
   parseRelativeTimeToUnixSec,
   parseScheduledTimeToUnixSec,
 } from "./mapper-dates.ts";
@@ -12,6 +13,13 @@ import {
   textOf,
 } from "./mapper-helpers.ts";
 
+export const LOCKUP_VIDEO_CONTENT_TYPES: ReadonlySet<string> = new Set(["VIDEO", "MOVIE", "SHORT", "STATION"]);
+
+const RELATIVE_AGO_PATTERN = new RegExp(
+  `^(?:(?:Streamed|Premiered)\\s+(?:live\\s+)?)?\\d+\\s*(?:${RELATIVE_TIME_UNITS})\\s+ago$`,
+  "i",
+);
+
 // Handle newer LockupView nodes (youtubei.js v14+)
 export function mapLockupVideoNode(
   node: Record<string, any>,
@@ -19,7 +27,7 @@ export function mapLockupVideoNode(
   fallbackChannel?: { author: string; authorId: string },
 ): InvidiousVideoCard | null {
   const contentType = String(node.content_type || "");
-  if (contentType && !["VIDEO", "MOVIE", "SHORT", "STATION"].includes(contentType)) {
+  if (contentType && !LOCKUP_VIDEO_CONTENT_TYPES.has(contentType)) {
     return null;
   }
   const videoId = String(node.content_id || "");
@@ -35,13 +43,7 @@ export function mapLockupVideoNode(
     if (!trimmed) return false;
     if (isScheduledLike(trimmed)) return true;
     if (/^(?:just now|today|yesterday)$/i.test(trimmed)) return true;
-    if (
-      /^(?:(?:Streamed|Premiered)\s+(?:live\s+)?)?\d+\s*(?:seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w|months?|mos?|mo|years?|yrs?|y)\s+ago$/i.test(
-        trimmed,
-      )
-    ) {
-      return true;
-    }
+    if (RELATIVE_AGO_PATTERN.test(trimmed)) return true;
     const prefixed = /^(?:Streamed|Premiered)\s+(?:live\s+)?(?:on\s+)?(.+)$/i.exec(trimmed);
     if (prefixed?.[1]) {
       const rest = prefixed[1].trim();
@@ -68,22 +70,6 @@ export function mapLockupVideoNode(
   let description = "";
   let liveNow = false;
   let upcomingHint = false;
-
-  const extractPartAuthor = (part: any): void => {
-    if (!part || typeof part !== "object") return;
-    if (part.avatar_stack) {
-      const stackAuthor = textOf(part.avatar_stack.text).trim();
-      if (stackAuthor && !author) author = stackAuthor;
-      const stackBrowseId =
-        extractBrowseId(part.avatar_stack.text) || extractBrowseId(part.avatar_stack);
-      if (stackBrowseId && !authorBrowseId) authorBrowseId = stackBrowseId;
-      return;
-    }
-    const txt = textOf(part.text).trim();
-    if (txt && !author) author = txt;
-    const partBrowseId = extractBrowseId(part.text);
-    if (partBrowseId && !authorBrowseId) authorBrowseId = partBrowseId;
-  };
 
   const extractRowAuthor = (parts: any[]): void => {
     const names: string[] = [];
@@ -183,7 +169,7 @@ export function mapLockupVideoNode(
       (row0.length >= 3 && isStatsPart(row0[1]) && isStatsPart(row0[2]))
     ) {
       // Combined row 0 ([byline, views, date]) as in 2026 search LockupView; remaining rows are description
-      extractPartAuthor(row0[0]);
+      extractRowAuthor([row0[0]]);
       statsParts = row0.slice(1);
       descriptionRows = partRows.slice(1);
     } else if (row0HasStats) {
@@ -199,7 +185,7 @@ export function mapLockupVideoNode(
 
   for (const part of statsParts) {
     if (part?.avatar_stack) {
-      extractPartAuthor(part);
+      extractRowAuthor([part]);
       continue;
     }
     const txt = textOf(part?.text).trim();
