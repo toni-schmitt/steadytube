@@ -1,5 +1,6 @@
 import type { Logger } from "../logger.ts";
 import { MAX_DASH_HEADER_PROBE_BYTES } from "../media/container-probe.ts";
+import { ALLOWED_GOOGLEVIDEO_HOST } from "../media/remote-dash-probe.ts";
 import { parseRangeBounds, type StreamTargetRemote } from "../media/video-resolver.ts";
 import type { FetchLike } from "../net/ipv4-fetch.ts";
 import {
@@ -9,7 +10,7 @@ import {
 } from "./playback-range.ts";
 import { tapStreamHash, withStallWatchdog } from "./stream-guards.ts";
 
-export const ALLOWED_GOOGLEVIDEO_HOST = /^[a-z0-9-]+\.googlevideo\.com$/i;
+export { ALLOWED_GOOGLEVIDEO_HOST };
 
 export interface PlaybackUpstreamDeps {
   fetchRaw: FetchLike;

@@ -10,7 +10,8 @@ import {
   parseWebmDashRanges,
 } from "./webm-dash-ranges.ts";
 
-const ALLOWED_GOOGLEVIDEO_HOST = /^[a-z0-9-]+\.googlevideo\.com$/i;
+/** The upstream media hosts that probes and the playback proxy may fetch from. */
+export const ALLOWED_GOOGLEVIDEO_HOST = /^[a-z0-9-]+\.googlevideo\.com$/i;
 
 async function readBoundedBytes(res: Response, maxBytes: number): Promise<Uint8Array> {
   if (!res.body) return new Uint8Array(0);
