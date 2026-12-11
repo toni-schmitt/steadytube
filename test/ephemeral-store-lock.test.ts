@@ -29,6 +29,28 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
     }
   });
 
+  test("startup scan keeps the staging directory of another live process while it owns the lock", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-foreign-stage-"));
+    try {
+      new EphemeralStore(tmpDir, 10_000, 60_000).close();
+      // The parent of the test process is alive and is not this process
+      const liveStageDir = path.join(tmpDir, "vidForeign", `.stage-${process.ppid}-1-1`);
+      const deadStageDir = path.join(tmpDir, "vidForeign", ".stage-999999-1-1");
+      for (const stageDir of [liveStageDir, deadStageDir]) {
+        fs.mkdirSync(stageDir, { recursive: true });
+        fs.writeFileSync(path.join(stageDir, "media.mp4"), new Uint8Array(500));
+      }
+
+      const store = new EphemeralStore(tmpDir, 10_000, 60_000);
+      expect(store.hasExclusiveLock()).toBe(true);
+      expect(fs.existsSync(path.join(liveStageDir, "media.mp4"))).toBe(true);
+      expect(fs.existsSync(deadStageDir)).toBe(false);
+      store.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   test("second EphemeralStore on an active cacheDir does not delete live staging directories", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-lock-"));
     try {
