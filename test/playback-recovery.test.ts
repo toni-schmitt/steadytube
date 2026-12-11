@@ -201,7 +201,10 @@ describe("Mid-playback recovery state machine", () => {
       const elapsedMs = Date.now() - startMs;
 
       expect(abortedRes.status).toBe(499);
-      expect(elapsedMs).toBeLessThan(300);
+      // The signed-in lookup stays blocked until releaseSlowRecovery() below, so any answer here
+      // already shows the request did not wait for it; the bound only has to stay clear of a
+      // loaded machine.
+      expect(elapsedMs).toBeLessThan(2_000);
 
       // Now finish the background Tier 2 recovery -> subsequent retry immediately gets 206 on Tier 2!
       releaseSlowRecovery();
@@ -389,6 +392,7 @@ describe("Mid-playback recovery state machine", () => {
 
       // Age target so Step 1b yt-dlp refresh AND Step 2 auth refresh both run and fail
       const t = app.resolver.getStreamTarget("abc123XYZ99", "137", 137);
+      expect(t?.kind).toBe("remote");
       if (t?.kind === "remote") t.resolvedAt = Date.now() - 30_000;
 
       const farStart = MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES + 4096;
@@ -397,6 +401,8 @@ describe("Mid-playback recovery state machine", () => {
       );
       expect(res.status).toBe(503);
       expect(downloadCalls).toBe(0);
+      // The first resolution, then the anonymous and the signed-in refresh.
+      expect(extractCalls).toBe(3);
 
       app.stop();
     } finally {
