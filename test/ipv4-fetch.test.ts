@@ -22,148 +22,155 @@ function settleWithin<T>(promise: Promise<T>, ms: number): Promise<T> {
   ]);
 }
 
+type TestRoute = (req: Request, url: URL) => Response | Promise<Response>;
+
+// The shared server's fixed paths. /redirect-status/<status> and /redirect-chain/<hops> carry a
+// number and are matched in serveTestRequest.
+const TEST_ROUTES: Record<string, TestRoute> = {
+  "/echo-host": (req) => {
+    return Response.json({
+      host: req.headers.get("host"),
+      method: req.method,
+      range: req.headers.get("range"),
+      cookie: req.headers.get("cookie"),
+      xNew: req.headers.get("x-new"),
+      xOld: req.headers.get("x-old"),
+    });
+  },
+  "/redirect": () => {
+    return new Response(null, {
+      status: 302,
+      headers: { Location: "/echo-host" },
+    });
+  },
+  "/redirect-303": () => {
+    return new Response(null, {
+      status: 303,
+      headers: { Location: "/range" },
+    });
+  },
+  "/gzip": () => {
+    const gz = zlib.gzipSync(Buffer.from("hello-ipv4-gzip"));
+    return new Response(gz, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/plain",
+        "Content-Encoding": "gzip",
+      },
+    });
+  },
+  "/bad-gzip": () => {
+    return new Response(new Uint8Array([0x1f, 0x8b, 0xff, 0xff, 0x00, 0x01, 0x02, 0x03]), {
+      status: 200,
+      headers: {
+        "Content-Type": "text/plain",
+        "Content-Encoding": "gzip",
+      },
+    });
+  },
+  "/slow-body": () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("chunk1"));
+        // Hold stream open until client aborts
+      },
+    });
+    return new Response(body, {
+      status: 200,
+      headers: { "Content-Type": "text/plain" },
+    });
+  },
+  "/range": (req) => {
+    const payload = "0123456789abcdefghij";
+    const range = req.headers.get("range");
+    if (range === "bytes=4-9") {
+      return new Response(payload.slice(4, 10), {
+        status: 206,
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Range": "bytes 4-9/20",
+          "Content-Length": "6",
+          "Accept-Ranges": "bytes",
+        },
+      });
+    }
+    return new Response(req.method === "HEAD" ? null : payload, {
+      status: 200,
+      headers: { "Content-Length": "20", "Accept-Ranges": "bytes" },
+    });
+  },
+  "/reset-205": () => {
+    return new Response(null, { status: 205 });
+  },
+  "/echo-body": async (req) => {
+    return Response.json({
+      method: req.method,
+      contentLength: req.headers.get("content-length"),
+      body: await req.text(),
+    });
+  },
+  "/deflate": () => {
+    return new Response(zlib.deflateSync(Buffer.from("hello-ipv4-deflate")), {
+      headers: { "Content-Encoding": "deflate" },
+    });
+  },
+  "/br": () => {
+    return new Response(zlib.brotliCompressSync(Buffer.from("hello-ipv4-br")), {
+      headers: { "Content-Encoding": "br" },
+    });
+  },
+  "/gzip-1000": () => {
+    return new Response(zlib.gzipSync(Buffer.alloc(1000, "a")), {
+      headers: { "Content-Encoding": "gzip" },
+    });
+  },
+  "/stream-bytes": (_req, url) => {
+    // Sent chunked, without Content-Length, in chunks of up to 4 bytes. With `open`, the
+    // body never ends after the last byte.
+    let left = Number(url.searchParams.get("n"));
+    const keepOpen = url.searchParams.has("open");
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (left <= 0) {
+            if (keepOpen) return new Promise<void>(() => {});
+            controller.close();
+            return;
+          }
+          const size = Math.min(4, left);
+          left -= size;
+          controller.enqueue(new Uint8Array(size).fill(0x61));
+          await Bun.sleep(1);
+        },
+      }),
+    );
+  },
+};
+
+function serveTestRequest(req: Request): Response | Promise<Response> {
+  const url = new URL(req.url);
+  const route = TEST_ROUTES[url.pathname];
+  if (route) return route(req, url);
+  const redirectStatus = /^\/redirect-status\/(\d+)$/.exec(url.pathname);
+  if (redirectStatus) {
+    return new Response(null, { status: Number(redirectStatus[1]), headers: { Location: "/echo-host" } });
+  }
+  const chain = /^\/redirect-chain\/(\d+)$/.exec(url.pathname);
+  if (chain) {
+    const left = Number(chain[1]);
+    if (left === 0) return new Response("end");
+    return new Response(null, { status: 302, headers: { Location: `/redirect-chain/${left - 1}` } });
+  }
+  return new Response("not found", { status: 404 });
+}
+
 describe("ipv4-fetch", () => {
   let server: ReturnType<typeof Bun.serve>;
   let baseUrl: string;
 
   beforeAll(() => {
     clearIpv4DnsCache();
-    server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(req) {
-        const url = new URL(req.url);
-        if (url.pathname === "/echo-host") {
-          return Response.json({
-            host: req.headers.get("host"),
-            method: req.method,
-            range: req.headers.get("range"),
-            cookie: req.headers.get("cookie"),
-            xNew: req.headers.get("x-new"),
-            xOld: req.headers.get("x-old"),
-          });
-        }
-        if (url.pathname === "/redirect") {
-          return new Response(null, {
-            status: 302,
-            headers: { Location: "/echo-host" },
-          });
-        }
-        if (url.pathname === "/redirect-303") {
-          return new Response(null, {
-            status: 303,
-            headers: { Location: "/range" },
-          });
-        }
-        if (url.pathname === "/gzip") {
-          const gz = zlib.gzipSync(Buffer.from("hello-ipv4-gzip"));
-          return new Response(gz, {
-            status: 200,
-            headers: {
-              "Content-Type": "text/plain",
-              "Content-Encoding": "gzip",
-            },
-          });
-        }
-        if (url.pathname === "/bad-gzip") {
-          return new Response(new Uint8Array([0x1f, 0x8b, 0xff, 0xff, 0x00, 0x01, 0x02, 0x03]), {
-            status: 200,
-            headers: {
-              "Content-Type": "text/plain",
-              "Content-Encoding": "gzip",
-            },
-          });
-        }
-        if (url.pathname === "/slow-body") {
-          const body = new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.enqueue(new TextEncoder().encode("chunk1"));
-              // Hold stream open until client aborts
-            },
-          });
-          return new Response(body, {
-            status: 200,
-            headers: { "Content-Type": "text/plain" },
-          });
-        }
-        if (url.pathname === "/range") {
-          const payload = "0123456789abcdefghij";
-          const range = req.headers.get("range");
-          if (range === "bytes=4-9") {
-            return new Response(payload.slice(4, 10), {
-              status: 206,
-              headers: {
-                "Content-Type": "application/octet-stream",
-                "Content-Range": "bytes 4-9/20",
-                "Content-Length": "6",
-                "Accept-Ranges": "bytes",
-              },
-            });
-          }
-          return new Response(req.method === "HEAD" ? null : payload, {
-            status: 200,
-            headers: { "Content-Length": "20", "Accept-Ranges": "bytes" },
-          });
-        }
-        if (url.pathname === "/reset-205") {
-          return new Response(null, { status: 205 });
-        }
-        if (url.pathname === "/echo-body") {
-          return Response.json({
-            method: req.method,
-            contentLength: req.headers.get("content-length"),
-            body: await req.text(),
-          });
-        }
-        if (url.pathname === "/deflate") {
-          return new Response(zlib.deflateSync(Buffer.from("hello-ipv4-deflate")), {
-            headers: { "Content-Encoding": "deflate" },
-          });
-        }
-        if (url.pathname === "/br") {
-          return new Response(zlib.brotliCompressSync(Buffer.from("hello-ipv4-br")), {
-            headers: { "Content-Encoding": "br" },
-          });
-        }
-        if (url.pathname === "/gzip-1000") {
-          return new Response(zlib.gzipSync(Buffer.alloc(1000, "a")), {
-            headers: { "Content-Encoding": "gzip" },
-          });
-        }
-        if (url.pathname === "/stream-bytes") {
-          // Sent chunked, without Content-Length, in chunks of up to 4 bytes. With `open`, the
-          // body never ends after the last byte.
-          let left = Number(url.searchParams.get("n"));
-          const keepOpen = url.searchParams.has("open");
-          return new Response(
-            new ReadableStream<Uint8Array>({
-              async pull(controller) {
-                if (left <= 0) {
-                  if (keepOpen) return new Promise<void>(() => {});
-                  controller.close();
-                  return;
-                }
-                const size = Math.min(4, left);
-                left -= size;
-                controller.enqueue(new Uint8Array(size).fill(0x61));
-                await Bun.sleep(1);
-              },
-            }),
-          );
-        }
-        const redirectStatus = /^\/redirect-status\/(\d+)$/.exec(url.pathname);
-        if (redirectStatus) {
-          return new Response(null, { status: Number(redirectStatus[1]), headers: { Location: "/echo-host" } });
-        }
-        const chain = /^\/redirect-chain\/(\d+)$/.exec(url.pathname);
-        if (chain) {
-          const left = Number(chain[1]);
-          if (left === 0) return new Response("end");
-          return new Response(null, { status: 302, headers: { Location: `/redirect-chain/${left - 1}` } });
-        }
-        return new Response("not found", { status: 404 });
-      },
-    });
+    server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: serveTestRequest });
     baseUrl = `http://127.0.0.1:${server.port}`;
   });
 
