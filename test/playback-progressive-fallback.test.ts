@@ -219,6 +219,8 @@ describe("progressive download fallback", () => {
       const progMp4 = makeMp4StreamBytes(600);
       let failFirstUpstream8 = true;
       let failProg8!: () => void;
+      let reachedWait!: () => void;
+      const reachedWaitP = new Promise<void>((r) => { reachedWait = r; });
       appProg8 = createApp(makeTestConfig(path.join(tmpDir, "r6-prog8"), { authEnabled: false }), {
         logger: noopLogger,
         innertube: makeMockInnertube(),
@@ -273,8 +275,11 @@ describe("progressive download fallback", () => {
               getError: () => (status === "failed" ? new Error("prog failed mid-wait") : null),
               touch: () => {},
               cancel: () => { status = "failed"; },
-              waitForBytes(minBytes) {
+              waitForBytes(minBytes, signal) {
                 if (status !== "downloading" || 350 >= minBytes) return Promise.resolve();
+                // Only the playback request's wait carries its signal; the startup check waits without one.
+                // Fail one tick later, so a request that answered without waiting has already settled.
+                if (signal) setImmediate(reachedWait);
                 return new Promise<void>((resolve) => waiters.push(resolve));
               },
             };
@@ -284,7 +289,7 @@ describe("progressive download fallback", () => {
       const v8Url = ((await (await appProg8.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/vidProg8111"))).json()) as any).adaptiveFormats[0].url as string;
       // First request hits 403 -> recovers to progressive handle (in recovered branch) -> waits past 350B -> prog fails -> falls through to fallbackRemote!
       const req8 = appProg8.fetch(new Request(v8Url, { headers: { Range: "bytes=400-449" } }));
-      await new Promise((r) => setTimeout(r, 25));
+      await reachedWaitP;
       failProg8();
       const res8 = await req8;
       expect(res8.status).toBe(206);

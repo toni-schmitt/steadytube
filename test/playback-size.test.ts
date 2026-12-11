@@ -162,18 +162,21 @@ describe("Mid-playback recovery state machine", () => {
           progStartsB++;
           const tmpPath = `${outputPath}.conc.tmp.mp4`;
           fs.writeFileSync(tmpPath, mp4Bytes);
+          // Runs until cancelled, and cancelling fails it, as a real download does when the app stops.
+          let rejectDone!: (err: Error) => void;
+          const done = new Promise<{ filePath: string; size: number }>((_, reject) => { rejectDone = reject; });
           return {
             videoId,
             formatId: opts.cacheFormatId || formatSelector,
             mimeType: opts.mimeType,
             expectedSize: opts.expectedSize,
-            done: new Promise(() => {}),
+            done,
             getReadablePath: () => tmpPath,
             getAvailableBytes: () => mp4Bytes.byteLength,
             getStatus: () => "downloading",
             getError: () => null,
             touch: () => {},
-            cancel: () => {},
+            cancel: (reason) => rejectDone(new Error(reason ?? "cancelled")),
             waitForBytes: () => Promise.resolve(),
           };
         },
@@ -362,18 +365,21 @@ describe("Mid-playback recovery state machine", () => {
         async startProgressiveDownload(videoId, formatSelector, outputPath, opts): Promise<ProgressiveDownloadHandle> {
           const tmpPath = `${outputPath}.tampered.tmp.webm`;
           fs.writeFileSync(tmpPath, webmTampered);
+          // Runs until cancelled, and cancelling fails it, as a real download does when the app stops.
+          let rejectDone!: (err: Error) => void;
+          const done = new Promise<{ filePath: string; size: number }>((_, reject) => { rejectDone = reject; });
           return {
             videoId,
             formatId: opts.cacheFormatId || formatSelector,
             mimeType: opts.mimeType,
             expectedSize: opts.expectedSize,
-            done: new Promise(() => {}),
+            done,
             getReadablePath: () => tmpPath,
             getAvailableBytes: () => webmTampered.byteLength,
             getStatus: () => "downloading",
             getError: () => null,
             touch: () => {},
-            cancel: () => {},
+            cancel: (reason) => rejectDone(new Error(reason ?? "cancelled")),
             waitForBytes: () => Promise.resolve(),
           };
         },

@@ -116,7 +116,7 @@ describe("upstream requests", () => {
       for (const mode of ["missing-cr", "wrong-interval", "wildcard-total", "bad-cl"] as const) {
         upstreamMode = mode;
         const badRes = await appC4.fetch(new Request(uC4, { headers: { Range: "bytes=0-49" } }));
-        expect(badRes.status).not.toBe(206);
+        expect(badRes.status).toBe(503);
       }
       upstreamMode = "ok";
       const okC4 = await appC4.fetch(new Request(uC4, { headers: { Range: "bytes=0-49" } }));
@@ -228,14 +228,14 @@ describe("upstream requests", () => {
       // #12: Content-Encoding: gzip on 206 is rejected
       directMode = "gzip";
       const gzipRes = await appFraming.fetch(new Request(url137, { headers: { Range: "bytes=0-49" } }));
-      expect(gzipRes.status).not.toBe(206);
+      expect(gzipRes.status).toBe(503);
 
       // #12: Unsolicited 206 on multi-range (ignored Range) is rejected
       directMode = "unsolicited-206";
       const multiRes = await appFraming.fetch(
         new Request(url137, { headers: { Range: "bytes=0-10, 20-30" } }),
       );
-      expect(multiRes.status).not.toBe(206);
+      expect(multiRes.status).toBe(503);
 
       // #13: Upstream 416 with HTML error body returns clean empty 416 (Content-Length: 0) and does NOT mark target stale!
       directMode = "416-with-body";
@@ -313,7 +313,8 @@ describe("upstream requests", () => {
           const hdrs = new Headers(init?.headers);
           seenRanges13.push(hdrs.get("range"));
           if (mode11 === "unsolicited-416") {
-            return new Response(null, { status: 416, headers: { "Content-Range": "bytes */100" } });
+            // No Content-Range, so only the missing outbound Range can rule this 416 out.
+            return new Response(null, { status: 416 });
           }
           if (mode11 === "malformed-416") {
             return new Response(null, { status: 416, headers: { "Content-Range": "bytes 0-9/100" } });
@@ -327,12 +328,12 @@ describe("upstream requests", () => {
       // #11a: Unsolicited 416 (no outbound Range) is rejected (not forwarded as 416)
       mode11 = "unsolicited-416";
       const unsol416 = await appMisc.fetch(new Request(vMiscUrl));
-      expect(unsol416.status).not.toBe(416);
+      expect(unsol416.status).toBe(503);
 
       // #11b: 416 with partial Content-Range (`bytes 0-9/100` instead of `bytes */100`) is rejected
       mode11 = "malformed-416";
       const bad416 = await appMisc.fetch(new Request(vMiscUrl, { headers: { Range: "bytes=500-600" } }));
-      expect(bad416.status).not.toBe(416);
+      expect(bad416.status).toBe(503);
 
       // #12 & #13: Ranged HEAD on stale target recovers cleanly AND strips inherited lowercase `range` header!
       mode11 = "head-ok";

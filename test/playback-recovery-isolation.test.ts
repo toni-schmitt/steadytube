@@ -51,7 +51,9 @@ describe("Mid-playback recovery state machine", () => {
           const tmpPath = `${outputPath}.near.tmp.mp4`;
           const validPrefix = makeMp4StreamBytes(720); // valid 0..231 init + 232..303 sidx
           fs.writeFileSync(tmpPath, validPrefix);
-          const done = new Promise<{ filePath: string; size: number }>(() => {});
+          // Runs until cancelled, and cancelling fails it, as a real download does when the app stops.
+          let rejectDone!: (err: Error) => void;
+          const done = new Promise<{ filePath: string; size: number }>((_, reject) => { rejectDone = reject; });
           return {
             videoId,
             formatId: opts.cacheFormatId || formatSelector,
@@ -63,7 +65,7 @@ describe("Mid-playback recovery state machine", () => {
             getStatus: () => "downloading",
             getError: () => null,
             touch: () => {},
-            cancel: () => {},
+            cancel: (reason) => rejectDone(new Error(reason ?? "cancelled")),
             waitForBytes: () => Promise.resolve(),
           };
         },

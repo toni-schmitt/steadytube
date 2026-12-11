@@ -167,7 +167,6 @@ describe("cold Tier 3 downloads", () => {
 
       // #9: Calling stop() while a cold Tier 3 download is active keeps .steadytube.lock held until awaitShutdown() drains!
       holdNextDownload = true;
-      appCold.resolver.invalidateVideo("abc123XYZ99");
       const inflightCold = appCold.resolver
         .resolveVideo("vidDrain123", "http://127.0.0.1:8787", { minTier: 3 })
         .catch(() => null);
