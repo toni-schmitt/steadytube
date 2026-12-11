@@ -95,6 +95,66 @@ export function parseMp4DashRanges(buf: Uint8Array): DashByteRanges | null {
 export const MAX_SIDX_BOX_BYTES = 2 * 1024 * 1024; // 2 MiB sanity cap
 const MAX_MP4_TOP_LEVEL_BOXES = 250_000; // Bound synchronous top-level box walks
 
+export interface Mp4SidxReference {
+  /** 0 for a reference to media, 1 for a reference to another `sidx`. */
+  referenceType: number;
+  /** Bytes of the referenced subsegment. */
+  referencedSize: number;
+  /** Subsegment duration in units of the `sidx` timescale. */
+  subsegmentDuration: number;
+}
+
+/**
+ * Read the `sidx` box of `size` bytes (header of `headerSize` bytes included) at `offset` in
+ * `fd` and parse its fields. Returns null when the box is over MAX_SIDX_BOX_BYTES, cannot be
+ * read in full, has a version other than 0 or 1, a timescale of 0, or fields or references
+ * that do not fit in the box. Checks on the references themselves are left to the caller.
+ *
+ * `unknownVersionAsV1` reads a version other than 0 or 1 with the version 1 layout instead of
+ * rejecting it, as probeMp4TrackMetadata does.
+ */
+export function readMp4Sidx(
+  fd: number,
+  offset: number,
+  size: number,
+  headerSize: number,
+  { unknownVersionAsV1 = false } = {},
+): { timescale: number; firstOffset: number; references: Mp4SidxReference[] } | null {
+  if (size > MAX_SIDX_BOX_BYTES || size < headerSize + 24) return null;
+  const buf = new Uint8Array(size);
+  if (fs.readSync(fd, buf, 0, size, offset) < size) return null;
+
+  const view = new DataView(buf.buffer);
+  const body = headerSize;
+  const version = buf[body]!;
+  if (version !== 0 && version !== 1 && !unknownVersionAsV1) return null;
+  const timescale = view.getUint32(body + 8, false);
+  if (timescale === 0) return null;
+
+  // Version 0 has 32-bit earliest_presentation_time and first_offset fields, version 1 64-bit ones.
+  const refCountPos = version === 0 ? body + 22 : body + 30;
+  if (refCountPos + 2 > size) return null;
+  const firstOffset =
+    version === 0
+      ? view.getUint32(body + 16, false)
+      : view.getUint32(body + 20, false) * 0x100000000 + view.getUint32(body + 24, false);
+
+  const referenceCount = view.getUint16(refCountPos, false);
+  const entriesStart = refCountPos + 2;
+  if (entriesStart + referenceCount * 12 > size) return null;
+  const references: Mp4SidxReference[] = [];
+  for (let i = 0; i < referenceCount; i++) {
+    const entryOffset = entriesStart + i * 12;
+    const refWord = view.getUint32(entryOffset, false);
+    references.push({
+      referenceType: refWord >>> 31,
+      referencedSize: refWord & 0x7fffffff,
+      subsegmentDuration: view.getUint32(entryOffset + 4, false),
+    });
+  }
+  return { timescale, firstOffset, references };
+}
+
 /**
  * Verify that an MP4/M4A file on disk contains a SINGLE global `sidx` box
  * placed after `moov` and before the first `moof`/`mdat` with valid timescale,
@@ -198,44 +258,11 @@ export function hasValidGlobalMp4Sidx(filePath: string): boolean {
     }
     validBoundaries.add(lastMediaBoxEnd);
 
-    if (sidxSize > MAX_SIDX_BOX_BYTES || sidxSize < sidxHeaderSize + 24) {
-      return false;
-    }
-
-    const sidxBuf = new Uint8Array(sidxSize);
-    const readSidx = fs.readSync(fd, sidxBuf, 0, sidxSize, sidxOffset);
-    if (readSidx < sidxSize) return false;
-
-    const view = new DataView(sidxBuf.buffer);
-    const body = sidxHeaderSize;
-    const version = sidxBuf[body]!;
-    if (version !== 0 && version !== 1) return false;
-
-    const timescale = view.getUint32(body + 8, false);
-    if (timescale === 0) return false;
-
-    let firstOffset: number;
-    let refCountPos: number;
-    if (version === 0) {
-      if (body + 24 > sidxSize) return false;
-      firstOffset = view.getUint32(body + 16, false);
-      refCountPos = body + 22;
-    } else {
-      if (body + 32 > sidxSize) return false;
-      const hi = view.getUint32(body + 20, false);
-      const lo = view.getUint32(body + 24, false);
-      firstOffset = hi * 0x100000000 + lo;
-      refCountPos = body + 30;
-    }
-
-    const referenceCount = view.getUint16(refCountPos, false);
-    const entriesStart = refCountPos + 2;
-    if (referenceCount < 1 || entriesStart + referenceCount * 12 > sidxSize) {
-      return false;
-    }
+    const sidx = readMp4Sidx(fd, sidxOffset, sidxSize, sidxHeaderSize);
+    if (!sidx || sidx.references.length < 1) return false;
 
     const sidxEnd = sidxOffset + sidxSize;
-    let cursor = sidxEnd + firstOffset;
+    let cursor = sidxEnd + sidx.firstOffset;
     const firstFrag = fragments[0]!;
     // First reference MUST start at the very first fragment (never skip fragment 1)
     if (cursor !== firstFrag.start && cursor !== firstFrag.moofStart) {
@@ -243,14 +270,9 @@ export function hasValidGlobalMp4Sidx(filePath: string): boolean {
     }
 
     let fragIdx = 0;
-    for (let i = 0; i < referenceCount; i++) {
-      const entryOffset = entriesStart + i * 12;
-      const refWord = view.getUint32(entryOffset, false);
-      const referenceType = (refWord >>> 31) & 1;
+    for (const { referenceType, referencedSize, subsegmentDuration } of sidx.references) {
       // Single-range SegmentBase requires direct media references (reference_type === 0)
       if (referenceType !== 0) return false;
-      const referencedSize = refWord & 0x7fffffff;
-      const subsegmentDuration = view.getUint32(entryOffset + 4, false);
       if (referencedSize === 0 || subsegmentDuration === 0) return false;
       const refStart = cursor;
       if (!validBoundaries.has(refStart)) return false;
