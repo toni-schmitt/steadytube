@@ -16,6 +16,7 @@ import { makeMp4StreamBytes } from "./helpers/media-bytes.ts";
 describe("tier escalation", () => {
   test("silently escalates Tier 1 -> Tier 2 on immediate bot-check and serves DASH + Range 206", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-tier2-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const mp4Bytes = makeMp4StreamBytes();
       const calls: boolean[] = [];
@@ -86,7 +87,7 @@ describe("tier escalation", () => {
         return new Response(mp4Bytes, { status: 200 });
       };
 
-      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
         logger: noopLogger,
         ytDlp: mockYtDlp,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
@@ -113,15 +114,15 @@ describe("tier escalation", () => {
       expect(segRes.status).toBe(206);
       expect(segRes.headers.get("content-range")).toBe(`bytes 0-231/${mp4Bytes.byteLength}`);
       expect((await segRes.arrayBuffer()).byteLength).toBe(232);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("transparently recovers mid-playback 403 -> Tier 2 -> Tier 3 ephemeral disk buffer", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-midrec-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const mp4Bytes = makeMp4StreamBytes();
       let downloadCalls = 0;
@@ -170,7 +171,7 @@ describe("tier escalation", () => {
         return new Response("Forbidden", { status: 403 });
       };
 
-      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
         logger: noopLogger,
         ytDlp: mockYtDlp,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
@@ -196,9 +197,8 @@ describe("tier escalation", () => {
       // The first resolution is anonymous; Tier 2 extracts signed in and its URL is tried before Tier 3.
       expect(extractAuth).toEqual([false, true]);
       expect(upstreamHosts).toEqual(["rr1---tier1.googlevideo.com", "rr1---tier2.googlevideo.com"]);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -226,21 +226,23 @@ describe("tier escalation", () => {
           },
         });
 
-        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/anonTimeout1"));
-        expect(vidRes.status).toBe(500);
-        const vidBody = (await vidRes.json()) as { error: string };
-        expect(vidBody.error).toContain("timed out");
-        expect(extractCalls).toEqual([false]);
-        expect(downloadCalls).toBe(0);
+        try {
+          const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/anonTimeout1"));
+          expect(vidRes.status).toBe(500);
+          const vidBody = (await vidRes.json()) as { error: string };
+          expect(vidBody.error).toContain("timed out");
+          expect(extractCalls).toEqual([false]);
+          expect(downloadCalls).toBe(0);
 
-        const dashRes = await app.fetch(
-          new Request("http://127.0.0.1:8787/api/manifest/dash/id/anonTimeout1"),
-        );
-        expect(dashRes.status).toBe(500);
-        expect(extractCalls).toEqual([false, false]);
-        expect(downloadCalls).toBe(0);
-
-        app.stop();
+          const dashRes = await app.fetch(
+            new Request("http://127.0.0.1:8787/api/manifest/dash/id/anonTimeout1"),
+          );
+          expect(dashRes.status).toBe(500);
+          expect(extractCalls).toEqual([false, false]);
+          expect(downloadCalls).toBe(0);
+        } finally {
+          app.stop();
+        }
       }
 
       // Subcase B: Tier 2 timeout (after Tier 1 bot_check) must also skip Tier 3
@@ -266,14 +268,16 @@ describe("tier escalation", () => {
           },
         });
 
-        const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/tier2Time01"));
-        expect(res.status).toBe(500);
-        const body = (await res.json()) as { error: string };
-        expect(body.error).toContain("timed out");
-        expect(extractCalls).toEqual([false, true]);
-        expect(downloadCalls).toBe(0);
-
-        app.stop();
+        try {
+          const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/tier2Time01"));
+          expect(res.status).toBe(500);
+          const body = (await res.json()) as { error: string };
+          expect(body.error).toContain("timed out");
+          expect(extractCalls).toEqual([false, true]);
+          expect(downloadCalls).toBe(0);
+        } finally {
+          app.stop();
+        }
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
