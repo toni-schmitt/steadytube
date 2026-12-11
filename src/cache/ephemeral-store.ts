@@ -660,7 +660,6 @@ export class EphemeralStore {
   private scanExistingFiles(): void {
     const { discoveredEntries, failedUnlinkEntries, completed } = performDiskScan({
       resolvedBaseDir: this.resolvedBaseDir,
-      canCleanStaging: true,
       ttlMs: this.ttlMs,
       retiredPaths: this.retiredPaths,
       makeKey: (videoId, formatId) => this.makeKey(videoId, formatId),
