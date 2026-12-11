@@ -306,13 +306,18 @@ describe("container-probe against remote googlevideo ranges", () => {
     // The same holds for the body length: a sidx that ends past the end of the body is rejected.
     expect(await probeRemoteDashRanges(url, "video/mp4", answer(file.subarray(0, 300), { status: 200 }))).toBeNull();
 
-    // A 200 body of `length` bytes (Infinity for one that does not end), handed out in 4096-byte
-    // chunks only when read. It starts with the ftyp and moov above and a sidx whose last byte
-    // is at offset `indexEnd`, and records the bytes handed out and whether it was released.
-    const chunkedAnswer = (length: number, indexEnd: number) => {
-      const sidxHeader = makeMp4Box("sidx", 4);
-      new DataView(sidxHeader.buffer).setUint32(0, indexEnd - 236 + 1, false);
-      const head = concatBytes(file.subarray(0, 236), sidxHeader);
+    // The ftyp and moov above, then a sidx header at `sidxStart` whose last byte is at offset
+    // `indexEnd`, with a free box filling the space before it.
+    const headWithSidx = (sidxStart: number, indexEnd: number) => {
+      const free = sidxStart > 236 ? [makeMp4Box("free", sidxStart - 236 - 8)] : [];
+      const sidxHeader = makeMp4Box("sidx", 0);
+      new DataView(sidxHeader.buffer).setUint32(0, indexEnd - sidxStart + 1, false);
+      return concatBytes(file.subarray(0, 236), ...free, sidxHeader);
+    };
+    // A 200 body of `length` bytes (Infinity for one that does not end) that starts with `head`
+    // and is zero after it. It is handed out only when read, in 4096-byte chunks up to 16 KiB and
+    // single bytes after that, and records the bytes handed out and whether it was released.
+    const chunkedAnswer = (length: number, head: Uint8Array) => {
       const state = { sentBytes: 0, released: false };
       const body = new ReadableStream<Uint8Array>(
         {
@@ -321,8 +326,9 @@ describe("container-probe against remote googlevideo ranges", () => {
               controller.close();
               return;
             }
-            const chunk = new Uint8Array(Math.min(4096, length - state.sentBytes));
-            if (state.sentBytes === 0) chunk.set(head);
+            const chunkSize = state.sentBytes < 16384 ? 4096 : 1;
+            const chunk = new Uint8Array(Math.min(chunkSize, length - state.sentBytes));
+            chunk.set(head.subarray(state.sentBytes, state.sentBytes + chunk.byteLength));
             state.sentBytes += chunk.byteLength;
             controller.enqueue(chunk);
           },
@@ -334,10 +340,10 @@ describe("container-probe against remote googlevideo ranges", () => {
       );
       return { state, answer: answer(body, { status: 200 }) };
     };
-    // A body that does not end is read to one byte past 16 KiB, five chunks, and then released.
-    // Its size stays unknown, so the index may run past the probed bytes, and only ranges inside
-    // the first 16 KiB get a hash: this index ends at byte 16384, the first byte after them.
-    const endless = chunkedAnswer(Infinity, 16384);
+    // A body that does not end is read to one byte past 16 KiB and then released. Its size
+    // stays unknown, so the index may run past the probed bytes, and only ranges inside the
+    // first 16 KiB get a hash: this index ends at byte 16384, the first byte after them.
+    const endless = chunkedAnswer(Infinity, headWithSidx(236, 16384));
     expect(await probeRemoteDashRanges(url, "video/mp4", endless.answer)).toEqual({
       init: "0-235",
       index: "236-16384",
@@ -347,11 +353,19 @@ describe("container-probe against remote googlevideo ranges", () => {
       indexEnd: 16384,
       initHash: ranges.initHash,
     });
-    expect(endless.state).toEqual({ sentBytes: 5 * 4096, released: true });
+    expect(endless.state).toEqual({ sentBytes: 16385, released: true });
     // The 16,385 bytes read are not taken as the file size either.
-    expect(await probeRemoteDashRanges(url, "video/mp4", chunkedAnswer(Infinity, 16385).answer)).not.toBeNull();
+    const pastReadBytes = chunkedAnswer(Infinity, headWithSidx(236, 16385));
+    expect(await probeRemoteDashRanges(url, "video/mp4", pastReadBytes.answer)).not.toBeNull();
     // A body that ends at 16 KiB is the whole file, which this index overruns.
-    expect(await probeRemoteDashRanges(url, "video/mp4", chunkedAnswer(16384, 16384).answer)).toBeNull();
+    const overrun = chunkedAnswer(16384, headWithSidx(236, 16384));
+    expect(await probeRemoteDashRanges(url, "video/mp4", overrun.answer)).toBeNull();
+    // The byte read past 16 KiB only tells that the body goes on; the boxes are parsed from the
+    // first 16 KiB alone, so a sidx header has to end inside them to be found.
+    const lastHeader = chunkedAnswer(Infinity, headWithSidx(16376, 16500));
+    expect(await probeRemoteDashRanges(url, "video/mp4", lastHeader.answer)).not.toBeNull();
+    const headerPastPrefix = chunkedAnswer(Infinity, headWithSidx(16377, 16500));
+    expect(await probeRemoteDashRanges(url, "video/mp4", headerPastPrefix.answer)).toBeNull();
 
     // Any status other than 200 and 206, or a compressed 200, is released without being parsed.
     const refused: ResponseInit[] = [{ status: 403 }, { status: 200, headers: { "Content-Encoding": "gzip" } }];
