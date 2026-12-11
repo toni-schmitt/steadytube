@@ -9,7 +9,7 @@ const typedUploads = (type: string, channelSuffix: string) => `UU${type}${channe
 
 function makeHistory() {
   const config = { cacheDir: "/nonexistent", rss: { maxConcurrentUpstream: 8 } };
-  return new FeedFamilyHistory(config as any, noopLogger, false, () => true);
+  return new FeedFamilyHistory(config as any, noopLogger, false);
 }
 
 afterEach(() => setSystemTime());

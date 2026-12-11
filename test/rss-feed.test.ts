@@ -206,7 +206,7 @@ describe("RSS feed proxy", () => {
     }
   });
 
-  test("RSS feed families persistence coordinates with cache lock, merges on write, and writes mode 0600", async () => {
+  test("a second app on the same cache directory is refused, and feed families merge on write with mode 0600", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-lock-"));
     try {
       const makeApp = () =>
@@ -223,30 +223,23 @@ describe("RSS feed proxy", () => {
         });
 
       const primary = makeApp();
-      const standby = makeApp();
       expect(primary.ephemeralStore.hasExclusiveLock()).toBe(true);
-      expect(standby.ephemeralStore.hasExclusiveLock()).toBe(false);
+      // A second app would write the shared feed history file without owning the directory.
+      expect(makeApp).toThrow(`Could not lock cache directory "${tmpDir}"`);
 
       expect((await primary.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULFprimary001"))).status).toBe(200);
-      expect((await standby.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULFstandby001"))).status).toBe(200);
 
       // Primary stops and writes rss-families.json with 0600 permissions.
       primary.stop();
+      await primary.awaitShutdown();
       const familiesPath = path.join(tmpDir, "rss-families.json");
       expect(fs.existsSync(familiesPath)).toBe(true);
       expect(fs.statSync(familiesPath).mode & 0o777).toBe(0o600);
 
-      // Standby without lock must NOT overwrite primary's saved feed history on shutdown.
-      standby.stop();
-      const afterStandby = JSON.parse(fs.readFileSync(familiesPath, "utf8")) as {
-        families: Record<string, Array<{ id: string }>>;
-      };
-      expect((afterStandby.families["UULF"] ?? []).map((e) => e.id)).toEqual(["UULFprimary001"]);
-
       // A new owner merges with existing disk entries rather than dropping prior history.
       const nextOwner = makeApp();
       expect(nextOwner.ephemeralStore.hasExclusiveLock()).toBe(true);
-      // Simulate an entry added to disk before nextOwner flushes (e.g. takeover reconciliation).
+      // An entry written to disk after nextOwner loaded the file, before it flushes.
       const onDisk = JSON.parse(fs.readFileSync(familiesPath, "utf8")) as {
         version: 1;
         families: Record<string, Array<{ id: string; requestedAt: number; slowMs?: number }>>;
@@ -256,6 +249,7 @@ describe("RSS feed proxy", () => {
 
       expect((await nextOwner.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULFnextown001"))).status).toBe(200);
       nextOwner.stop();
+      await nextOwner.awaitShutdown();
 
       const merged = JSON.parse(fs.readFileSync(familiesPath, "utf8")) as {
         families: Record<string, Array<{ id: string; slowMs?: number }>>;
@@ -276,7 +270,7 @@ describe("RSS feed proxy", () => {
     try {
       const debugMessages: string[] = [];
       const logger = { ...noopLogger, debug: (msg: string) => { debugMessages.push(msg); } };
-      const history = new FeedFamilyHistory(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), logger, true, () => true);
+      const history = new FeedFamilyHistory(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), logger, true);
       history.prefetchFeedFamily("playlist", "UULFretry0001");
 
       // A directory at the target path makes the rename fail, so the debounced flush cannot write.

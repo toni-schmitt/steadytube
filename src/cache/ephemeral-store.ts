@@ -48,6 +48,7 @@ export interface EphemeralFileEntry {
 }
 
 const CACHE_MARKER_FILENAME = ".steadytube.cache-v1";
+const LOCK_RETRY_INTERVAL_MS = 100;
 
 // Keys and on-disk names share this form, so the start-up scan maps each file back to its key
 function sanitizeKeyPart(input: string): string {
@@ -95,7 +96,6 @@ export class EphemeralStore {
   private readonly cleanupLock: CacheDirLock;
   private initialized = false;
   private closed = false;
-  private periodicCleanupIntervalMs: number | null = null;
   private cleanupTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -199,14 +199,44 @@ export class EphemeralStore {
     return this.closed;
   }
 
+  /** Takes the cache directory lock if needed, then scans the files already on disk. */
   initialize(): void {
     if (this.initialized || this.closed) return;
+    this.acquireLock();
     this.initialized = true;
     this.scanExistingFiles();
   }
 
+  /**
+   * Takes the cache directory lock, trying again for up to `waitMs`, and throws an error that names
+   * the directory when another store or process still holds it. A second instance on the same
+   * directory is refused: running it without the lock let it serve files the owner had replaced.
+   */
+  acquireLock(waitMs = 0): void {
+    const deadline = Date.now() + waitMs;
+    let result = this.cleanupLock.tryAcquire();
+    while (result === "failed") {
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `Could not lock cache directory "${this.resolvedBaseDir}": another SteadyTube instance is using it. Stop that instance, or point cacheDir (config.json) or STEADYTUBE_CACHE_DIR at another directory.`,
+        );
+      }
+      Bun.sleepSync(LOCK_RETRY_INTERVAL_MS);
+      result = this.cleanupLock.tryAcquire();
+    }
+    // The default cacheDir is adopted unmarked; its marker is written once this store owns it.
+    if (result !== "acquired" || !this.adoptUnmarked) return;
+    try {
+      this.ensureCacheMarker();
+    } catch (err) {
+      this.logger.warn("Failed to write SteadyTube cache marker in default cacheDir", {
+        markerPath: path.join(this.resolvedBaseDir, CACHE_MARKER_FILENAME),
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   startPeriodicCleanup(intervalMs = 5 * 60 * 1000): void {
-    this.periodicCleanupIntervalMs = intervalMs;
     if (this.cleanupTimer || this.closed) return;
     this.cleanupTimer = setInterval(() => {
       this.cleanup();
@@ -235,33 +265,6 @@ export class EphemeralStore {
     this.closed = true;
     this.stopPeriodicCleanup();
     this.cleanupLock.release();
-  }
-
-  private tryAcquireCleanupLock(isInitialScan = false): boolean {
-    if (this.closed) return false;
-    const result = this.cleanupLock.tryAcquire();
-    if (result === "failed") return false;
-    if (result === "acquired") {
-      if (this.adoptUnmarked) {
-        try {
-          this.ensureCacheMarker();
-        } catch (err) {
-          this.logger.warn("Failed to write SteadyTube cache marker in default cacheDir", {
-            markerPath: path.join(this.resolvedBaseDir, CACHE_MARKER_FILENAME),
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-      // Standby takeover after startup: rebuild disk inventory under the newly acquired lock
-      // and ensure periodic cleanup is running BEFORE admitting any new writes.
-      if (!isInitialScan && this.initialized) {
-        this.rescanExistingFilesUnderLock();
-        if (this.periodicCleanupIntervalMs !== null && !this.cleanupTimer && !this.closed) {
-          this.startPeriodicCleanup(this.periodicCleanupIntervalMs);
-        }
-      }
-    }
-    return true;
   }
 
   private assertContainedPath(candidatePath: string): string {
@@ -351,14 +354,11 @@ export class EphemeralStore {
    * Reserve space in the shared disk budget before starting a Tier 3 writer
    * (progressive download, fallback download, or remux). Evicts unpinned
    * completed entries first if needed to fit within `maxCacheBytes`.
-   * Requires exclusive cache-directory ownership so a second daemon cannot
-   * evict or over-subscribe the primary daemon's cache.
+   * Refused before the cache directory lock is taken.
    */
   reserveBytes(key: string, bytes: number): boolean {
     if (this.closed) return false;
-    if (!this.cleanupLock.isOwned() && !this.tryAcquireCleanupLock()) {
-      return false;
-    }
+    if (!this.cleanupLock.isOwned()) return false;
     const needed = Math.max(0, Math.ceil(bytes));
     const existingForKey = this.reservedBytesByKey.get(key) ?? 0;
     const otherReserved = this.getReservedBytes() - existingForKey;
@@ -422,9 +422,7 @@ export class EphemeralStore {
    */
   getAvailableBudgetFor(key: string): number {
     if (this.closed) return 0;
-    if (!this.cleanupLock.isOwned() && !this.tryAcquireCleanupLock()) {
-      return 0;
-    }
+    if (!this.cleanupLock.isOwned()) return 0;
     const existingForKey = this.reservedBytesByKey.get(key) ?? 0;
     const otherReserved = this.getReservedBytes() - existingForKey;
     let pinnedBytes = this.getRetiredBytes();
@@ -659,30 +657,9 @@ export class EphemeralStore {
   }
 
   private scanExistingFiles(): void {
-    const canCleanStaging = this.tryAcquireCleanupLock(true);
-    if (!canCleanStaging) {
-      this.logger.warn("Another SteadyTube instance owns cacheDir; running read-only without evicting or cleaning staging files", {
-        baseDir: this.resolvedBaseDir,
-      });
-    }
-    this.performDiskScan(canCleanStaging, false);
-  }
-
-  private rescanExistingFilesUnderLock(): void {
-    this.performDiskScan(true, true);
-  }
-
-  private performDiskScan(canCleanStaging: boolean, preservePinnedExisting: boolean): void {
-    if (preservePinnedExisting) {
-      for (const key of [...this.entries.keys()]) {
-        if (!this.isPinned(key)) {
-          this.entries.delete(key);
-        }
-      }
-    }
     const { discoveredEntries, failedUnlinkEntries, completed } = performDiskScan({
       resolvedBaseDir: this.resolvedBaseDir,
-      canCleanStaging,
+      canCleanStaging: true,
       ttlMs: this.ttlMs,
       retiredPaths: this.retiredPaths,
       makeKey: (videoId, formatId) => this.makeKey(videoId, formatId),
@@ -692,11 +669,9 @@ export class EphemeralStore {
       this.failedUnlinkEntries.set(entry.filePath, entry);
     }
     for (const entry of discoveredEntries) {
-      if (!preservePinnedExisting || !this.entries.has(entry.key)) {
-        this.entries.set(entry.key, entry);
-      }
+      this.entries.set(entry.key, entry);
     }
-    if (completed && canCleanStaging) {
+    if (completed) {
       this.cleanup();
       this.pruneEmptySubdirs();
     }

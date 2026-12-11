@@ -54,7 +54,6 @@ describe("shutdown", () => {
   test("when awaitShutdown times out during a cold Tier 3 download, the cache lock stays held until the download finishes", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-shutdown-lock-timeout-"));
     let app2: ReturnType<typeof createApp> | undefined;
-    let contester2: EphemeralStore | undefined;
     try {
       const mp4Bytes = makeGlobalSidxMp4Bytes(400);
       const audBytes = makeGlobalSidxMp4Bytes(280);
@@ -99,9 +98,7 @@ describe("shutdown", () => {
       // Short timeout expires while download is still active -> lock MUST STILL BE HELD!
       await app2.awaitShutdown(25);
       expect(fs.existsSync(path.join(lockDir2, ".steadytube.lock"))).toBe(true);
-      contester2 = new EphemeralStore(lockDir2, 10_000, 60_000);
-      expect(contester2.hasExclusiveLock()).toBe(false);
-      contester2.close();
+      expect(() => new EphemeralStore(lockDir2, 10_000, 60_000)).toThrow(`Could not lock cache directory "${lockDir2}"`);
       // Once download settles, lock is released automatically!
       releaseDl2();
       await pendingCold2;
@@ -109,7 +106,6 @@ describe("shutdown", () => {
       expect(fs.existsSync(path.join(lockDir2, ".steadytube.lock"))).toBe(false);
     } finally {
       app2?.stop();
-      contester2?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

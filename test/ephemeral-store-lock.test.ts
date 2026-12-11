@@ -1,12 +1,16 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EphemeralStore } from "../src/cache/ephemeral-store.ts";
+import * as osFlock from "../src/cache/os-flock.ts";
 import { noopLogger } from "../src/logger.ts";
+import { spawnLockHolder } from "./helpers/lock-holder.ts";
 
 // Root ignores directory permissions, so the chmod-based tests cannot make an unlink or a listing fail.
 const isRoot = process.getuid?.() === 0;
+
+const refusal = (dir: string) => `Could not lock cache directory "${dir}"`;
 
 describe("EphemeralStore cache directory scan, lock and ownership", () => {
   test("scanExistingFiles removes orphaned .stage-* dirs and -FragN sidecars on startup", () => {
@@ -54,33 +58,24 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
     }
   });
 
-  test("second EphemeralStore on an active cacheDir does not delete live staging directories", () => {
+  test("a second store on a locked cacheDir is refused and leaves the owner's files alone", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-lock-"));
     try {
       const store1 = new EphemeralStore(tmpDir, 10_000, 60_000);
       const liveStage = path.join(tmpDir, "vidLive", ".stage-live-fixture");
       fs.mkdirSync(liveStage, { recursive: true });
       fs.writeFileSync(path.join(liveStage, "media.mp4"), new Uint8Array(128));
-
-      // Second store while store1 holds lock MUST NOT wipe store1's live staging files
-      // OR evict store1's pinned/live files via cleanup() OR accept Tier 3 reservations.
       const p1 = store1.getPathFor("vidLive", "137", "mp4");
       fs.writeFileSync(p1, new Uint8Array(6000).fill(1));
       store1.register("vidLive", "137", p1, "video/mp4");
-      store1.pin(store1.makeKey("vidLive", "137"));
 
-      const store2 = new EphemeralStore(tmpDir, 1000, 1); // tiny cap & 1ms TTL!
-      expect(store2.hasExclusiveLock()).toBe(false);
+      // A tiny cap and a 1 ms TTL would evict the owner's file if the second store scanned the directory.
+      expect(() => new EphemeralStore(tmpDir, 1000, 1)).toThrow(refusal(tmpDir));
       expect(fs.existsSync(liveStage)).toBe(true);
       expect(fs.existsSync(p1)).toBe(true);
-      expect(store2.cleanup()).toEqual({ removedCount: 0, freedBytes: 0 });
-      expect(store2.reserveBytes("vidOther:137", 100)).toBe(false);
-      expect(store2.getAvailableBudgetFor("vidOther:137")).toBe(0);
-      expect(fs.existsSync(p1)).toBe(true);
-      store2.close();
-      store1.unpin(store1.makeKey("vidLive", "137"));
+      expect(store1.hasExclusiveLock()).toBe(true);
 
-      // After store1 closes and releases lock, a new store cleans orphaned staging dirs
+      // After store1 closes and releases the lock, a new store cleans orphaned staging dirs
       store1.close();
       const store3 = new EphemeralStore(tmpDir, 10_000, 60_000);
       expect(store3.hasExclusiveLock()).toBe(true);
@@ -91,57 +86,74 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
     }
   });
 
-  test("standby takeover rescans files written by primary and terminal shutdown blocks lock reacquisition", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-takeover-"));
+  test("beginShutdown blocks new reservations but keeps the lock until close()", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-shutdown-lock-"));
     try {
-      const primary = new EphemeralStore(tmpDir, 2000, 60_000);
-      expect(primary.hasExclusiveLock()).toBe(true);
+      const store = new EphemeralStore(tmpDir, 2000, 60_000);
+      expect(store.hasExclusiveLock()).toBe(true);
 
-      // Start standby while primary owns lock; arm periodic cleanup on standby too
-      const standby = new EphemeralStore(tmpDir, 2000, 60_000);
-      standby.startPeriodicCleanup(60_000);
-      expect(standby.hasExclusiveLock()).toBe(false);
+      store.beginShutdown();
+      expect(store.isClosed()).toBe(true);
+      expect(store.hasExclusiveLock()).toBe(false);
+      expect(store.reserveBytes("vidAfterClose:137", 100)).toBe(false);
+      expect(store.getAvailableBudgetFor("vidAfterClose:137")).toBe(0);
+      // The lock stays held while disk jobs drain, so another store cannot clean their staging files yet
+      expect(() => new EphemeralStore(tmpDir, 2000, 60_000)).toThrow(refusal(tmpDir));
 
-      // Primary writes an entry AFTER standby finished its initial startup scan
-      const p1 = primary.getPathFor("vidAfterStart", "251", "webm");
-      fs.writeFileSync(p1, new Uint8Array(1500).fill(5));
-      primary.register("vidAfterStart", "251", p1, "audio/webm");
-
-      // Standby cannot take over while primary still holds lock
-      expect(standby.reserveBytes("vidOther:137", 400)).toBe(false);
-
-      // Primary closes cleanly -> standby takes over on next write, rescans disk inventory,
-      // sees the 1500-byte entry (with persisted audio/webm MIME!), and evicts it when reserving 1000
-      primary.close();
-      expect(standby.getAvailableBudgetFor("vidOther:137")).toBe(2000);
-      expect(standby.hasExclusiveLock()).toBe(true);
-      const discovered = standby.get("vidAfterStart", "251");
-      expect(discovered).not.toBeNull();
-      expect(discovered!.mimeType).toBe("audio/webm");
-      expect(standby.getStats().totalBytes).toBe(1500);
-
-      // Reserve 1000 bytes -> standby knows about the 1500-byte entry and evicts it to stay under 2000 cap
-      expect(standby.reserveBytes("vidOther:137", 1000)).toBe(true);
-      expect(fs.existsSync(p1)).toBe(false);
-      standby.releaseReservation("vidOther:137");
-
-      // beginShutdown() blocks new reservations/registrations while keeping the lock held until close()
-      standby.beginShutdown();
-      expect(standby.isClosed()).toBe(true);
-      expect(standby.hasExclusiveLock()).toBe(false);
-      expect(standby.reserveBytes("vidAfterClose:137", 100)).toBe(false);
-      expect(standby.getAvailableBudgetFor("vidAfterClose:137")).toBe(0);
-      // Lockfile is STILL held during drain so another store cannot stomp staging files yet
-      const contester = new EphemeralStore(tmpDir, 2000, 60_000);
-      expect(contester.hasExclusiveLock()).toBe(false);
-      contester.close();
-
-      // Once standby calls close(), lockfile is released and a fresh store can take ownership
-      standby.close();
+      store.close();
       const fresh = new EphemeralStore(tmpDir, 2000, 60_000);
       expect(fresh.hasExclusiveLock()).toBe(true);
       fresh.close();
     } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a store in another process keeps this process out until it exits", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-lock-process-"));
+    const holder = await spawnLockHolder(tmpDir, 60_000);
+    try {
+      expect(() => new EphemeralStore(tmpDir, 10_000, 60_000)).toThrow(refusal(tmpDir));
+      const waiting = new EphemeralStore(tmpDir, 10_000, 60_000, undefined, { deferScan: true });
+      const startedAt = Date.now();
+      expect(() => waiting.acquireLock(300)).toThrow(refusal(tmpDir));
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(300);
+
+      holder.kill();
+      await holder.exited;
+      const store = new EphemeralStore(tmpDir, 10_000, 60_000);
+      expect(store.hasExclusiveLock()).toBe(true);
+      store.close();
+    } finally {
+      holder.kill();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("acquireLock waits for an exiting owner, as a restart does while the old process drains", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-lock-restart-"));
+    const holder = await spawnLockHolder(tmpDir, 300);
+    try {
+      const store = new EphemeralStore(tmpDir, 10_000, 60_000, undefined, { deferScan: true });
+      store.acquireLock(5_000);
+      expect(store.hasExclusiveLock()).toBe(true);
+      store.initialize();
+      store.close();
+    } finally {
+      holder.kill();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses the cache directory where flock cannot be loaded, without a fallback lock", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-lock-no-flock-"));
+    const flock = spyOn(osFlock, "tryOsFlockExNb").mockReturnValue(null);
+    try {
+      expect(() => new EphemeralStore(tmpDir, 10_000, 60_000)).toThrow(`${refusal(tmpDir)}: flock is not available`);
+      expect(fs.existsSync(path.join(tmpDir, ".steadytube.lock"))).toBe(false);
+      expect(fs.existsSync(path.join(tmpDir, ".steadytube.lock.guard"))).toBe(false);
+    } finally {
+      flock.mockRestore();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -202,19 +214,15 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
     }
   });
 
-  test("a second store in the same process cannot take over the cache while the owner is open, even with a forged dead-PID lockfile", () => {
+  test("a second store in the same process is refused while the owner is open, even with a forged dead-PID lockfile", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-flock-theft-"));
     try {
-      // While store1 is open, even forging .steadytube.lock with a dead PID
-      // MUST NOT allow store2 to steal exclusive ownership!
       const lockDir = path.join(tmpDir, "lock-flock");
       const store1 = new EphemeralStore(lockDir, 10_000, 60_000);
       expect(store1.hasExclusiveLock()).toBe(true);
       const lockPath = path.join(lockDir, ".steadytube.lock");
       fs.writeFileSync(lockPath, JSON.stringify({ pid: 99999999, lockId: "forged-dead", ts: 1 }));
-      const store2 = new EphemeralStore(lockDir, 10_000, 60_000);
-      expect(store2.hasExclusiveLock()).toBe(false);
-      store2.close();
+      expect(() => new EphemeralStore(lockDir, 10_000, 60_000)).toThrow(refusal(lockDir));
       store1.close();
       // Once store1 closes, store3 acquires immediately
       const store3 = new EphemeralStore(lockDir, 10_000, 60_000);

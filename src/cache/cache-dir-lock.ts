@@ -2,7 +2,6 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { tryOsFlockExNb } from "./os-flock.ts";
-import { isPidAlive } from "./staging-registry.ts";
 
 const LOCK_FILENAME = ".steadytube.lock";
 const FLOCK_FILENAME = ".steadytube.flock";
@@ -26,6 +25,11 @@ export class CacheDirLock {
     return this.ownsCleanupLock;
   }
 
+  /**
+   * Takes the lock, or returns "failed" while another store in this process or another process
+   * holds it. Throws when the lock file cannot be opened or written, and where flock(2) cannot be
+   * loaded: without it a second instance could not be kept out, so the directory is not used.
+   */
   tryAcquire(): CacheDirLockAcquireResult {
     if (this.ownsCleanupLock) return "already-owned";
     const existingToken = activeStoreLocks.get(this.resolvedBaseDir);
@@ -38,154 +42,42 @@ export class CacheDirLock {
     const tmpPath = `${lockPath}.tmp-${this.lockId}`;
     const payload = JSON.stringify({ pid: process.pid, lockId: this.lockId, ts: Date.now() });
 
-    const finalizeOwnership = (heldFd: number | null): "acquired" => {
-      this.lockFd = heldFd;
-      activeStoreLocks.set(this.resolvedBaseDir, this.lockToken);
-      this.ownsCleanupLock = true;
-      return "acquired";
-    };
-
-    // Primary path (macOS & Linux): kernel-enforced exclusive flock on a never-unlinked inode.
-    // The OS guarantees mutual exclusion across processes and releases instantly on crash/exit,
-    // eliminating stale-lock reclaim races and timer-based guard theft.
-    let openedFlockFd: number | null = null;
-    try {
-      openedFlockFd = fs.openSync(flockPath, "a+");
-      const osLocked = tryOsFlockExNb(openedFlockFd);
-      if (osLocked === false) {
-        fs.closeSync(openedFlockFd);
-        return "failed";
-      }
-      if (osLocked === true) {
-        try {
-          const tmpFd = fs.openSync(tmpPath, "wx");
-          try {
-            fs.writeFileSync(tmpFd, payload);
-          } finally {
-            fs.closeSync(tmpFd);
-          }
-          fs.renameSync(tmpPath, lockPath);
-        } catch {
-          try {
-            if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-          } catch {
-            // Ignore
-          }
-          try {
-            fs.closeSync(openedFlockFd);
-          } catch {
-            // Ignore
-          }
-          return "failed";
-        }
-        return finalizeOwnership(openedFlockFd);
-      }
-      // OS flock unavailable on this platform; close and fall back to serialized guard directory
-      fs.closeSync(openedFlockFd);
-      openedFlockFd = null;
-    } catch {
-      if (openedFlockFd !== null) {
-        try {
-          fs.closeSync(openedFlockFd);
-        } catch {
-          // Ignore
-        }
-      }
+    // A kernel-enforced exclusive flock on a never-unlinked inode: the OS keeps every other open of
+    // the file out, also in this process, and releases the lock when the process exits or crashes.
+    const flockFd = fs.openSync(flockPath, "a+");
+    const osLocked = tryOsFlockExNb(flockFd);
+    if (osLocked === null) {
+      fs.closeSync(flockFd);
+      throw new Error(`Could not lock cache directory "${this.resolvedBaseDir}": flock is not available on this platform`);
+    }
+    if (!osLocked) {
+      fs.closeSync(flockFd);
       return "failed";
     }
 
-    // Fallback path (non-macOS/Linux): serialize BOTH publication and stale reclamation through
-    // one shared guard directory with PID-checked owner metadata.
-    const guardDir = `${lockPath}.guard`;
-    const guardOwnerPath = path.join(guardDir, "owner");
-
-    const isLockFileStale = (): boolean => {
-      try {
-        const raw = fs.readFileSync(lockPath, "utf8");
-        const parsed = JSON.parse(raw) as { pid?: number; lockId?: string };
-        if (typeof parsed.pid === "number" && parsed.pid > 0) {
-          if (parsed.pid !== process.pid && isPidAlive(parsed.pid)) return false;
-          if (parsed.pid === process.pid && activeStoreLocks.has(this.resolvedBaseDir)) return false;
-          return true;
-        }
-      } catch {
-        // Fall through to age check
-      }
-      try {
-        return Date.now() - fs.statSync(lockPath).mtimeMs > 2000;
-      } catch {
-        return false;
-      }
-    };
-
-    const isGuardDirStale = (): boolean => {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(guardOwnerPath, "utf8")) as { pid?: number };
-        if (typeof parsed.pid === "number" && parsed.pid > 0) {
-          return parsed.pid !== process.pid && !isPidAlive(parsed.pid);
-        }
-      } catch {
-        // Owner file missing/unwritten yet: only stale if guard dir aged >5s
-        try {
-          return Date.now() - fs.statSync(guardDir).mtimeMs > 5000;
-        } catch {
-          return false;
-        }
-      }
-      return false;
-    };
-
-    let holdsGuard = false;
+    // The lock file only records the owner for people looking at the directory; the flock excludes.
     try {
+      const tmpFd = fs.openSync(tmpPath, "wx");
       try {
-        fs.mkdirSync(guardDir);
-        holdsGuard = true;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code === "EEXIST" && isGuardDirStale()) {
-          try {
-            if (fs.existsSync(guardOwnerPath)) fs.unlinkSync(guardOwnerPath);
-            fs.rmdirSync(guardDir);
-            fs.mkdirSync(guardDir);
-            holdsGuard = true;
-          } catch {
-            return "failed";
-          }
-        }
-      }
-      if (!holdsGuard) return "failed";
-      fs.writeFileSync(guardOwnerPath, payload);
-
-      if (fs.existsSync(lockPath)) {
-        if (!isLockFileStale()) return "failed";
-        fs.unlinkSync(lockPath);
-      }
-      const fd = fs.openSync(tmpPath, "wx");
-      try {
-        fs.writeFileSync(fd, payload);
+        fs.writeFileSync(tmpFd, payload);
       } finally {
-        fs.closeSync(fd);
+        fs.closeSync(tmpFd);
       }
-      fs.linkSync(tmpPath, lockPath);
-      const verified = JSON.parse(fs.readFileSync(lockPath, "utf8")) as { lockId?: string };
-      if (verified.lockId !== this.lockId) return "failed";
-      return finalizeOwnership(null);
-    } catch {
-      return "failed";
-    } finally {
+      fs.renameSync(tmpPath, lockPath);
+    } catch (err) {
       try {
         if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
       } catch {
         // Ignore
       }
-      if (holdsGuard) {
-        try {
-          if (fs.existsSync(guardOwnerPath)) fs.unlinkSync(guardOwnerPath);
-          fs.rmdirSync(guardDir);
-        } catch {
-          // Ignore
-        }
-      }
+      fs.closeSync(flockFd);
+      throw err;
     }
+
+    this.lockFd = flockFd;
+    activeStoreLocks.set(this.resolvedBaseDir, this.lockToken);
+    this.ownsCleanupLock = true;
+    return "acquired";
   }
 
   release(): void {

@@ -11,6 +11,7 @@ import {
   ROUTER_CONFIG_OVERRIDES,
   ROUTER_INNERTUBE_OPTIONS,
 } from "./helpers/app.ts";
+import { spawnLockHolder } from "./helpers/lock-holder.ts";
 
 let cleanup: Array<() => void> = [];
 
@@ -103,6 +104,39 @@ describe("startServer", () => {
     const running = startServer(serverConfig(0), overrides);
     cleanup.push(() => running.stop());
     expect(initialize).toHaveBeenCalledTimes(1);
+  });
+
+  test("waits for an exiting instance to release the cache lock, as on a restart", async () => {
+    const config = serverConfig(0);
+    const holder = await spawnLockHolder(config.cacheDir, 300);
+    cleanup.push(() => holder.kill());
+
+    const running = startServer(config, overrides);
+    cleanup.push(() => running.stop());
+
+    expect(running.app.ephemeralStore.hasExclusiveLock()).toBe(true);
+    expect((await fetch(`http://127.0.0.1:${running.server.port}/health`)).status).toBe(200);
+  });
+
+  test("refuses a cache directory locked by another instance before binding the port", () => {
+    const config = serverConfig(0);
+    const owner = new EphemeralStore(config.cacheDir, 10_000, 60_000);
+    cleanup.push(() => owner.close());
+    const waits: Array<number | undefined> = [];
+    const acquireLock = EphemeralStore.prototype.acquireLock;
+    // The real wait is a few seconds; the refusal is checked without it.
+    spyOn(EphemeralStore.prototype, "acquireLock").mockImplementation(function (this: EphemeralStore, waitMs?: number) {
+      waits.push(waitMs);
+      acquireLock.call(this, 0);
+    });
+    const serve = spyOn(Bun, "serve");
+    const initialize = spyOn(EphemeralStore.prototype, "initialize");
+
+    expect(() => startServer(config, overrides)).toThrow(`Could not lock cache directory "${config.cacheDir}"`);
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toBeGreaterThanOrEqual(2_000);
+    expect(serve).not.toHaveBeenCalled();
+    expect(initialize).not.toHaveBeenCalled();
   });
 });
 
