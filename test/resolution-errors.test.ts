@@ -32,7 +32,10 @@ afterEach(() => {
   for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe("video resolution errors", () => {
+describe.each([
+  ["video", "/api/v1/videos/resErr00001"],
+  ["dash", "/api/manifest/dash/id/resErr00001"],
+])("%s route resolution errors", (route, requestPath) => {
   test.each<[YtDlpErrorKind | "plain Error", number, LogLine["level"], string]>([
     ["members_only", 403, "warn", "Video requires channel membership or purchase"],
     ["auth_required", 403, "warn", "Video requires authentication"],
@@ -66,19 +69,19 @@ describe("video resolution errors", () => {
     });
 
     try {
-      const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/resErr00001"));
+      const res = await app.fetch(new Request(`http://127.0.0.1:8787${requestPath}`));
 
       expect(res.status).toBe(status);
       expect(res.headers.get("Cache-Control")).toBe("no-store");
       expect(await res.json()).toEqual({ error: "resolution broke" });
-      const resolutionLines = lines.filter((line) => line.meta?.route === "video");
+      const resolutionLines = lines.filter((line) => line.meta?.route === route);
       expect(resolutionLines).toEqual([
         {
           level,
           msg,
           meta: {
             videoId: "resErr00001",
-            route: "video",
+            route,
             kind: kind === "plain Error" ? "unknown" : kind,
             error: "resolution broke",
           },
