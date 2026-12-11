@@ -34,6 +34,7 @@ import {
   type PlaybackUpstreamDeps,
   proxyDirectUpstream,
 } from "./playback-upstream.ts";
+import { handleResolutionError } from "./video.ts";
 
 export { withStallWatchdog } from "./stream-guards.ts";
 
@@ -105,12 +106,16 @@ export class VideoPlaybackRoute {
       if (!VALID_VIDEO_ID_RE.test(videoId)) {
         return Response.json({ error: "Invalid video id" }, { status: 400 });
       }
+      // Every playback URL this server issues carries `fid`. A request without one is refused
+      // before any lookup: resolving a video for a URL the server never issued costs extractions.
+      if (!formatId) {
+        return Response.json({ error: "Missing fid" }, { status: 400 });
+      }
 
       const cachedRecord = this.resolver.getCached(videoId);
       let target = cachedRecord
         ? findStreamTargetInRecord(cachedRecord, formatId, itag, expectedIdentity)
         : null;
-      let resolvedAfterMiss = false;
 
       if (!target && !cachedRecord) {
         const diskResponse = this.serveCompatibleDiskEntry(req, videoId, query);
@@ -118,22 +123,19 @@ export class VideoPlaybackRoute {
 
         try {
           const rec = await this.resolveAfterMiss(req, videoId, origin, query);
-          resolvedAfterMiss = true;
           target = findStreamTargetInRecord(rec, formatId, itag, expectedIdentity);
         } catch (err) {
           if (req.signal.aborted) {
             return new Response(null, { status: 499 });
           }
-          this.logger.warn("Failed to re-resolve video on /videoplayback cache miss", {
-            videoId,
-            error: err instanceof Error ? err.message : String(err),
-          });
+          return handleResolutionError(this.logger, videoId, err, "videoplayback");
         }
       }
 
       if (!target) {
-        // Distinguish a stale/mismatched representation from a missing video so Shaka reloads cleanly
-        if ((cachedRecord || resolvedAfterMiss) && (expectedIdentity || formatId?.startsWith("tier3-"))) {
+        // A record exists but lacks this representation: distinguish a stale/mismatched
+        // representation from a missing format so Shaka reloads cleanly
+        if (expectedIdentity || formatId.startsWith("tier3-")) {
           return new Response("Stream representation changed; reload required", { status: 410 });
         }
         return Response.json({ error: "Stream format not found" }, { status: 404 });
@@ -417,10 +419,15 @@ export class VideoPlaybackRoute {
         ),
         req.signal,
       );
-    } catch {
+    } catch (err) {
       if (req.signal.aborted) {
         return new Response(null, { status: 499 });
       }
+      this.logger.warn("Mid-playback recovery failed", {
+        videoId: current.videoId,
+        formatId: current.formatId,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
 
     if (req.signal.aborted) {

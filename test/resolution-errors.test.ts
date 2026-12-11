@@ -35,6 +35,7 @@ afterEach(() => {
 describe.each([
   ["video", "/api/v1/videos/resErr00001"],
   ["dash", "/api/manifest/dash/id/resErr00001"],
+  ["videoplayback", "/videoplayback?v=resErr00001&fid=137&itag=137"],
 ])("%s route resolution errors", (route, requestPath) => {
   test.each<[YtDlpErrorKind | "plain Error", number, LogLine["level"], string]>([
     ["members_only", 403, "warn", "Video requires channel membership or purchase"],
