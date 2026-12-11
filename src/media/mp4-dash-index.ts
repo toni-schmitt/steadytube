@@ -2,6 +2,35 @@ import fs from "node:fs";
 import type { DashByteRanges } from "./dash-ranges.ts";
 
 /**
+ * Decode the ISO BMFF box header at `offset`, reading no byte at or past `limit`.
+ *
+ * `size` is the declared box size including the header: the 32-bit size field, or the 64-bit
+ * largesize when that field is 1 (then `headerSize` is 16). A 32-bit size of 0 means the box
+ * runs to the end of its file or parent. How to treat that, sizes below `headerSize` and boxes
+ * past their bounds is left to the caller. Returns null only when the header does not fit.
+ */
+export function decodeMp4BoxHeader(
+  buf: Uint8Array,
+  view: DataView,
+  offset: number,
+  limit: number,
+): { type: string; size: number; headerSize: number } | null {
+  if (offset + 8 > limit) return null;
+  const size = view.getUint32(offset, false);
+  const type = String.fromCharCode(
+    buf[offset + 4]!,
+    buf[offset + 5]!,
+    buf[offset + 6]!,
+    buf[offset + 7]!,
+  );
+  if (size !== 1) return { type, size, headerSize: 8 };
+  if (offset + 16 > limit) return null;
+  const hi = view.getUint32(offset + 8, false);
+  const lo = view.getUint32(offset + 12, false);
+  return { type, size: hi * 0x100000000 + lo, headerSize: 16 };
+}
+
+/**
  * Parse ISO BMFF (MP4 / M4A) top-level boxes from the beginning of a DASH stream
  * to extract exact `initRange` (ftyp..moov) and `indexRange` (sidx).
  */
@@ -13,25 +42,10 @@ export function parseMp4DashRanges(buf: Uint8Array): DashByteRanges | null {
   let sidxEnd: number | null = null;
 
   while (offset + 8 <= buf.byteLength) {
-    let size = view.getUint32(offset, false);
-    const type = String.fromCharCode(
-      buf[offset + 4]!,
-      buf[offset + 5]!,
-      buf[offset + 6]!,
-      buf[offset + 7]!,
-    );
-
-    let headerSize = 8;
-    if (size === 1) {
-      if (offset + 16 > buf.byteLength) break;
-      const hi = view.getUint32(offset + 8, false);
-      const lo = view.getUint32(offset + 12, false);
-      size = hi * 0x100000000 + lo;
-      headerSize = 16;
-    } else if (size === 0) {
-      // Extends to EOF
-      break;
-    }
+    const box = decodeMp4BoxHeader(buf, view, offset, buf.byteLength);
+    // A size-1 header cut short, or a box that extends to EOF (size 0), ends the walk.
+    if (!box || box.size === 0) break;
+    const { type, size, headerSize } = box;
 
     if (size < headerSize || !Number.isFinite(size)) break;
 
@@ -122,21 +136,11 @@ export function hasValidGlobalMp4Sidx(filePath: string): boolean {
       }
       const toRead = Math.min(16, fileSize - offset);
       const n = fs.readSync(fd, hdr, 0, toRead, offset);
-      if (n < 8) return false;
-
-      let size = hdrView.getUint32(0, false);
-      const type = String.fromCharCode(hdr[4]!, hdr[5]!, hdr[6]!, hdr[7]!);
-      let headerSize = 8;
-
-      if (size === 1) {
-        if (n < 16) return false;
-        const hi = hdrView.getUint32(8, false);
-        const lo = hdrView.getUint32(12, false);
-        size = hi * 0x100000000 + lo;
-        headerSize = 16;
-      } else if (size === 0) {
-        size = fileSize - offset;
-      }
+      const box = decodeMp4BoxHeader(hdr, hdrView, 0, n);
+      if (!box) return false;
+      const { type, headerSize } = box;
+      // Only a 32-bit size of 0 means "to the end of the file"; a largesize of 0 is invalid.
+      const size = box.size === 0 && headerSize === 8 ? fileSize - offset : box.size;
 
       if (!Number.isFinite(size) || size < headerSize || offset + size > fileSize) {
         return false;
@@ -287,24 +291,11 @@ export function readMp4BoxHeader(
   offset: number,
   limit: number,
 ): { type: string; size: number; headerSize: number; end: number } | null {
-  if (offset + 8 > limit) return null;
-  let size = view.getUint32(offset, false);
-  const type = String.fromCharCode(
-    buf[offset + 4]!,
-    buf[offset + 5]!,
-    buf[offset + 6]!,
-    buf[offset + 7]!,
-  );
-  let headerSize = 8;
-  if (size === 1) {
-    if (offset + 16 > limit) return null;
-    const hi = view.getUint32(offset + 8, false);
-    const lo = view.getUint32(offset + 12, false);
-    size = hi * 0x100000000 + lo;
-    headerSize = 16;
-  } else if (size === 0) {
-    size = limit - offset;
-  }
+  const box = decodeMp4BoxHeader(buf, view, offset, limit);
+  if (!box) return null;
+  const { type, headerSize } = box;
+  // Only a 32-bit size of 0 means "to the end of the parent"; a largesize of 0 is invalid.
+  const size = box.size === 0 && headerSize === 8 ? limit - offset : box.size;
   if (!Number.isFinite(size) || size < headerSize || offset + size > limit) return null;
   return { type, size, headerSize, end: offset + size };
 }
