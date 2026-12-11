@@ -131,14 +131,9 @@ export async function proxyDirectUpstream(
   deps: PlaybackUpstreamDeps,
   req: Request,
   upstreamUrl: string,
-  extraHeaders: Record<string, string>,
-  fallbackMime: string,
-  tier: number,
 ): Promise<Response> {
   const outboundRange = getEffectiveOutboundRange(req);
-  const headers = new Headers(extraHeaders);
-  headers.delete("range");
-  headers.delete("if-range");
+  const headers = new Headers();
   headers.set("Accept-Encoding", "identity");
   if (outboundRange) headers.set("Range", outboundRange);
 
@@ -164,11 +159,11 @@ export async function proxyDirectUpstream(
     }
 
     const outHeaders = new Headers();
-    outHeaders.set("Content-Type", upstream.headers.get("content-type") || fallbackMime);
+    outHeaders.set("Content-Type", upstream.headers.get("content-type") || "video/mp4");
     outHeaders.set("Accept-Ranges", upstream.headers.get("accept-ranges") || "bytes");
     const cr = upstream.headers.get("content-range");
     if (cr) outHeaders.set("Content-Range", cr);
-    outHeaders.set("X-SteadyTube-Tier", String(tier));
+    outHeaders.set("X-SteadyTube-Tier", "1");
 
     if (upstream.status === 416) {
       await upstream.body?.cancel().catch(() => {});

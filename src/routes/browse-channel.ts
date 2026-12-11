@@ -49,6 +49,14 @@ function channelIdentity(channel: any, resolvedId: string): ChannelIdentity {
   };
 }
 
+/** The answer for a channel tab with nothing to list, in the shape that tab's items take. */
+function emptyTabResponse(tab: string, isPlaylistTab: boolean): Response {
+  if (tab === "search") return Response.json([]);
+  if (isPlaylistTab) return Response.json({ playlists: [], continuation: null });
+  if (tab === "community" || tab === "posts") return Response.json({ comments: [], continuation: null });
+  return Response.json({ videos: [], continuation: null });
+}
+
 interface ChannelTabContinuation {
   kind: "videos" | "playlists";
   channelId: string;
@@ -137,7 +145,7 @@ export class ChannelRoutes {
       }
 
       if (tab === "community" || tab === "posts") {
-        return Response.json({ comments: [], continuation: null });
+        return emptyTabResponse(tab, isPlaylistTab);
       }
 
       if (tab === "search") {
@@ -170,13 +178,7 @@ export class ChannelRoutes {
       this.logger.warn("Channel tab fetch failed", { channelIdOrHandle, tab, error: msg });
       if (/does not have|no videos|not found/i.test(msg)) {
         // youtubei.js throws "Search tab not found" for a channel without a search tab.
-        return Response.json(
-          tab === "search"
-            ? []
-            : tab === "playlists" || tab === "releases" || tab === "podcasts" || tab === "courses"
-              ? { playlists: [], continuation: null }
-              : { videos: [], continuation: null },
-        );
+        return emptyTabResponse(tab, isPlaylistTab);
       }
       return Response.json({ error: msg }, { status: 500 });
     }
@@ -195,15 +197,7 @@ export class ChannelRoutes {
       state!.tab === tab &&
       (state!.channelId === channelIdOrHandle || state!.channelParam === channelIdOrHandle);
     if (!state || !matchesOwner) {
-      return Response.json(
-        tab === "search"
-          ? []
-          : isPlaylistTab
-            ? { playlists: [], continuation: null }
-            : tab === "community" || tab === "posts"
-              ? { comments: [], continuation: null }
-              : { videos: [], continuation: null },
-      );
+      return emptyTabResponse(tab, isPlaylistTab);
     }
     const nextFeed = await state.feed.getContinuation();
     const nextToken = nextFeed?.has_continuation
