@@ -173,10 +173,10 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
     }
   });
 
-  test("OS flock blocks lock theft even when the lockfile is forged with a dead PID", () => {
+  test("a second store in the same process cannot take over the cache while the owner is open, even with a forged dead-PID lockfile", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-flock-theft-"));
     try {
-      // While store1 holds OS flock, even deleting/forging .steadytube.lock with a dead PID
+      // While store1 is open, even forging .steadytube.lock with a dead PID
       // MUST NOT allow store2 to steal exclusive ownership!
       const lockDir = path.join(tmpDir, "lock-flock");
       const store1 = new EphemeralStore(lockDir, 10_000, 60_000);
@@ -187,7 +187,7 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       expect(store2.hasExclusiveLock()).toBe(false);
       store2.close();
       store1.close();
-      // Once store1 closes its flock FD, store3 acquires immediately
+      // Once store1 closes, store3 acquires immediately
       const store3 = new EphemeralStore(lockDir, 10_000, 60_000);
       expect(store3.hasExclusiveLock()).toBe(true);
       store3.close();
