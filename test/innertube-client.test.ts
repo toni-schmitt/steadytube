@@ -154,7 +154,7 @@ describe("createGuardedInnertubeFetch", () => {
     expect(capturedInnertubeAllowedHost!("evil.example.com")).toBe(false);
   });
 
-  test("a Request's Cookie header is removed and its already-aborted signal reaches the wrapped fetch as aborted", async () => {
+  test("a Request's Cookie header is removed, and the wrapped fetch sees an aborted signal when the Request was already aborted", async () => {
     let seenAborted = false;
     let seenCookie: string | null = "unset";
     const wrapped = createGuardedInnertubeFetch(async (_input, init) => {
