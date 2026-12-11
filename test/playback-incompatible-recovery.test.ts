@@ -10,8 +10,9 @@ import { makeMockInnertube, makeTestConfig } from "./helpers/app.ts";
 import { makeMp4StreamBytes } from "./helpers/media-bytes.ts";
 
 describe("Mid-playback recovery state machine", () => {
-  test("isolates concurrent recoveries across incompatible representations and prevents active progressive relabeling", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-r3-c1-c2-"));
+  test("an in-flight recovery for an old representation does not leak its result to a concurrent recovery for a newer one", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-recovery-leak-"));
+    let appA: ReturnType<typeof createApp> | undefined;
     try {
       const mp4Old = makeMp4StreamBytes(600); // layout 0-231_232-303, len 912
       const mp4New = makeMp4StreamBytes(800); // layout 0-231_232-303, len 1112
@@ -20,7 +21,6 @@ describe("Mid-playback recovery state machine", () => {
       let oldRecoveryStarted!: () => void;
       const oldStartedPromise = new Promise<void>((r) => { oldRecoveryStarted = r; });
 
-      // Part A (C1): Old recovery in flight MUST NOT leak its result to a concurrent recovery for a newer representation
       const ytDlpA: YtDlpRunner = {
         async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
@@ -78,7 +78,7 @@ describe("Mid-playback recovery state machine", () => {
 
       const cfgA = makeTestConfig(tmpDir, { authEnabled: true });
       cfgA.playback.ephemeralBuffer.enabled = false;
-      const appA = createApp(cfgA, {
+      appA = createApp(cfgA, {
         logger: noopLogger,
         ytDlp: ytDlpA,
         innertube: makeMockInnertube(),
@@ -113,9 +113,18 @@ describe("Mid-playback recovery state machine", () => {
       expect(oldRes.headers.get("content-range")).toBe(`bytes 0-49/${mp4Old.byteLength}`);
       expect(newRes.status).toBe(206);
       expect(newRes.headers.get("content-range")).toBe(`bytes 0-49/${mp4New.byteLength}`);
-      appA.stop();
+    } finally {
+      appA?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 
-      // Part B (C2): Active progressive download for layout A MUST NOT be reused or relabeled under layout B
+  test("an active progressive download for one DASH layout is not reused or relabeled under another layout", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-progressive-relabel-"));
+    let appB: ReturnType<typeof createApp> | undefined;
+    try {
+      const mp4Old = makeMp4StreamBytes(600);
+
       let layoutBActive = false;
       const dynInnertubeB = {
         async getClient() {
@@ -187,7 +196,7 @@ describe("Mid-playback recovery state machine", () => {
         },
       };
 
-      const appB = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+      appB = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
         logger: noopLogger,
         ytDlp: ytDlpB,
         innertube: dynInnertubeB,
@@ -210,20 +219,18 @@ describe("Mid-playback recovery state machine", () => {
       expect(resLayoutB.status).toBe(503);
       const targetB = appB.resolver.getStreamTarget("abc123XYZ99", "137", 137);
       expect(targetB?.kind).toBe("remote");
-      appB.stop();
     } finally {
+      appB?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
-  test("guards far-seek cache misses, refreshes manifest after incompatible recovery exhaustion, and requires complete DASH pairs for MPD", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-r3-m5-m6-m9-"));
+  test("a far-seek cache miss beyond 64 MiB never starts a cold Tier 3 download", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-far-seek-miss-"));
+    let appM5: ReturnType<typeof createApp> | undefined;
     try {
-      const mp4Bytes = makeMp4StreamBytes(600);
-
-      // Part A (M5): Cache miss with Range > 64 MiB must NEVER invoke cold Tier 3 download
       let coldDownloads = 0;
-      const appM5 = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+      appM5 = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
         logger: noopLogger,
         innertube: makeMockInnertube(),
         ytDlp: {
@@ -243,9 +250,18 @@ describe("Mid-playback recovery state machine", () => {
       );
       expect(farMiss.status).not.toBe(206);
       expect(coldDownloads).toBe(0);
-      appM5.stop();
+    } finally {
+      appM5?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 
-      // Part B (M6): Incompatible recovery exhaustion marks record for metadata refresh so reload gets new layout
+  test("after recovery runs out of compatible targets, reloading the manifest returns the new DASH layout", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-recovery-exhausted-"));
+    let appM6: ReturnType<typeof createApp> | undefined;
+    try {
+      const mp4Bytes = makeMp4StreamBytes(600);
+
       let layoutPhase = 1;
       const dynIt = {
         async getClient() {
@@ -317,7 +333,7 @@ describe("Mid-playback recovery state machine", () => {
 
       const cfgM6 = makeTestConfig(tmpDir, { authEnabled: true });
       cfgM6.playback.ephemeralBuffer.enabled = false;
-      const appM6 = createApp(cfgM6, {
+      appM6 = createApp(cfgM6, {
         logger: noopLogger,
         ytDlp: ytDlpM6,
         innertube: dynIt,
@@ -335,9 +351,18 @@ describe("Mid-playback recovery state machine", () => {
       // Fresh MPD request MUST return the NEW layout instead of reissuing the stale broken manifest!
       const mpd2 = await (await appM6.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/abc123XYZ99"))).text();
       expect(mpd2).toContain("layout=0-199_200-271");
-      appM6.stop();
+    } finally {
+      appM6?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 
-      // Part C (M9): Audio-only Tier 1 MUST NOT stop DASH MPD escalation -> escalates to Tier 2 for video+audio pair!
+  test("an audio-only Tier 1 result escalates the DASH manifest to Tier 2 for a complete video and audio pair", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-mpd-pair-"));
+    let appM9: ReturnType<typeof createApp> | undefined;
+    try {
+      const mp4Bytes = makeMp4StreamBytes(600);
+
       const tierCalls: boolean[] = [];
       const ytDlpM9: YtDlpRunner = {
         async isBgutilAvailable() { return false; },
@@ -399,7 +424,7 @@ describe("Mid-playback recovery state machine", () => {
         reset() {},
       } as unknown as AnonymousInnertubeProvider;
 
-      const appM9 = createApp(makeTestConfig(tmpDir, { authEnabled: true }), {
+      appM9 = createApp(makeTestConfig(tmpDir, { authEnabled: true }), {
         logger: noopLogger,
         ytDlp: ytDlpM9,
         innertube: itM9,
@@ -410,8 +435,8 @@ describe("Mid-playback recovery state machine", () => {
       expect(mpdXml).toContain('mimeType="video/mp4"');
       expect(mpdXml).toContain('mimeType="audio/mp4"');
       expect(tierCalls).toEqual([false, true]);
-      appM9.stop();
     } finally {
+      appM9?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

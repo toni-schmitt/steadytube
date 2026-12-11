@@ -83,16 +83,12 @@ describe("Mid-playback recovery state machine", () => {
     }
   });
 
-  test("rejects same-length recovery target with different DASH layout and prevents delayed recovery from overwriting newer manifest", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rec-layout-"));
+  test("a request whose recovery finds a same-length target with different DASH ranges gets 503, and the original Tier 1 target stays cached", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-layout-shift-"));
+    let appA: ReturnType<typeof createApp> | undefined;
     try {
       const mp4Bytes = makeMp4StreamBytes(600);
-      let callCount = 0;
-      let releaseDelayedTier2!: () => void;
-      let tier2Started!: () => void;
-      const tier2StartedPromise = new Promise<void>((r) => { tier2Started = r; });
 
-      // Part A: Same-length recovery target with DIFFERENT init/index ranges is rejected
       let currentInitEnd = 231;
       let currentIndexStart = 232;
       let currentIndexEnd = 303;
@@ -156,7 +152,7 @@ describe("Mid-playback recovery state machine", () => {
 
       const cfgA = makeTestConfig(tmpDir, { authEnabled: true });
       cfgA.playback.ephemeralBuffer.enabled = false;
-      const appA = createApp(cfgA, {
+      appA = createApp(cfgA, {
         logger: noopLogger,
         ytDlp: mockYtDlpA,
         innertube: dynamicInnertube,
@@ -171,9 +167,22 @@ describe("Mid-playback recovery state machine", () => {
       const tA = appA.resolver.getStreamTarget("abc123XYZ99", "137", 137);
       expect(tA?.kind).toBe("remote");
       if (tA?.kind === "remote") expect(tA.url).toContain("tier1");
-      appA.stop();
+    } finally {
+      appA?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 
-      // Part B: Delayed recovery finishes AFTER a new manifest replaces the cache -> MUST NOT overwrite new manifest!
+  test("a delayed recovery that finishes after a newer manifest is cached does not overwrite its target", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-delayed-recovery-"));
+    let appB: ReturnType<typeof createApp> | undefined;
+    try {
+      const mp4Bytes = makeMp4StreamBytes(600);
+      let callCount = 0;
+      let releaseDelayedTier2!: () => void;
+      let tier2Started!: () => void;
+      const tier2StartedPromise = new Promise<void>((r) => { tier2Started = r; });
+
       const mockYtDlpB: YtDlpRunner = {
         async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
@@ -230,7 +239,7 @@ describe("Mid-playback recovery state machine", () => {
         async downloadFormat() { throw new Error("unused"); },
       };
 
-      const appB = createApp(makeTestConfig(tmpDir, { authEnabled: true }), {
+      appB = createApp(makeTestConfig(tmpDir, { authEnabled: true }), {
         logger: noopLogger,
         ytDlp: mockYtDlpB,
         innertube: makeMockInnertube(),
@@ -268,8 +277,8 @@ describe("Mid-playback recovery state machine", () => {
         expect(liveTarget.url).toContain("new-manifest");
         expect(liveTarget.clen).toBe(mp4Bytes.byteLength + 500);
       }
-      appB.stop();
     } finally {
+      appB?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
