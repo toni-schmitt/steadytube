@@ -22,11 +22,7 @@ import {
 import { VALID_VIDEO_ID_RE } from "../media/ytdlp.ts";
 import { raceWithAbort } from "../net/abort.ts";
 import { ipv4FetchRaw, type FetchLike } from "../net/ipv4-fetch.ts";
-import {
-  classifyRequestedRange,
-  getEffectiveOutboundRange,
-  validateUpstreamSegmentResponse,
-} from "./playback-range.ts";
+import { classifyRequestedRange, getEffectiveOutboundRange } from "./playback-range.ts";
 import {
   ALLOWED_GOOGLEVIDEO_HOST,
   buildStreamResponse,
@@ -309,10 +305,14 @@ export class VideoPlaybackRoute {
     const outboundRange = getEffectiveOutboundRange(req);
     for (let attempt = 0; attempt < MAX_RECOVERY_ATTEMPTS; attempt++) {
       try {
-        const res = await fetchUpstreamSegment(this.upstreamDeps(), req, current, outboundRange);
+        const { res, validation } = await fetchUpstreamSegment(
+          this.upstreamDeps(),
+          req,
+          current,
+          outboundRange,
+          expectedIdentity?.clen || current.clen,
+        );
         if (res.status === 200 || res.status === 206 || res.status === 416) {
-          const expectedTotal = expectedIdentity?.clen || current.clen || 0;
-          const validation = validateUpstreamSegmentResponse(outboundRange, res, expectedTotal);
           if (!validation.ok) {
             await res.body?.cancel().catch(() => {});
             if (validation.reason === "layout_mismatch") {
