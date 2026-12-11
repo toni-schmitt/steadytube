@@ -42,6 +42,7 @@ export async function fetchUpstreamSegment(
 ): Promise<{ res: Response; validation: UpstreamValidationResult }> {
   const fetchRange = (range: string | null, signal: AbortSignal) => {
     const headers = new Headers(target.httpHeaders);
+    // Discard extractor ranges and validators so only the range selected for this request is sent.
     headers.delete("range");
     headers.delete("if-range");
     headers.set("Accept-Encoding", "identity");
