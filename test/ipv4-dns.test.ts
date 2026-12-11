@@ -210,6 +210,7 @@ describe("IPv4 address selection and rotation", () => {
             signal: abortCtrl.signal,
           }),
         ).rejects.toMatchObject({ name: "AbortError" });
+        expect(abortCtrl.signal.aborted).toBe(true);
       } finally {
         clearTimeout(abortTimer);
       }
