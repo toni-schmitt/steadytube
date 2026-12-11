@@ -186,8 +186,8 @@ export async function startProgressiveDownload(
     }
 
     // Ahead of the budget checks: the resolver drops the cached record only for a
-    // SizeMismatchError, and an oversize also exceeds maxBytes when the shared budget had no room
-    // beyond the expected size
+    // SizeMismatchError, and on a full cache the shared budget has no room beyond the expected
+    // size, so every oversize also fails onStagingBytes
     if (opts.expectedSize > 0 && fileSize > opts.expectedSize) {
       const mismatchErr = new Error(
         `Tier 3 progressive download exceeded expected size (${fileSize} > ${opts.expectedSize})`,

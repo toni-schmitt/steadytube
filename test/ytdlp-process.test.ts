@@ -64,8 +64,8 @@ describe("yt-dlp download subprocesses", () => {
     }
   });
 
-  // maxBytes equals the expected size when the shared budget has no room beyond it, so these
-  // oversizes exceed both limits
+  // On a full cache the shared budget has no room beyond the expected size, so each of these
+  // oversizes also fails onStagingBytes
   test("startProgressiveDownload fails with SizeMismatchError when a poll sees more bytes than expected", async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-over-expected-"));
     try {
@@ -76,7 +76,13 @@ describe("yt-dlp download subprocesses", () => {
         "dQw4w9WgXcQ",
         "313",
         path.join(tmpRoot, "over-expected.webm"),
-        { useAuth: false, mimeType: "video/webm", expectedSize: 1000, maxBytes: 1000 },
+        {
+          useAuth: false,
+          mimeType: "video/webm",
+          expectedSize: 1000,
+          maxBytes: 10_000,
+          onStagingBytes: (bytes) => bytes <= 1000,
+        },
       );
       await expect(handle.done).rejects.toMatchObject({ name: "SizeMismatchError" });
       expect(handle.getStatus()).toBe("failed");
@@ -93,7 +99,13 @@ describe("yt-dlp download subprocesses", () => {
         "dQw4w9WgXcQ",
         "313",
         path.join(tmpRoot, "long-exit.webm"),
-        { useAuth: false, mimeType: "video/webm", expectedSize: 1000, maxBytes: 1000 },
+        {
+          useAuth: false,
+          mimeType: "video/webm",
+          expectedSize: 1000,
+          maxBytes: 10_000,
+          onStagingBytes: (bytes) => bytes <= 1000,
+        },
       );
       await expect(handle.done).rejects.toMatchObject({ name: "SizeMismatchError" });
     } finally {
