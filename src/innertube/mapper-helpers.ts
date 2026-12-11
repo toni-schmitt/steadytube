@@ -57,7 +57,7 @@ export function firstDisplayText(...candidates: unknown[]): string {
   return "";
 }
 
-export function normalizeHttpsUrl(url: string | undefined | null): string {
+function normalizeHttpsUrl(url: string | undefined | null): string {
   if (!url) return "";
   const trimmed = url.trim();
   if (trimmed.startsWith("//")) return `https:${trimmed}`;

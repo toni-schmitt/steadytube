@@ -5,19 +5,8 @@ export {
   buildStaticDashMpdXml,
   inferAudioQuality,
 } from "../media/dash-manifest.ts";
-export {
-  mapChannelHeaderAndMeta,
-  mapYoutubeiChannelCard,
-} from "./channel-mappers.ts";
+export { mapChannelHeaderAndMeta } from "./channel-mappers.ts";
 export { mapCommentThreadToInvidious } from "./comment-mapper.ts";
-export type {
-  InvidiousChannelCard,
-  InvidiousComment,
-  InvidiousPlaylistCard,
-  InvidiousSearchItem,
-  InvidiousThumbnail,
-  InvidiousVideoCard,
-} from "./invidious-types.ts";
 export {
   parseRelativeTimeToUnixSec,
   parseScheduledTimeToUnixSec,
@@ -27,15 +16,12 @@ export {
   CACHE_ORIGIN,
   buildVideoThumbnails,
   descriptionToHtml,
-  escapeHtml,
   formatCompactCount,
   normalizeAuthorThumbnails,
-  normalizeHttpsUrl,
   parseCompactNumber,
   parseDurationTextToSeconds,
   rebindThumbnailsOrigin,
   rebindUrlOrigin,
-  rewriteImageToOrigin,
   textOf,
 } from "./mapper-helpers.ts";
 export { mapYoutubeiPlaylistCard } from "./playlist-card.ts";

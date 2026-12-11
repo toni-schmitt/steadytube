@@ -1,5 +1,23 @@
 import { textOf } from "./mapper-helpers.ts";
 
+// Full ("4 days", "2 months") and YouTube's compact ("4d", "3mo", "2h", "1y") unit spellings.
+export const RELATIVE_TIME_UNITS =
+  "seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w|months?|mos?|mo|years?|yrs?|y";
+const AGO_PATTERN = new RegExp(`(\\d+)\\s*(${RELATIVE_TIME_UNITS})\\s+ago`, "i");
+const IN_PATTERN = new RegExp(`^in\\s+(\\d+)\\s*(${RELATIVE_TIME_UNITS})$`, "i");
+
+function relativeUnitSeconds(unit: string): number {
+  const rawUnit = unit.toLowerCase();
+  if (rawUnit === "s" || rawUnit.startsWith("sec")) return 1;
+  if (rawUnit === "mo" || rawUnit.startsWith("mon") || rawUnit === "mos") return 30 * 86400;
+  if (rawUnit === "m" || rawUnit.startsWith("min")) return 60;
+  if (rawUnit === "h" || rawUnit.startsWith("h")) return 3600;
+  if (rawUnit === "d" || rawUnit.startsWith("day")) return 86400;
+  if (rawUnit === "w" || rawUnit.startsWith("w")) return 7 * 86400;
+  if (rawUnit === "y" || rawUnit.startsWith("y")) return 365 * 86400;
+  return 0;
+}
+
 export function parseRelativeTimeToUnixSec(input: unknown, nowMs = Date.now()): number {
   if (typeof input === "number" && Number.isFinite(input)) {
     return input > 1e12 ? Math.floor(input / 1000) : Math.floor(input);
@@ -24,24 +42,10 @@ export function parseRelativeTimeToUnixSec(input: unknown, nowMs = Date.now()): 
     }
   }
 
-  // Match both full ("4 days ago", "2 months ago") and YouTube 2026 compact ("4d ago", "3mo ago", "2h ago", "1y ago")
-  const m = /(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w|months?|mos?|mo|years?|yrs?|y)\s+ago/i.exec(
-    str,
-  );
+  const m = AGO_PATTERN.exec(str);
   if (!m) return Math.floor(nowMs / 1000);
 
-  const amount = Number(m[1]);
-  const rawUnit = m[2]!.toLowerCase();
-  let unitSeconds = 0;
-  if (rawUnit === "s" || rawUnit.startsWith("sec")) unitSeconds = 1;
-  else if (rawUnit === "mo" || rawUnit.startsWith("mon") || rawUnit === "mos") unitSeconds = 30 * 86400;
-  else if (rawUnit === "m" || rawUnit.startsWith("min")) unitSeconds = 60;
-  else if (rawUnit === "h" || rawUnit.startsWith("h")) unitSeconds = 3600;
-  else if (rawUnit === "d" || rawUnit.startsWith("day")) unitSeconds = 86400;
-  else if (rawUnit === "w" || rawUnit.startsWith("w")) unitSeconds = 7 * 86400;
-  else if (rawUnit === "y" || rawUnit.startsWith("y")) unitSeconds = 365 * 86400;
-
-  return Math.max(0, Math.floor(nowMs / 1000) - amount * unitSeconds);
+  return Math.max(0, Math.floor(nowMs / 1000) - Number(m[1]) * relativeUnitSeconds(m[2]!));
 }
 
 export function parseScheduledTimeToUnixSec(input: unknown, nowMs = Date.now()): number | null {
@@ -58,21 +62,9 @@ export function parseScheduledTimeToUnixSec(input: unknown, nowMs = Date.now()):
   const cleaned = str.replace(/^(?:Scheduled\s+for|Premieres)\s+/i, "").trim();
   if (!cleaned) return null;
 
-  const rel = /^in\s+(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w|months?|mos?|mo|years?|yrs?|y)$/i.exec(
-    cleaned,
-  );
+  const rel = IN_PATTERN.exec(cleaned);
   if (rel) {
-    const amount = Number(rel[1]);
-    const rawUnit = rel[2]!.toLowerCase();
-    let unitSeconds = 0;
-    if (rawUnit === "s" || rawUnit.startsWith("sec")) unitSeconds = 1;
-    else if (rawUnit === "mo" || rawUnit.startsWith("mon") || rawUnit === "mos") unitSeconds = 30 * 86400;
-    else if (rawUnit === "m" || rawUnit.startsWith("min")) unitSeconds = 60;
-    else if (rawUnit === "h" || rawUnit.startsWith("h")) unitSeconds = 3600;
-    else if (rawUnit === "d" || rawUnit.startsWith("day")) unitSeconds = 86400;
-    else if (rawUnit === "w" || rawUnit.startsWith("w")) unitSeconds = 7 * 86400;
-    else if (rawUnit === "y" || rawUnit.startsWith("y")) unitSeconds = 365 * 86400;
-    return Math.floor(nowMs / 1000) + amount * unitSeconds;
+    return Math.floor(nowMs / 1000) + Number(rel[1]) * relativeUnitSeconds(rel[2]!);
   }
 
   // Explicit timezone-free ISO-8601 timestamps (e.g. "2026-12-05T15:00:00") must be parsed as UTC,
