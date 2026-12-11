@@ -173,10 +173,10 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
     }
   });
 
-  test("Round 6 #1/#3/#16: OS flock blocks lock theft, failed eviction/startup unlinks stay budgeted, and legacy audio WebM infers audio/webm", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-r6-store-"));
+  test("OS flock blocks lock theft even when the lockfile is forged with a dead PID", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-flock-theft-"));
     try {
-      // #1: While store1 holds OS flock, even deleting/forging .steadytube.lock with a dead PID
+      // While store1 holds OS flock, even deleting/forging .steadytube.lock with a dead PID
       // MUST NOT allow store2 to steal exclusive ownership!
       const lockDir = path.join(tmpDir, "lock-flock");
       const store1 = new EphemeralStore(lockDir, 10_000, 60_000);
@@ -191,8 +191,15 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       const store3 = new EphemeralStore(lockDir, 10_000, 60_000);
       expect(store3.hasExclusiveLock()).toBe(true);
       store3.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 
-      // #3a: reserveBytes() re-reads retired bytes AFTER cleanup() fails to unlink an unpinned entry
+  test("failed eviction unlink inside reserveBytes stays budgeted until cleanup removes the file", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-evict-unlink-fail-"));
+    try {
+      // reserveBytes() re-reads retired bytes AFTER cleanup() fails to unlink an unpinned entry
       const evictDir = path.join(tmpDir, "evict-fail");
       const storeEvict = new EphemeralStore(evictDir, 2000, 60_000);
       const stuckPath = storeEvict.getPathFor("vidStuck", "137", "mp4");
@@ -212,8 +219,15 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       expect(storeEvict.reserveBytes("vidOther:137", 1000)).toBe(true);
       storeEvict.releaseReservation("vidOther:137");
       storeEvict.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 
-      // #3b: Failed startup unlink of an expired file stays accounted in totalBytes & blocks over-budget reserveBytes
+  test("failed startup unlink of an expired file stays budgeted until cleanup removes it", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-startup-unlink-fail-"));
+    try {
+      // Failed startup unlink of an expired file stays accounted in totalBytes & blocks over-budget reserveBytes
       const startupDir = path.join(tmpDir, "startup-unlink-fail");
       new EphemeralStore(startupDir, 2000, 60_000).close();
       const expiredVidDir = path.join(startupDir, "vidExpired");
@@ -236,8 +250,15 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
       expect(postClean.freedBytes).toBe(1200);
       expect(storeStartup!.getStats().totalBytes).toBe(0);
       storeStartup!.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 
-      // #16: Legacy .webm files without sidecar mimeType infer audio/webm for audio itags / tier3-a-*
+  test("legacy WebM files without a sidecar mimeType infer audio/webm for audio formats", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-legacy-webm-mime-"));
+    try {
+      // Legacy .webm files without sidecar mimeType infer audio/webm for audio itags / tier3-a-*
       const mimeDir = path.join(tmpDir, "legacy-webm-mime");
       new EphemeralStore(mimeDir, 50_000, 60_000).close();
       const vDir = path.join(mimeDir, "vidLegacy");
