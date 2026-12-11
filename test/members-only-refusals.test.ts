@@ -212,6 +212,8 @@ describe("members-only refusals", () => {
           new Request("http://127.0.0.1:8787/api/manifest/dash/id/unavail0001"),
         );
         expect(dashRes.status).toBe(404);
+        const dashBody = (await dashRes.json()) as { error: string };
+        expect(dashBody.error).toContain("Video unavailable");
         expect(downloadCalls).toBe(0);
 
         app.stop();
