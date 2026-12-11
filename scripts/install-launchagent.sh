@@ -2,9 +2,13 @@
 set -euo pipefail
 
 LABEL="dev.steadytube"
-OLD_LABEL="dev.free-and-stable-tube"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+if [[ -n "${BUN_BIN:-}" && ( ! -f "${BUN_BIN}" || ! -x "${BUN_BIN}" ) ]]; then
+  echo "Error: BUN_BIN=${BUN_BIN} is not an executable file. Point it at the bun binary or unset it." >&2
+  exit 1
+fi
 
 BUN_BIN="${BUN_BIN:-$(command -v bun || true)}"
 if [[ -z "${BUN_BIN}" ]]; then
@@ -27,7 +31,6 @@ CACHE_DIR="${HOME}/Library/Caches/steadytube"
 LOG_DIR="${HOME}/Library/Logs/steadytube"
 PLIST_DIR="${HOME}/Library/LaunchAgents"
 PLIST_PATH="${PLIST_DIR}/${LABEL}.plist"
-OLD_PLIST_PATH="${PLIST_DIR}/${OLD_LABEL}.plist"
 
 mkdir -p "${CONFIG_DIR}" "${CACHE_DIR}" "${LOG_DIR}" "${PLIST_DIR}"
 
@@ -64,7 +67,19 @@ chmod +x "${LAUNCHER_BIN}"
 
 SERVICE_PATH="/opt/homebrew/bin:/usr/local/bin:${HOME}/.bun/bin:${HOME}/.local/bin:${HOME}/.deno/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
-cat > "${PLIST_PATH}" <<EOF
+# sed rather than ${var//&/&amp;}: from bash 5.2 on, an unquoted & in that replacement stands for
+# the matched text. LC_ALL=C makes sed work on bytes: under a locale whose encoding the path does
+# not match, sed fails, and the here-document below would write an empty value without stopping.
+xml_escape() {
+  LC_ALL=C sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' <<<"$1"
+}
+
+# The new plist is written and linted next to the target, so a plist launchd would reject never
+# replaces the one of the running agent.
+NEW_PLIST="$(mktemp "${PLIST_DIR}/.${LABEL}.plist.XXXXXX")"
+trap 'rm -f "${NEW_PLIST}"' EXIT
+
+cat > "${NEW_PLIST}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -73,18 +88,18 @@ cat > "${PLIST_PATH}" <<EOF
   <string>${LABEL}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${LAUNCHER_BIN}</string>
+    <string>$(xml_escape "${LAUNCHER_BIN}")</string>
   </array>
   <key>WorkingDirectory</key>
-  <string>${REPO_DIR}</string>
+  <string>$(xml_escape "${REPO_DIR}")</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
-    <string>${SERVICE_PATH}</string>
+    <string>$(xml_escape "${SERVICE_PATH}")</string>
     <key>HOME</key>
-    <string>${HOME}</string>
+    <string>$(xml_escape "${HOME}")</string>
     <key>BUN_BIN</key>
-    <string>${BUN_BIN}</string>
+    <string>$(xml_escape "${BUN_BIN}")</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -96,19 +111,20 @@ cat > "${PLIST_PATH}" <<EOF
   <key>ThrottleInterval</key>
   <integer>5</integer>
   <key>StandardOutPath</key>
-  <string>${LOG_DIR}/launchd.stdout.log</string>
+  <string>$(xml_escape "${LOG_DIR}/launchd.stdout.log")</string>
   <key>StandardErrorPath</key>
-  <string>${LOG_DIR}/launchd.stderr.log</string>
+  <string>$(xml_escape "${LOG_DIR}/launchd.stderr.log")</string>
 </dict>
 </plist>
 EOF
 
+plutil -lint -s "${NEW_PLIST}"
+
 DOMAIN="gui/$(id -u)"
 
-# Clean up legacy free-and-stable-tube LaunchAgent if present
-launchctl bootout "${DOMAIN}/${OLD_LABEL}" 2>/dev/null || true
-rm -f "${OLD_PLIST_PATH}"
-
+# bootout addresses the agent by its label, not its file, so the file is replaced first: a move
+# that fails then leaves the running agent alone.
+mv "${NEW_PLIST}" "${PLIST_PATH}"
 launchctl bootout "${DOMAIN}/${LABEL}" 2>/dev/null || true
 launchctl bootstrap "${DOMAIN}" "${PLIST_PATH}"
 launchctl kickstart -k "${DOMAIN}/${LABEL}" 2>/dev/null || true
