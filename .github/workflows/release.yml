@@ -21,6 +21,7 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -163,6 +164,7 @@ jobs:
     name: Publish release
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -182,7 +184,7 @@ jobs:
             steadytube-linux-arm64.tar.gz; do
             test -f "$f" || { echo "missing release asset: $f" >&2; exit 1; }
           done
-          sha256sum *.tar.gz > SHA256SUMS
+          sha256sum -- *.tar.gz > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
 
@@ -226,7 +228,7 @@ jobs:
           done
           cd published
           if ! shasum -a 256 -c SHA256SUMS \
-            || [ "$(ls | grep -vx SHA256SUMS | sort)" != "$(awk '{print $2}' SHA256SUMS | sort)" ]; then
+            || [ "$(printf '%s\n' * | grep -vx SHA256SUMS | sort)" != "$(awk '{print $2}' SHA256SUMS | sort)" ]; then
             echo "the published files do not match SHA256SUMS" >&2
             exit 1
           fi
@@ -247,6 +249,7 @@ jobs:
     name: Update the Homebrew tap
     needs: release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Ask toni-schmitt/homebrew-tap to publish this release
         env:
