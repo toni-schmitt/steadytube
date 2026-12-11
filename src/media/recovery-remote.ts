@@ -88,19 +88,14 @@ export interface RemoteRecoveryDeps extends RemoteRecoveryState {
   ) => Promise<ResolvedVideoRecord>;
 }
 
+// `rec` is a refresh record built from InnerTube or yt-dlp, so it holds remote targets only.
 function findByteCompatibleTarget(
   ctx: MidPlaybackRecoveryContext,
   rec: ResolvedVideoRecord,
-): StreamTarget | null {
+): StreamTargetRemote | null {
   const exact = ctx.formatId ? rec.targetsByFid.get(ctx.formatId) : undefined;
-  if (exact) {
-    if (exact.kind === "local" || exact.kind === "progressive") {
-      if (isRecoveredTargetCompatible(ctx, exact)) {
-        return exact;
-      }
-    } else if (matchesRemoteIdentity(ctx, exact)) {
-      return exact;
-    }
+  if (exact?.kind === "remote" && matchesRemoteIdentity(ctx, exact)) {
+    return exact;
   }
   // Fallback by (itag, isDrc, exact clen, exact DASH ranges, lmt, xtags) across all tracks
   if (ctx.itag > 0 && ctx.failedTarget.clen > 0) {
@@ -118,6 +113,8 @@ function findByteCompatibleTarget(
   return null;
 }
 
+type DigestCheck = { verified: true; dashRanges?: DashRangeIdentity } | { verified: false };
+
 /**
  * When `failedTarget` already has verified SHA-256 `initHash`/`indexHash` digests
  * (from initial probe or Shaka's first 206 fetch), NEVER copy them blindly onto a
@@ -127,7 +124,7 @@ async function verifyRemoteCandidateDigests(
   ctx: MidPlaybackRecoveryContext,
   candidate: StreamTargetRemote,
   deps: RemoteRecoveryDeps,
-): Promise<{ verified: true; dashRanges?: DashRangeIdentity } | { verified: false }> {
+): Promise<DigestCheck> {
   const expectedInitHash = ctx.failedTarget.dashRanges?.initHash;
   const expectedIndexHash = ctx.failedTarget.dashRanges?.indexHash;
   if (!expectedInitHash && !expectedIndexHash) {
@@ -232,6 +229,8 @@ function buildRecoveredRemoteTarget(
   return {
     ...candidate,
     formatId: ctx.cacheFormatId,
+    // Not redundant: the identity check compares only positive lengths, so a candidate without a
+    // length (0 or NaN) takes the failed target's, which may itself be -1 or NaN from yt-dlp's `filesize`.
     clen: candidate.clen || ctx.failedTarget.clen,
     dashRanges: verifiedDashRanges,
     lmt: mergedLmt,
@@ -242,13 +241,21 @@ function buildRecoveredRemoteTarget(
   };
 }
 
-function publishRecoveredRemoteTarget(
+// Returns null when the candidate failed the digest check or is not compatible once merged. Kept
+// synchronous, with each step awaiting the digest check itself: an async tail would add a microtask
+// before the publish on a path whose in-flight promises other requests share.
+function publishVerifiedCandidate(
   ctx: MidPlaybackRecoveryContext,
-  merged: StreamTargetRemote,
+  candidate: StreamTargetRemote,
+  digestCheck: DigestCheck,
   freshRec: ResolvedVideoRecord,
   deps: RemoteRecoveryDeps,
-): void {
-  // Publish ONLY after compatibility verification AND only if live cache still owns `failedTarget`
+  successMessage: string,
+): StreamTargetRemote | null {
+  if (!digestCheck.verified) return null;
+  const merged = buildRecoveredRemoteTarget(ctx, candidate, digestCheck.dashRanges);
+  if (!isRecoveredTargetCompatible(ctx, merged)) return null;
+  // Publish only if the live cache still owns `failedTarget`
   const liveRec = deps.cache.get(ctx.videoId);
   if (liveRec && liveRec.targetsByFid.get(ctx.cacheFormatId) === ctx.failedTarget) {
     liveRec.targetsByFid.set(ctx.cacheFormatId, merged);
@@ -264,6 +271,8 @@ function publishRecoveredRemoteTarget(
       liveRec.expiresAt = freshRec.expiresAt;
     }
   }
+  deps.logger.info(successMessage, { videoId: ctx.videoId, formatId: ctx.cacheFormatId });
+  return merged;
 }
 
 function matchSelectorFromRawListing(
@@ -396,28 +405,18 @@ async function executeRemotePhase(
       }
       const nextTarget = findByteCompatibleTarget(ctx, fresh);
       if (nextTarget) {
-        if (nextTarget.kind !== "remote") {
-          return { target: nextTarget, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
-        }
         if (nextTarget.url !== ctx.failedTarget.url) {
           const digestCheck = await verifyRemoteCandidateDigests(ctx, nextTarget, deps);
-          if (digestCheck.verified) {
-            const merged = buildRecoveredRemoteTarget(ctx, nextTarget, digestCheck.dashRanges);
-            if (isRecoveredTargetCompatible(ctx, merged)) {
-              publishRecoveredRemoteTarget(ctx, merged, fresh, deps);
-              deps.logger.info("Mid-playback recovery succeeded via Tier 1 fast refresh", {
-                videoId: ctx.videoId,
-                formatId: ctx.cacheFormatId,
-                resolvedBy: fresh.resolvedBy,
-              });
-              return {
-                target: merged,
-                anonSelector,
-                authSelector,
-                sawIncompatibleRefresh,
-                timedOut,
-              };
-            }
+          const merged = publishVerifiedCandidate(
+            ctx,
+            nextTarget,
+            digestCheck,
+            fresh,
+            deps,
+            "Mid-playback recovery succeeded via Tier 1 fast refresh",
+          );
+          if (merged) {
+            return { target: merged, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
           }
           sawIncompatibleRefresh = true;
         }
@@ -449,30 +448,21 @@ async function executeRemotePhase(
       );
       const nextTarget = findByteCompatibleTarget(ctx, fresh);
       if (nextTarget) {
-        if (nextTarget.kind !== "remote") {
-          return { target: nextTarget, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
-        }
         if (nextTarget.ytDlpFormatId) {
           anonSelector = { status: "matched", selector: nextTarget.ytDlpFormatId };
         }
         if (nextTarget.url !== ctx.failedTarget.url) {
           const digestCheck = await verifyRemoteCandidateDigests(ctx, nextTarget, deps);
-          if (digestCheck.verified) {
-            const merged = buildRecoveredRemoteTarget(ctx, nextTarget, digestCheck.dashRanges);
-            if (isRecoveredTargetCompatible(ctx, merged)) {
-              publishRecoveredRemoteTarget(ctx, merged, fresh, deps);
-              deps.logger.info("Mid-playback recovery succeeded via Tier 1 yt-dlp refresh", {
-                videoId: ctx.videoId,
-                formatId: ctx.cacheFormatId,
-              });
-              return {
-                target: merged,
-                anonSelector,
-                authSelector,
-                sawIncompatibleRefresh,
-                timedOut,
-              };
-            }
+          const merged = publishVerifiedCandidate(
+            ctx,
+            nextTarget,
+            digestCheck,
+            fresh,
+            deps,
+            "Mid-playback recovery succeeded via Tier 1 yt-dlp refresh",
+          );
+          if (merged) {
+            return { target: merged, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
           }
           sawIncompatibleRefresh = true;
         }
@@ -515,32 +505,23 @@ async function executeRemotePhase(
       );
       const nextTarget = findByteCompatibleTarget(ctx, tier2Rec);
       if (nextTarget) {
-        if (nextTarget.kind !== "remote") {
-          return { target: nextTarget, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
-        }
         if (nextTarget.ytDlpFormatId) {
           authSelector = { status: "matched", selector: nextTarget.ytDlpFormatId };
         }
         if (!isTier2Refresh || nextTarget.url !== ctx.failedTarget.url) {
           const digestCheck = await verifyRemoteCandidateDigests(ctx, nextTarget, deps);
-          if (digestCheck.verified) {
-            const merged = buildRecoveredRemoteTarget(ctx, nextTarget, digestCheck.dashRanges);
-            if (isRecoveredTargetCompatible(ctx, merged)) {
-              publishRecoveredRemoteTarget(ctx, merged, tier2Rec, deps);
-              deps.logger.info(
-                isTier2Refresh
-                  ? "Mid-playback recovery succeeded via Tier 2 refresh"
-                  : "Mid-playback recovery escalated to Tier 2",
-                { videoId: ctx.videoId, formatId: ctx.cacheFormatId },
-              );
-              return {
-                target: merged,
-                anonSelector,
-                authSelector,
-                sawIncompatibleRefresh,
-                timedOut,
-              };
-            }
+          const merged = publishVerifiedCandidate(
+            ctx,
+            nextTarget,
+            digestCheck,
+            tier2Rec,
+            deps,
+            isTier2Refresh
+              ? "Mid-playback recovery succeeded via Tier 2 refresh"
+              : "Mid-playback recovery escalated to Tier 2",
+          );
+          if (merged) {
+            return { target: merged, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
           }
           sawIncompatibleRefresh = true;
         }
