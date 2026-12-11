@@ -191,7 +191,7 @@ export async function fetchInnertubeHints(
 
     applyRangeHints(empty, streaming);
     applyMetadataAndRecommendedVideos(empty, info, videoId, origin);
-    applyStoryboards(empty, info);
+    empty.storyboards = mapInnertubeStoryboards(info);
     applyCaptions(empty, info);
   } catch (err) {
     deps.logger.debug("Anonymous InnerTube hints fetch skipped/failed (non-fatal)", {
@@ -414,19 +414,19 @@ function applyMetadataAndRecommendedVideos(
   }
 }
 
-function applyStoryboards(hints: InnertubeMetaHints, info: unknown): void {
-  const sb = (info as any).storyboards;
-  if (sb?.boards && Array.isArray(sb.boards)) {
-    hints.storyboards = sb.boards.map((b: any) => ({
-      template_url: String(b.template_url || ""),
-      thumbnail_width: Number(b.thumbnail_width) || 160,
-      thumbnail_height: Number(b.thumbnail_height) || 90,
-      thumbnail_count: Number(b.thumbnail_count) || 0,
-      interval: Number(b.interval) || 0,
-      columns: Number(b.columns) || 5,
-      rows: Number(b.rows) || 5,
-    }));
-  }
+/** The storyboard boards of an InnerTube player response; empty when it lists none. */
+export function mapInnertubeStoryboards(info: unknown): ResolvedVideoRecord["storyboards"] {
+  const boards = (info as any)?.storyboards?.boards;
+  if (!Array.isArray(boards)) return [];
+  return boards.map((b: any) => ({
+    template_url: String(b.template_url || ""),
+    thumbnail_width: Number(b.thumbnail_width) || 160,
+    thumbnail_height: Number(b.thumbnail_height) || 90,
+    thumbnail_count: Number(b.thumbnail_count) || 0,
+    interval: Number(b.interval) || 0,
+    columns: Number(b.columns) || 5,
+    rows: Number(b.rows) || 5,
+  }));
 }
 
 function applyCaptions(hints: InnertubeMetaHints, info: unknown): void {
