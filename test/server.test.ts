@@ -97,7 +97,11 @@ describe("startServer", () => {
     cleanup.push(() => occupant.stop(true));
     const initialize = spyOn(EphemeralStore.prototype, "initialize");
 
-    expect(() => startServer(serverConfig(occupant.port!), overrides)).toThrow();
+    // A start that succeeds by mistake is stopped too, so its listener cannot outlive the test.
+    expect(() => {
+      const started = startServer(serverConfig(occupant.port!), overrides);
+      cleanup.push(() => started.stop());
+    }).toThrow();
     expect(initialize).not.toHaveBeenCalled();
 
     const running = startServer(serverConfig(0), overrides);
@@ -131,7 +135,11 @@ describe("startServer", () => {
     const serve = spyOn(Bun, "serve");
     const initialize = spyOn(EphemeralStore.prototype, "initialize");
 
-    expect(() => startServer(config, overrides)).toThrow(`Could not lock cache directory "${config.cacheDir}"`);
+    // A start that succeeds by mistake is stopped too, so its listener cannot outlive the test.
+    expect(() => {
+      const started = startServer(config, overrides);
+      cleanup.push(() => started.stop());
+    }).toThrow(`Could not lock cache directory "${config.cacheDir}"`);
     expect(waits).toHaveLength(1);
     expect(waits[0]).toBeGreaterThanOrEqual(2_000);
     expect(serve).not.toHaveBeenCalled();
@@ -142,6 +150,7 @@ describe("startServer", () => {
 describe("createApp", () => {
   test("createApp adopts unmarked default cacheDir while refusing explicit non-empty unmarked cacheDir", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-default-vs-explicit-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       // 1) Explicitly configured non-empty unmarked cacheDir is refused without deleting files
       const explicitDir = path.join(tmpDir, "explicit-cache");
@@ -151,12 +160,13 @@ describe("createApp", () => {
       fs.writeFileSync(userFile, "keep me");
       fs.utimesSync(userFile, oldTime, oldTime);
 
-      expect(() =>
-        createApp({ ...makeTestConfig(explicitDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), cacheDirIsDefault: false }, {
+      // Assigned so that an app created by mistake is stopped in the finally and releases its lock.
+      expect(() => {
+        app = createApp({ ...makeTestConfig(explicitDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), cacheDirIsDefault: false }, {
           logger: noopLogger,
           innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
-        }),
-      ).toThrow(/STEADYTUBE_CACHE_DIR.*empty directory/);
+        });
+      }).toThrow(/STEADYTUBE_CACHE_DIR.*empty directory/);
       expect(fs.readFileSync(userFile, "utf8")).toBe("keep me");
       expect(fs.existsSync(path.join(explicitDir, ".steadytube.cache-v1"))).toBe(false);
 
@@ -172,7 +182,7 @@ describe("createApp", () => {
         JSON.stringify({ version: 1, families: { UULF: [{ id: "UULFlegacy0001", requestedAt: Date.now() }] } }),
       );
 
-      const app = createApp(
+      app = createApp(
         { ...makeTestConfig(legacyDefaultDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), cacheDirIsDefault: true },
         {
           logger: noopLogger,
@@ -184,8 +194,8 @@ describe("createApp", () => {
       expect(fs.existsSync(path.join(legacyDefaultDir, ".steadytube.cache-v1"))).toBe(true);
       expect(app.ephemeralStore.get("dQw4w9WgXcQ", "137")?.filePath).toBe(warmMedia);
       expect(fs.existsSync(rssPath)).toBe(true);
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

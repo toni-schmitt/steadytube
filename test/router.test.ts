@@ -11,8 +11,9 @@ import { makeMockInnertube, makeTestConfig, ROUTER_CONFIG_OVERRIDES, ROUTER_INNE
 describe("Router, 3-Tier Escalation, and Media Proxies", () => {
   test("handles trailing slashes across stats, search, suggestions, and resolveurl", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-router-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
-      const app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
+      app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
         logger: noopLogger,
         ytDlp: unusedYtDlp,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
@@ -48,9 +49,8 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         pageType: "WEB_PAGE_TYPE_CHANNEL",
         ucid: "UC1234567890123456789012",
       });
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -257,6 +257,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
 
   test("media proxy enforces body timeout signals and rejects oversized RSS/image responses", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-media-bounds-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const seenSignals: boolean[] = [];
       const mockFetch = async (input: string | URL | Request, init?: RequestInit) => {
@@ -288,7 +289,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         });
       };
 
-      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
@@ -309,9 +310,8 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       // Every upstream call received an AbortSignal timeout
       expect(seenSignals.length).toBeGreaterThanOrEqual(2);
       expect(seenSignals.every(Boolean)).toBe(true);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

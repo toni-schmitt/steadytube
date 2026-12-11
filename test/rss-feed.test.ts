@@ -10,6 +10,7 @@ import { makeMockInnertube, makeTestConfig, ROUTER_CONFIG_OVERRIDES, ROUTER_INNE
 describe("RSS feed proxy", () => {
   test("RSS feed proxy deduplicates concurrent burst requests and preserves 404s", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       let upstreamCalls = 0;
       const mockFetch = async (input: string | URL | Request) => {
@@ -25,7 +26,7 @@ describe("RSS feed proxy", () => {
         });
       };
 
-      const app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
+      app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
         logger: noopLogger,
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
@@ -36,7 +37,7 @@ describe("RSS feed proxy", () => {
       // Fire 20 simultaneous requests for the same playlist feed -> single-flight = 1 upstream call!
       const burst = await Promise.all(
         Array.from({ length: 20 }, () =>
-          app.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF1234567890")),
+          app!.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF1234567890")),
         ),
       );
       expect(burst.every((r) => r.status === 200)).toBe(true);
@@ -59,9 +60,8 @@ describe("RSS feed proxy", () => {
       );
       expect(traversalThumb.status).toBe(400);
       expect(await traversalThumb.json()).toEqual({ error: "Invalid thumbnail path" });
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -69,6 +69,7 @@ describe("RSS feed proxy", () => {
   test("RSS refresh prefetches the feeds the previous refresh of the same family asked for", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-prefetch-"));
     const t0 = Date.now();
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const upstream: string[] = [];
       const mockFetch = async (input: string | URL | Request) => {
@@ -76,14 +77,14 @@ describe("RSS feed proxy", () => {
         await new Promise((r) => setTimeout(r, 15));
         return new Response("<feed/>", { status: 200 });
       };
-      const app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
+      app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
         logger: noopLogger,
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: unusedYtDlp,
       });
-      const get = (id: string) => app.fetch(new Request(`http://127.0.0.1:8787/feed/playlist/${id}`));
+      const get = (id: string) => app!.fetch(new Request(`http://127.0.0.1:8787/feed/playlist/${id}`));
       const ids = ["UULFaaaaaaaaaa", "UULFbbbbbbbbbb", "UULFcccccccccc"];
 
       setSystemTime(new Date(t0));
@@ -100,9 +101,8 @@ describe("RSS feed proxy", () => {
       // Shorts feeds are their own family: they don't drag in the videos feeds.
       await get("UUSHaaaaaaaaaa");
       expect(upstream.slice(6)).toEqual(["UUSHaaaaaaaaaa"]);
-
-      app.stop();
     } finally {
+      app?.stop();
       setSystemTime();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -111,6 +111,7 @@ describe("RSS feed proxy", () => {
   test("RSS refresh prefetch of more feeds than the semaphore queue holds leaves room for FreeTube's requests", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-prefetch-bound-"));
     const t0 = Date.now();
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       let upstreamCalls = 0;
       const mockFetch = async () => {
@@ -118,14 +119,14 @@ describe("RSS feed proxy", () => {
         await new Promise((r) => setTimeout(r, 1));
         return new Response("<feed/>", { status: 200 });
       };
-      const app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
+      app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
         logger: noopLogger,
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: unusedYtDlp,
       });
-      const get = (id: string) => app.fetch(new Request(`http://127.0.0.1:8787/feed/playlist/${id}`));
+      const get = (id: string) => app!.fetch(new Request(`http://127.0.0.1:8787/feed/playlist/${id}`));
       // More than the feed semaphore's 256-entry queue.
       const ids = Array.from({ length: 300 }, (_, i) => `UULF${String(i).padStart(10, "0")}`);
 
@@ -139,9 +140,8 @@ describe("RSS feed proxy", () => {
       for (const id of ids) expect((await get(id)).status).toBe(200);
       // Each remembered feed fetched once per refresh, plus the new one.
       expect(upstreamCalls).toBe(2 * ids.length + 1);
-
-      app.stop();
     } finally {
+      app?.stop();
       setSystemTime();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -149,6 +149,7 @@ describe("RSS feed proxy", () => {
 
   test("RSS playlist 404 starts the channel feed FreeTube falls back to", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-fallback-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const upstream: string[] = [];
       const mockFetch = async (input: string | URL | Request) => {
@@ -159,7 +160,7 @@ describe("RSS feed proxy", () => {
           ? new Response("Not Found", { status: 404 })
           : new Response("<feed/>", { status: 200 });
       };
-      const app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
+      app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
         logger: noopLogger,
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
@@ -179,15 +180,16 @@ describe("RSS feed proxy", () => {
       // Not a channel playlist: no fallback guess.
       await app.fetch(new Request("http://127.0.0.1:8787/feed/playlist/PLabcdefghijklmnop"));
       expect(upstream.slice(2)).toEqual(["PLabcdefghijklmnop"]);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("a second app on the same cache directory is refused, and feed families merge on write with mode 0600", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-lock-"));
+    let primary: ReturnType<typeof createApp> | undefined;
+    let nextOwner: ReturnType<typeof createApp> | undefined;
     try {
       const makeApp = () =>
         createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
@@ -198,10 +200,13 @@ describe("RSS feed proxy", () => {
           ytDlp: unusedYtDlp,
         });
 
-      const primary = makeApp();
+      primary = makeApp();
       expect(primary.ephemeralStore.hasExclusiveLock()).toBe(true);
       // A second app would write the shared feed history file without owning the directory.
-      expect(makeApp).toThrow(`Could not lock cache directory "${tmpDir}"`);
+      // Assigned so that an app created by mistake is stopped in the finally.
+      expect(() => {
+        nextOwner = makeApp();
+      }).toThrow(`Could not lock cache directory "${tmpDir}"`);
 
       expect((await primary.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULFprimary001"))).status).toBe(200);
 
@@ -213,7 +218,7 @@ describe("RSS feed proxy", () => {
       expect(fs.statSync(familiesPath).mode & 0o777).toBe(0o600);
 
       // A new owner merges with existing disk entries rather than dropping prior history.
-      const nextOwner = makeApp();
+      nextOwner = makeApp();
       expect(nextOwner.ephemeralStore.hasExclusiveLock()).toBe(true);
       // An entry written to disk after nextOwner loaded the file, before it flushes.
       const onDisk = JSON.parse(fs.readFileSync(familiesPath, "utf8")) as {
@@ -236,6 +241,8 @@ describe("RSS feed proxy", () => {
       expect(mergedIds).toContain("UULFnextown001");
       expect(merged.families["UULF"]?.find((e) => e.id === "UULFdiskmerge1")?.slowMs).toBe(2100);
     } finally {
+      nextOwner?.stop();
+      primary?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -271,6 +278,8 @@ describe("RSS feed proxy", () => {
   test("RSS prefetch prioritizes known-slow feeds first and persists feed families across restarts", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-persist-"));
     let now = Date.now();
+    let app1: ReturnType<typeof createApp> | undefined;
+    let app2: ReturnType<typeof createApp> | undefined;
     try {
       const ids = [
         "UULFaaaaaaaaaa",
@@ -310,7 +319,7 @@ describe("RSS feed proxy", () => {
 
       // First run: learn all 5 feeds (with UULFslowfeed99 last and slow), then stop to persist to cacheDir.
       setSystemTime(new Date(now));
-      const app1 = makeApp();
+      app1 = makeApp();
       for (const id of ids) {
         expect((await app1.fetch(new Request(`http://127.0.0.1:8787/feed/playlist/${id}`))).status).toBe(200);
       }
@@ -324,7 +333,7 @@ describe("RSS feed proxy", () => {
       upstream.length = 0;
       now += 10 * 60_000;
       setSystemTime(new Date(now));
-      const app2 = makeApp();
+      app2 = makeApp();
       expect(app2.ephemeralStore.getStats().fileCount).toBe(0);
 
       expect((await app2.fetch(new Request(`http://127.0.0.1:8787/feed/playlist/${ids[0]}`))).status).toBe(200);
@@ -339,9 +348,9 @@ describe("RSS feed proxy", () => {
         "UULFcccccccccc",
         "UULFdddddddddd",
       ]);
-
-      app2.stop();
     } finally {
+      app2?.stop();
+      app1?.stop();
       setSystemTime();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

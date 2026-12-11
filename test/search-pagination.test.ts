@@ -10,6 +10,7 @@ import { makeTestConfig, ROUTER_CONFIG_OVERRIDES, unusedYtDlp } from "./helpers/
 describe("search and playlist pagination", () => {
   test("serializes concurrent search and playlist pagination continuations without duplicate fetches", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-pag-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const searchContCalls: number[] = [];
       const playlistContCalls: number[] = [];
@@ -68,7 +69,7 @@ describe("search and playlist pagination", () => {
         reset() {},
       } as unknown as AnonymousInnertubeProvider;
 
-      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: fakeInnertube,
         ytDlp: unusedYtDlp,
@@ -103,9 +104,8 @@ describe("search and playlist pagination", () => {
       expect(pl2aJson.videos[0].videoId).toBe("pl_2_0");
       expect(pl2bJson.videos).toEqual(pl2aJson.videos);
       expect(playlistContCalls).toEqual([2]);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -221,6 +221,7 @@ describe("search and playlist pagination", () => {
 
   test("bounds caption fetches, deduplicates cold pagination init, skips unmappable playlist pages, and handles bad percent-encoding with 400", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-r2-misc-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       let searchInitCalls = 0;
       let searchContCalls = 0;
@@ -311,7 +312,7 @@ describe("search and playlist pagination", () => {
         });
       };
 
-      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
@@ -365,9 +366,8 @@ describe("search and playlist pagination", () => {
       const plJson = (await plRes.json()) as any;
       expect(plJson.videos.length).toBe(1);
       expect(plJson.videos[0].videoId).toBe("p3_valid");
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
