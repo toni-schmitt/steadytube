@@ -149,17 +149,24 @@ export async function fetchInnertubeHints(
 ): Promise<InnertubeMetaHints> {
   const empty = createEmptyInnertubeHints();
 
-  let releaseHintsPermit: (() => void) | null = null;
+  let releaseHintsPermit: () => void;
   try {
     releaseHintsPermit = await deps.hintsSemaphore.acquirePermit(2_000);
   } catch {
     return empty;
   }
 
+  // A timeout stops the wait for the result, not the request, which keeps running upstream. Its
+  // permit is held until it settles, or more requests would run than the semaphore allows.
+  let unsettledRequest: Promise<unknown> | null = null;
   try {
     const client = await deps.innertubeProvider.getClient();
-    const info = await withTimeoutNull(client.getInfo(videoId), 6000);
-    if (!info) return empty;
+    const infoRequest = client.getInfo(videoId);
+    const info = await withTimeoutNull(infoRequest, 6000);
+    if (!info) {
+      unsettledRequest = infoRequest;
+      return empty;
+    }
 
     let streaming = (info as any).streaming_data;
     const isPaywalledHint = Boolean(
@@ -171,10 +178,9 @@ export async function fetchInnertubeHints(
       typeof (client as any).getBasicInfo === "function"
     ) {
       try {
-        const basicAndroid: any = await withTimeoutNull(
-          (client as any).getBasicInfo(videoId, { client: "ANDROID" }),
-          3000,
-        );
+        const basicRequest: Promise<any> = (client as any).getBasicInfo(videoId, { client: "ANDROID" });
+        const basicAndroid: any = await withTimeoutNull(basicRequest, 3000);
+        if (!basicAndroid) unsettledRequest = basicRequest;
         if (basicAndroid?.streaming_data?.adaptive_formats?.length) {
           streaming = basicAndroid.streaming_data;
         }
@@ -193,7 +199,8 @@ export async function fetchInnertubeHints(
       error: err instanceof Error ? err.message : String(err),
     });
   } finally {
-    releaseHintsPermit?.();
+    if (unsettledRequest) unsettledRequest.then(releaseHintsPermit, releaseHintsPermit);
+    else releaseHintsPermit();
   }
 
   return empty;
