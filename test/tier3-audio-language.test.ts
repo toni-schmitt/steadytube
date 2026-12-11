@@ -142,12 +142,12 @@ describe("Tier 3 audio language", () => {
         } as unknown as AnonymousInnertubeProvider,
       });
       const t3First = await appTier3Cache.resolver.resolveVideo("multiLang11", "http://127.0.0.1:8787", { minTier: 3 });
-      expect(t3First.adaptiveFormats.find((f) => f.type.startsWith("audio/"))?.language).toBeUndefined();
+      expect(t3First.adaptiveFormats.filter((f) => f.type.startsWith("audio/")).map((f) => f.language)).toStrictEqual([undefined]);
       const callsAfterFirst = authFallbackDlCalls;
       appTier3Cache.resolver.invalidateVideo("multiLang11");
       const t3Second = await appTier3Cache.resolver.resolveVideo("multiLang11", "http://127.0.0.1:8787", { minTier: 3 });
       expect(authFallbackDlCalls).toBe(callsAfterFirst); // Served from cached Tier 3 files
-      expect(t3Second.adaptiveFormats.find((f) => f.type.startsWith("audio/"))?.language).toBeUndefined();
+      expect(t3Second.adaptiveFormats.filter((f) => f.type.startsWith("audio/")).map((f) => f.language)).toStrictEqual([undefined]);
     } finally {
       appTier3Cache?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -223,7 +223,7 @@ describe("Tier 3 audio language", () => {
       appLenOnly.resolver.invalidateVideo("multiLang13");
       const lenSecond = await appLenOnly.resolver.resolveVideo("multiLang13", "http://127.0.0.1:8787", { minTier: 3 });
       expect(lenOnlyDlCalls).toBe(lenCallsAfterFirst); // Reused cached bytes on length-only match
-      expect(lenSecond.adaptiveFormats.find((f) => f.type.startsWith("audio/"))?.language).toBeUndefined();
+      expect(lenSecond.adaptiveFormats.filter((f) => f.type.startsWith("audio/")).map((f) => f.language)).toStrictEqual([undefined]);
     } finally {
       appLenOnly?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });

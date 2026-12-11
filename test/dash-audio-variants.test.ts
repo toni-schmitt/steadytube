@@ -188,8 +188,8 @@ describe("DASH audio track variants", () => {
                 acodec: "mp4a.40.2",
                 tbr: 128,
                 language: "en-US-desc",
-                language_preference: -10,
-                format_note: "medium, English (US) descriptive",
+                // Only the -desc suffix marks this format as descriptive.
+                format_note: "medium, English (US)",
                 filesize: mp4Bytes.byteLength,
                 url: `https://rr1---sn-test.googlevideo.com/videoplayback?itag=140&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}`,
               },
@@ -203,6 +203,9 @@ describe("DASH audio track variants", () => {
         logger: noopLogger,
         ytDlp: descYtDlp,
         innertube: descYtDlpInnertube,
+        // A format that misses its range hint is probed. Answer locally, with a layout (index
+        // 152-195) that no hint carries, so a lost hint shows in the ranges.
+        fetchRawFn: async () => new Response(makeGlobalSidxMp4Bytes(), { status: 200 }),
       });
       const descMpd = await (await appDescYt.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang04"))).text();
       const descAudioSets = [...descMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
@@ -212,7 +215,6 @@ describe("DASH audio track variants", () => {
       expect(descAudioSets[0]![2]).toContain('indexRange="232-303"');
       expect(descAudioSets[1]![1]).toContain('lang="en-US"');
       expect(descAudioSets[1]![1]).not.toContain("en-US-desc");
-      expect(() => new Intl.Locale("en-US")).not.toThrow();
       expect(descAudioSets[1]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="description"/>');
       expect(descAudioSets[1]![2]).toContain("fid=140-1");
       expect(descAudioSets[1]![2]).toContain('indexRange="181-250"');
