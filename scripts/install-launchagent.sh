@@ -68,9 +68,10 @@ chmod +x "${LAUNCHER_BIN}"
 SERVICE_PATH="/opt/homebrew/bin:/usr/local/bin:${HOME}/.bun/bin:${HOME}/.local/bin:${HOME}/.deno/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 # sed rather than ${var//&/&amp;}: from bash 5.2 on, an unquoted & in that replacement stands for
-# the matched text.
+# the matched text. LC_ALL=C makes sed work on bytes: under a locale whose encoding the path does
+# not match, sed fails, and the here-document below would write an empty value without stopping.
 xml_escape() {
-  sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' <<<"$1"
+  LC_ALL=C sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' <<<"$1"
 }
 
 # The new plist is written and linted next to the target, so a plist launchd would reject never
