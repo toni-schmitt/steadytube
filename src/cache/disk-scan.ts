@@ -18,9 +18,9 @@ import {
 const KNOWN_MEDIA_FILE_RE = /\.(?:mp4|webm|m4a)$/i;
 export const KNOWN_WEBM_AUDIO_ITAGS = new Set([171, 172, 249, 250, 251, 338, 380, 600]);
 
+/** Options of the start-up scan, which runs only while the store holds the cache directory lock. */
 export interface DiskScanOptions {
   resolvedBaseDir: string;
-  canCleanStaging: boolean;
   ttlMs: number;
   retiredPaths: ReadonlySet<string>;
   makeKey: (videoId: string, formatId: string) => string;
@@ -51,7 +51,7 @@ function failedUnlinkEntry(key: string, filePath: string, stat: fs.Stats): Ephem
 }
 
 export function performDiskScan(options: DiskScanOptions): DiskScanResult {
-  const { resolvedBaseDir, canCleanStaging, ttlMs, retiredPaths, makeKey, logger } = options;
+  const { resolvedBaseDir, ttlMs, retiredPaths, makeKey, logger } = options;
   const discoveredEntries: EphemeralFileEntry[] = [];
   const failedUnlinkEntries: EphemeralFileEntry[] = [];
   try {
@@ -74,9 +74,9 @@ export function performDiskScan(options: DiskScanOptions): DiskScanResult {
       for (const f of files) {
         const filePath = path.join(dirPath, f.name);
         if (f.isDirectory()) {
-          // Delete orphaned private staging directories ONLY when we own the cache lock
-          // and the staging owner process is verified dead (and not active in this process).
-          if (canCleanStaging && f.name.startsWith(".stage-")) {
+          // Delete an orphaned private staging directory only when its owner process is verified
+          // dead and it is not active in this process.
+          if (f.name.startsWith(".stage-")) {
             const resolvedStage = path.resolve(filePath);
             if (activeStagingDirs.has(resolvedStage)) continue;
             const ownerPid = extractStagingOwnerPid(f.name);
@@ -95,14 +95,12 @@ export function performDiskScan(options: DiskScanOptions): DiskScanResult {
         if (f.name.startsWith(".")) continue;
         // Metadata sidecars are loaded alongside their media file (or cleaned if orphaned)
         if (f.name.endsWith(META_SIDECAR_SUFFIX)) {
-          if (canCleanStaging) {
-            const mediaPath = filePath.slice(0, -META_SIDECAR_SUFFIX.length);
-            if (!fs.existsSync(mediaPath)) {
-              try {
-                fs.unlinkSync(filePath);
-              } catch {
-                // Ignore
-              }
+          const mediaPath = filePath.slice(0, -META_SIDECAR_SUFFIX.length);
+          if (!fs.existsSync(mediaPath)) {
+            try {
+              fs.unlinkSync(filePath);
+            } catch {
+              // Ignore
             }
           }
           continue;
@@ -121,7 +119,6 @@ export function performDiskScan(options: DiskScanOptions): DiskScanResult {
             /-Frag\d+/.test(f.name) ||
             f.name.endsWith(".dash.mp4");
           if (isStaging) {
-            if (!canCleanStaging) continue;
             if (!unlinkWithMetaSidecar(filePath)) {
               failedUnlinkEntries.push(failedUnlinkEntry(key, filePath, stat));
             }
@@ -134,10 +131,8 @@ export function performDiskScan(options: DiskScanOptions): DiskScanResult {
           // times the store keeps in memory are gone after a restart, and the OS access time is
           // unreliable (Linux relatime or noatime, macOS without strictatime can skip updates on read).
           if (now - stat.mtimeMs >= ttlMs) {
-            if (canCleanStaging) {
-              if (!unlinkWithMetaSidecar(filePath)) {
-                failedUnlinkEntries.push(failedUnlinkEntry(key, filePath, stat));
-              }
+            if (!unlinkWithMetaSidecar(filePath)) {
+              failedUnlinkEntries.push(failedUnlinkEntry(key, filePath, stat));
             }
             continue;
           }
