@@ -208,24 +208,149 @@ describe("RSS feed hedging", () => {
     }
   });
 
-  test("RSS hedging respects maxConcurrentUpstream cap, rotates sticky IPv4 after 3 hedge wins, and records winning attempt latency", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-cap-"));
+  test("with one upstream slot, a feed whose first attempt hangs is answered by a second attempt that never overlaps the first", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-cap-a-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
-      // Part A: maxConcurrentUpstream = 1 never runs 2 simultaneous requests; retries sequentially after timeout
-      {
-        let active = 0;
-        let peak = 0;
-        let attempt = 0;
-        const cap1Cfg = makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
-        cap1Cfg.rss.maxConcurrentUpstream = 1;
-        const app = createApp(cap1Cfg, {
-          logger: noopLogger,
-          fetchFn: async (_input, init) => {
-            attempt++;
-            active++;
-            peak = Math.max(peak, active);
-            try {
-              if (attempt === 1) {
+      let active = 0;
+      let peak = 0;
+      let attempt = 0;
+      const cap1Cfg = makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
+      cap1Cfg.rss.maxConcurrentUpstream = 1;
+      app = createApp(cap1Cfg, {
+        logger: noopLogger,
+        fetchFn: async (_input, init) => {
+          attempt++;
+          active++;
+          peak = Math.max(peak, active);
+          try {
+            if (attempt === 1) {
+              await new Promise<void>((_, reject) => {
+                init?.signal?.addEventListener(
+                  "abort",
+                  () => reject(init.signal?.reason ?? new DOMException("Aborted", "AbortError")),
+                  { once: true },
+                );
+              });
+            }
+            return new Response("<feed>seq-retry-ok</feed>", { status: 200 });
+          } finally {
+            active--;
+          }
+        },
+        fetchRawFn: async () => new Response("", { status: 404 }),
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo() { throw new Error("unused"); },
+          async downloadFormat() { throw new Error("unused"); },
+        },
+        mediaProxyOptions: {
+          feedHedgeDelayMs: 20,
+          feedAttemptTimeoutMs: 70,
+          feedRetryBackoffMs: 10,
+          persistFeedFamilies: false,
+        },
+      });
+
+      const res = await app.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF_CAP1ONLY1"));
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe("<feed>seq-retry-ok</feed>");
+      expect(peak).toBe(1);
+      expect(attempt).toBe(2);
+    } finally {
+      app?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("with four upstream slots, eight slow feeds never run more than four upstream calls at once and make no hedge calls while every slot is busy", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-cap-b-"));
+    let app: ReturnType<typeof createApp> | undefined;
+    try {
+      let active = 0;
+      let peak = 0;
+      let totalCalls = 0;
+      const releaseBatch1: Array<() => void> = [];
+      const releaseBatch2: Array<() => void> = [];
+      const cap4Cfg = makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
+      cap4Cfg.rss.maxConcurrentUpstream = 4;
+      app = createApp(cap4Cfg, {
+        logger: noopLogger,
+        fetchFn: async () => {
+          const callNum = ++totalCalls;
+          active++;
+          peak = Math.max(peak, active);
+          try {
+            await new Promise<void>((resolve) => {
+              if (callNum <= 4) releaseBatch1.push(resolve);
+              else releaseBatch2.push(resolve);
+            });
+            return new Response("<feed>slow-batch</feed>", { status: 200 });
+          } finally {
+            active--;
+          }
+        },
+        fetchRawFn: async () => new Response("", { status: 404 }),
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo() { throw new Error("unused"); },
+          async downloadFormat() { throw new Error("unused"); },
+        },
+        mediaProxyOptions: {
+          feedHedgeDelayMs: 25,
+          feedAttemptTimeoutMs: 5_000,
+          feedRetryBackoffMs: 10,
+          persistFeedFamilies: false,
+        },
+      });
+
+      const pending = Array.from({ length: 8 }, (_, i) =>
+        app!.fetch(new Request(`http://127.0.0.1:8787/feed/playlist/UULF_SATURAT0${i}`)),
+      );
+      // Wait past feedHedgeDelayMs while batch 1 occupies all 4 slots and batch 2 is queued
+      await new Promise((r) => setTimeout(r, 50));
+      expect(totalCalls).toBe(4);
+      expect(peak).toBe(4);
+      for (const release of releaseBatch1) release();
+
+      // Wait past feedHedgeDelayMs while batch 2 occupies all 4 slots (queue now empty, still no spare capacity)
+      await new Promise((r) => setTimeout(r, 50));
+      expect(totalCalls).toBe(8);
+      expect(peak).toBe(4);
+      for (const release of releaseBatch2) release();
+
+      const responses = await Promise.all(pending);
+      expect(responses.every((r) => r.status === 200)).toBe(true);
+      expect(peak).toBeLessThanOrEqual(4);
+      expect(totalCalls).toBe(8);
+    } finally {
+      app?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("with two upstream slots and a slower second feed, a hung feed gets a second attempt within the cap and answers in under 1.5 s, before its 5 s attempt timeout", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-cap-b2-"));
+    let app: ReturnType<typeof createApp> | undefined;
+    try {
+      let active = 0;
+      let peak = 0;
+      const counts = new Map<string, number>();
+      const cap2Cfg = makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
+      cap2Cfg.rss.maxConcurrentUpstream = 2;
+      app = createApp(cap2Cfg, {
+        logger: noopLogger,
+        fetchFn: async (input, init) => {
+          const id = new URL(input.toString()).searchParams.get("playlist_id")!;
+          const n = (counts.get(id) ?? 0) + 1;
+          counts.set(id, n);
+          active++;
+          peak = Math.max(peak, active);
+          try {
+            if (id === "UULF_WAITSPARE") {
+              if (n === 1) {
                 await new Promise<void>((_, reject) => {
                   init?.signal?.addEventListener(
                     "abort",
@@ -234,223 +359,106 @@ describe("RSS feed hedging", () => {
                   );
                 });
               }
-              return new Response("<feed>seq-retry-ok</feed>", { status: 200 });
-            } finally {
-              active--;
+              return new Response("<feed>spare-hedge-ok</feed>", { status: 200 });
             }
-          },
-          fetchRawFn: async () => new Response("", { status: 404 }),
-          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
-          ytDlp: {
-            async isBgutilAvailable() { return false; },
-            async extractVideoInfo() { throw new Error("unused"); },
-            async downloadFormat() { throw new Error("unused"); },
-          },
-          mediaProxyOptions: {
-            feedHedgeDelayMs: 20,
-            feedAttemptTimeoutMs: 70,
-            feedRetryBackoffMs: 10,
-            persistFeedFamilies: false,
-          },
-        });
+            await new Promise((r) => setTimeout(r, 60));
+            return new Response("<feed>blocker-ok</feed>", { status: 200 });
+          } finally {
+            active--;
+          }
+        },
+        fetchRawFn: async () => new Response("", { status: 404 }),
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo() { throw new Error("unused"); },
+          async downloadFormat() { throw new Error("unused"); },
+        },
+        mediaProxyOptions: {
+          feedHedgeDelayMs: 25,
+          feedAttemptTimeoutMs: 5_000,
+          feedRetryBackoffMs: 10,
+          persistFeedFamilies: false,
+        },
+      });
 
-        const res = await app.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF_CAP1ONLY1"));
+      const t0 = Date.now();
+      const [stalledRes, blockerRes] = await Promise.all([
+        app.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF_WAITSPARE")),
+        app.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF_BLOCKER01")),
+      ]);
+      expect(stalledRes.status).toBe(200);
+      expect(await stalledRes.text()).toBe("<feed>spare-hedge-ok</feed>");
+      expect(blockerRes.status).toBe(200);
+      expect(Date.now() - t0).toBeLessThan(1500);
+      expect(peak).toBeLessThanOrEqual(2);
+      expect(counts.get("UULF_WAITSPARE")).toBe(2);
+    } finally {
+      app?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("when the first attempt of three feeds in a row hangs, all three answer 200, the third hung attempt is aborted with a TimeoutError instead of an AbortError, and no persisted feed latency reaches 25 ms", async () => {
+    const rotDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-rot-"));
+    let app: ReturnType<typeof createApp> | undefined;
+    try {
+      const primaryAbortNames: string[] = [];
+      const counts = new Map<string, number>();
+      const cfg = makeTestConfig(rotDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
+      cfg.rss.maxConcurrentUpstream = 4;
+      app = createApp(cfg, {
+        logger: noopLogger,
+        fetchFn: async (input, init) => {
+          const id = new URL(input.toString()).searchParams.get("playlist_id")!;
+          const n = (counts.get(id) ?? 0) + 1;
+          counts.set(id, n);
+          if (n === 1) {
+            await new Promise<void>((_, reject) => {
+              init?.signal?.addEventListener(
+                "abort",
+                () => {
+                  const reason = init.signal?.reason;
+                  primaryAbortNames.push(reason instanceof Error ? reason.name : "unknown");
+                  reject(reason ?? new DOMException("Aborted", "AbortError"));
+                },
+                { once: true },
+              );
+            });
+          }
+          return new Response("<feed>fast-hedge</feed>", { status: 200 });
+        },
+        fetchRawFn: async () => new Response("", { status: 404 }),
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo() { throw new Error("unused"); },
+          async downloadFormat() { throw new Error("unused"); },
+        },
+        mediaProxyOptions: {
+          feedHedgeDelayMs: 30,
+          feedAttemptTimeoutMs: 5_000,
+          feedRetryBackoffMs: 10,
+          persistFeedFamilies: true,
+        },
+      });
+
+      for (const id of ["UULF_HEDGEWIN1", "UULF_HEDGEWIN2", "UULF_HEDGEWIN3"]) {
+        const res = await app.fetch(new Request(`http://127.0.0.1:8787/feed/playlist/${id}`));
         expect(res.status).toBe(200);
-        expect(await res.text()).toBe("<feed>seq-retry-ok</feed>");
-        expect(peak).toBe(1);
-        expect(attempt).toBe(2);
-        app.stop();
       }
+      expect(primaryAbortNames).toEqual(["AbortError", "AbortError", "TimeoutError"]);
+      app.stop();
 
-      // Part B: Saturated pool (8 slow feeds on 4 slots) never exceeds cap or launches hedges while all slots are busy
-      {
-        let active = 0;
-        let peak = 0;
-        let totalCalls = 0;
-        const releaseBatch1: Array<() => void> = [];
-        const releaseBatch2: Array<() => void> = [];
-        const cap4Cfg = makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
-        cap4Cfg.rss.maxConcurrentUpstream = 4;
-        const app = createApp(cap4Cfg, {
-          logger: noopLogger,
-          fetchFn: async () => {
-            const callNum = ++totalCalls;
-            active++;
-            peak = Math.max(peak, active);
-            try {
-              await new Promise<void>((resolve) => {
-                if (callNum <= 4) releaseBatch1.push(resolve);
-                else releaseBatch2.push(resolve);
-              });
-              return new Response("<feed>slow-batch</feed>", { status: 200 });
-            } finally {
-              active--;
-            }
-          },
-          fetchRawFn: async () => new Response("", { status: 404 }),
-          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
-          ytDlp: {
-            async isBgutilAvailable() { return false; },
-            async extractVideoInfo() { throw new Error("unused"); },
-            async downloadFormat() { throw new Error("unused"); },
-          },
-          mediaProxyOptions: {
-            feedHedgeDelayMs: 25,
-            feedAttemptTimeoutMs: 5_000,
-            feedRetryBackoffMs: 10,
-            persistFeedFamilies: false,
-          },
-        });
-
-        const pending = Array.from({ length: 8 }, (_, i) =>
-          app.fetch(new Request(`http://127.0.0.1:8787/feed/playlist/UULF_SATURAT0${i}`)),
-        );
-        // Wait past feedHedgeDelayMs while batch 1 occupies all 4 slots and batch 2 is queued
-        await new Promise((r) => setTimeout(r, 50));
-        expect(totalCalls).toBe(4);
-        expect(peak).toBe(4);
-        for (const release of releaseBatch1) release();
-
-        // Wait past feedHedgeDelayMs while batch 2 occupies all 4 slots (queue now empty, still no spare capacity)
-        await new Promise((r) => setTimeout(r, 50));
-        expect(totalCalls).toBe(8);
-        expect(peak).toBe(4);
-        for (const release of releaseBatch2) release();
-
-        const responses = await Promise.all(pending);
-        expect(responses.every((r) => r.status === 200)).toBe(true);
-        expect(peak).toBeLessThanOrEqual(4);
-        expect(totalCalls).toBe(8);
-        app.stop();
-      }
-
-      // Part B2: When saturated at hedge delay, a stalled feed launches its hedge as soon as a slot frees up
-      {
-        let active = 0;
-        let peak = 0;
-        const counts = new Map<string, number>();
-        const cap2Cfg = makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
-        cap2Cfg.rss.maxConcurrentUpstream = 2;
-        const app = createApp(cap2Cfg, {
-          logger: noopLogger,
-          fetchFn: async (input, init) => {
-            const id = new URL(input.toString()).searchParams.get("playlist_id")!;
-            const n = (counts.get(id) ?? 0) + 1;
-            counts.set(id, n);
-            active++;
-            peak = Math.max(peak, active);
-            try {
-              if (id === "UULF_WAITSPARE") {
-                if (n === 1) {
-                  await new Promise<void>((_, reject) => {
-                    init?.signal?.addEventListener(
-                      "abort",
-                      () => reject(init.signal?.reason ?? new DOMException("Aborted", "AbortError")),
-                      { once: true },
-                    );
-                  });
-                }
-                return new Response("<feed>spare-hedge-ok</feed>", { status: 200 });
-              }
-              await new Promise((r) => setTimeout(r, 60));
-              return new Response("<feed>blocker-ok</feed>", { status: 200 });
-            } finally {
-              active--;
-            }
-          },
-          fetchRawFn: async () => new Response("", { status: 404 }),
-          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
-          ytDlp: {
-            async isBgutilAvailable() { return false; },
-            async extractVideoInfo() { throw new Error("unused"); },
-            async downloadFormat() { throw new Error("unused"); },
-          },
-          mediaProxyOptions: {
-            feedHedgeDelayMs: 25,
-            feedAttemptTimeoutMs: 5_000,
-            feedRetryBackoffMs: 10,
-            persistFeedFamilies: false,
-          },
-        });
-
-        const t0 = Date.now();
-        const [stalledRes, blockerRes] = await Promise.all([
-          app.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF_WAITSPARE")),
-          app.fetch(new Request("http://127.0.0.1:8787/feed/playlist/UULF_BLOCKER01")),
-        ]);
-        expect(stalledRes.status).toBe(200);
-        expect(await stalledRes.text()).toBe("<feed>spare-hedge-ok</feed>");
-        expect(blockerRes.status).toBe(200);
-        expect(Date.now() - t0).toBeLessThan(1500);
-        expect(peak).toBeLessThanOrEqual(2);
-        expect(counts.get("UULF_WAITSPARE")).toBe(2);
-        app.stop();
-      }
-
-      // Part C: 3 consecutive hedge wins abort the 3rd hung primary with TimeoutError (rotates sticky IPv4)
-      // and record winning attempt latency (not the hedge wait) in rss-families.json
-      {
-        const primaryAbortNames: string[] = [];
-        const counts = new Map<string, number>();
-        const rotDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-rot-"));
-        try {
-          const cfg = makeTestConfig(rotDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
-          cfg.rss.maxConcurrentUpstream = 4;
-          const app = createApp(cfg, {
-            logger: noopLogger,
-            fetchFn: async (input, init) => {
-              const id = new URL(input.toString()).searchParams.get("playlist_id")!;
-              const n = (counts.get(id) ?? 0) + 1;
-              counts.set(id, n);
-              if (n === 1) {
-                await new Promise<void>((_, reject) => {
-                  init?.signal?.addEventListener(
-                    "abort",
-                    () => {
-                      const reason = init.signal?.reason;
-                      primaryAbortNames.push(reason instanceof Error ? reason.name : "unknown");
-                      reject(reason ?? new DOMException("Aborted", "AbortError"));
-                    },
-                    { once: true },
-                  );
-                });
-              }
-              return new Response("<feed>fast-hedge</feed>", { status: 200 });
-            },
-            fetchRawFn: async () => new Response("", { status: 404 }),
-            innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
-            ytDlp: {
-              async isBgutilAvailable() { return false; },
-              async extractVideoInfo() { throw new Error("unused"); },
-              async downloadFormat() { throw new Error("unused"); },
-            },
-            mediaProxyOptions: {
-              feedHedgeDelayMs: 30,
-              feedAttemptTimeoutMs: 5_000,
-              feedRetryBackoffMs: 10,
-              persistFeedFamilies: true,
-            },
-          });
-
-          for (const id of ["UULF_HEDGEWIN1", "UULF_HEDGEWIN2", "UULF_HEDGEWIN3"]) {
-            const res = await app.fetch(new Request(`http://127.0.0.1:8787/feed/playlist/${id}`));
-            expect(res.status).toBe(200);
-          }
-          expect(primaryAbortNames).toEqual(["AbortError", "AbortError", "TimeoutError"]);
-          app.stop();
-
-          const persisted = JSON.parse(
-            fs.readFileSync(path.join(rotDir, "rss-families.json"), "utf8"),
-          ) as { families: Record<string, Array<{ id: string; slowMs?: number }>> };
-          for (const entry of persisted.families["UULF"] ?? []) {
-            expect(entry.slowMs ?? 0).toBeLessThan(25);
-          }
-        } finally {
-          fs.rmSync(rotDir, { recursive: true, force: true });
-        }
+      const persisted = JSON.parse(
+        fs.readFileSync(path.join(rotDir, "rss-families.json"), "utf8"),
+      ) as { families: Record<string, Array<{ id: string; slowMs?: number }>> };
+      for (const entry of persisted.families["UULF"] ?? []) {
+        expect(entry.slowMs ?? 0).toBeLessThan(25);
       }
     } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      app?.stop();
+      fs.rmSync(rotDir, { recursive: true, force: true });
     }
   });
 });
