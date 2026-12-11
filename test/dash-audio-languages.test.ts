@@ -6,7 +6,7 @@ import { noopLogger } from "../src/logger.ts";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import type { YtDlpRunner, YtDlpVideoInfo } from "../src/media/ytdlp.ts";
 import { createApp } from "../src/server.ts";
-import { makeTestConfig } from "./helpers/app.ts";
+import { makeTestConfig, unusedYtDlp } from "./helpers/app.ts";
 import { makeGlobalSidxMp4Bytes, makeMp4StreamBytes, makeWebmStreamBytes } from "./helpers/media-bytes.ts";
 
 describe("DASH audio languages", () => {
@@ -86,11 +86,6 @@ describe("DASH audio languages", () => {
         },
         reset() {},
       } as unknown as AnonymousInnertubeProvider;
-
-      const unusedYtDlp: YtDlpRunner = {
-        async extractVideoInfo() { throw new Error("should not call yt-dlp"); },
-        async downloadFormat() { throw new Error("unused"); },
-      };
 
       appIt = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
         logger: noopLogger,
