@@ -172,135 +172,176 @@ export function hasValidGlobalMp4Sidx(filePath: string): boolean {
     const fileSize = fs.fstatSync(fd).size;
     if (fileSize < 32) return false;
 
-    const hdr = new Uint8Array(16);
-    const hdrView = new DataView(hdr.buffer);
+    const layout = readGlobalSidxLayout(fd, fileSize);
+    if (!layout) return false;
 
-    let offset = 0;
-    let walkedBoxes = 0;
-    let sawMoov = false;
-    let sidxCount = 0;
-    let sidxOffset = -1;
-    let sidxSize = 0;
-    let sidxHeaderSize = 8;
-    const fragments: Array<{ start: number; moofStart: number; end: number; hasMdat: boolean }> = [];
-    let pendingStypStart: number | null = null;
-    let lastMediaBoxEnd = 0;
-
-    while (offset + 8 <= fileSize) {
-      if (++walkedBoxes > MAX_MP4_TOP_LEVEL_BOXES) {
-        return false;
-      }
-      const toRead = Math.min(16, fileSize - offset);
-      const n = fs.readSync(fd, hdr, 0, toRead, offset);
-      const box = decodeMp4BoxHeader(hdr, hdrView, 0, n);
-      if (!box) return false;
-      const { type, headerSize } = box;
-      // Only a 32-bit size of 0 means "to the end of the file"; a largesize of 0 is invalid.
-      const size = box.size === 0 && headerSize === 8 ? fileSize - offset : box.size;
-
-      if (!Number.isFinite(size) || size < headerSize || offset + size > fileSize) {
-        return false;
-      }
-
-      const boxEnd = offset + size;
-
-      if (type === "moov") {
-        if (fragments.length > 0) return false;
-        sawMoov = true;
-      } else if (type === "sidx") {
-        sidxCount++;
-        // Must have exactly one global sidx after moov and before any media fragments
-        if (sidxCount > 1 || !sawMoov || fragments.length > 0 || lastMediaBoxEnd > 0) {
-          return false;
-        }
-        sidxOffset = offset;
-        sidxSize = size;
-        sidxHeaderSize = headerSize;
-        pendingStypStart = null;
-      } else if (type === "styp") {
-        if (sidxCount === 1) {
-          pendingStypStart = offset;
-        }
-      } else if (type === "moof") {
-        const fragStart = pendingStypStart !== null ? pendingStypStart : offset;
-        fragments.push({ start: fragStart, moofStart: offset, end: boxEnd, hasMdat: false });
-        pendingStypStart = null;
-        lastMediaBoxEnd = boxEnd;
-      } else if (type === "mdat") {
-        // Unfragmented mdat before any moof is invalid for fragmented global-sidx DASH
-        if (fragments.length === 0) return false;
-        const curFrag = fragments[fragments.length - 1]!;
-        curFrag.hasMdat = true;
-        curFrag.end = boxEnd;
-        pendingStypStart = null;
-        lastMediaBoxEnd = boxEnd;
-      } else {
-        pendingStypStart = null;
-      }
-
-      offset = boxEnd;
-    }
-
-    if (!sawMoov || sidxCount !== 1 || fragments.length < 1 || sidxOffset < 0) {
-      return false;
-    }
-    // Every fragment in the media section must contain media payload (mdat)
-    const validBoundaries = new Set<number>();
-    for (const frag of fragments) {
-      if (!frag.hasMdat) return false;
-      validBoundaries.add(frag.start);
-      validBoundaries.add(frag.moofStart);
-      validBoundaries.add(frag.end);
-    }
-    validBoundaries.add(lastMediaBoxEnd);
-
-    const sidx = readMp4Sidx(fd, sidxOffset, sidxSize, sidxHeaderSize);
+    const sidx = readMp4Sidx(fd, layout.sidxOffset, layout.sidxSize, layout.sidxHeaderSize);
     if (!sidx || sidx.references.length < 1) return false;
 
-    const sidxEnd = sidxOffset + sidxSize;
-    let cursor = sidxEnd + sidx.firstOffset;
-    const firstFrag = fragments[0]!;
-    // First reference MUST start at the very first fragment (never skip fragment 1)
-    if (cursor !== firstFrag.start && cursor !== firstFrag.moofStart) {
-      return false;
-    }
-
-    let fragIdx = 0;
-    for (const { referenceType, referencedSize, subsegmentDuration } of sidx.references) {
-      // Single-range SegmentBase requires direct media references (reference_type === 0)
-      if (referenceType !== 0) return false;
-      if (referencedSize === 0 || subsegmentDuration === 0) return false;
-      const refStart = cursor;
-      if (!validBoundaries.has(refStart)) return false;
-      cursor += referencedSize;
-      if (cursor > fileSize || !validBoundaries.has(cursor)) {
-        return false;
-      }
-      const refEnd = cursor;
-      // Every sidx reference MUST cover at least one complete media fragment (reject pure padding/free refs)
-      let coveredFrags = 0;
-      while (fragIdx < fragments.length) {
-        const f = fragments[fragIdx]!;
-        if (f.end <= refStart) {
-          fragIdx++;
-          continue;
-        }
-        if ((f.start >= refStart || f.moofStart >= refStart) && f.end <= refEnd) {
-          coveredFrags++;
-          fragIdx++;
-          continue;
-        }
-        break;
-      }
-      if (coveredFrags === 0) return false;
-    }
-
-    return cursor === lastMediaBoxEnd && fragIdx === fragments.length;
+    return sidxCoversEveryFragment(sidx, layout, fileSize);
   } catch {
     return false;
   } finally {
     fs.closeSync(fd);
   }
+}
+
+/** What readGlobalSidxLayout found: the one global `sidx` and the media fragments after it. */
+interface GlobalSidxLayout {
+  sidxOffset: number;
+  sidxSize: number;
+  sidxHeaderSize: number;
+  /**
+   * One entry per `moof`, in byte offsets: `start` is the `styp` right before the `moof`, or the
+   * `moof` itself; `end` is the exclusive end of the `moof` or of the last `mdat` after it.
+   */
+  fragments: Array<{ start: number; moofStart: number; end: number; hasMdat: boolean }>;
+  /** Exclusive end of the last `moof` or `mdat` in the file. */
+  lastMediaBoxEnd: number;
+}
+
+/**
+ * Walk the top-level boxes of the MP4 file open as `fd` and return where its global `sidx` and its
+ * fragments are. Returns null when a box breaks the layout hasValidGlobalMp4Sidx requires, or when
+ * the file has no `moov`, no `sidx`, no fragment, or a fragment without `mdat`.
+ */
+function readGlobalSidxLayout(fd: number, fileSize: number): GlobalSidxLayout | null {
+  const hdr = new Uint8Array(16);
+  const hdrView = new DataView(hdr.buffer);
+
+  let offset = 0;
+  let walkedBoxes = 0;
+  let sawMoov = false;
+  let sidxCount = 0;
+  let sidxOffset = -1;
+  let sidxSize = 0;
+  let sidxHeaderSize = 8;
+  const fragments: GlobalSidxLayout["fragments"] = [];
+  let pendingStypStart: number | null = null;
+  let lastMediaBoxEnd = 0;
+
+  while (offset + 8 <= fileSize) {
+    if (++walkedBoxes > MAX_MP4_TOP_LEVEL_BOXES) {
+      return null;
+    }
+    const toRead = Math.min(16, fileSize - offset);
+    const n = fs.readSync(fd, hdr, 0, toRead, offset);
+    const box = decodeMp4BoxHeader(hdr, hdrView, 0, n);
+    if (!box) return null;
+    const { type, headerSize } = box;
+    // Only a 32-bit size of 0 means "to the end of the file"; a largesize of 0 is invalid.
+    const size = box.size === 0 && headerSize === 8 ? fileSize - offset : box.size;
+
+    if (!Number.isFinite(size) || size < headerSize || offset + size > fileSize) {
+      return null;
+    }
+
+    const boxEnd = offset + size;
+
+    if (type === "moov") {
+      if (fragments.length > 0) return null;
+      sawMoov = true;
+    } else if (type === "sidx") {
+      sidxCount++;
+      // Must have exactly one global sidx after moov and before any media fragments
+      if (sidxCount > 1 || !sawMoov || fragments.length > 0 || lastMediaBoxEnd > 0) {
+        return null;
+      }
+      sidxOffset = offset;
+      sidxSize = size;
+      sidxHeaderSize = headerSize;
+      pendingStypStart = null;
+    } else if (type === "styp") {
+      if (sidxCount === 1) {
+        pendingStypStart = offset;
+      }
+    } else if (type === "moof") {
+      const fragStart = pendingStypStart !== null ? pendingStypStart : offset;
+      fragments.push({ start: fragStart, moofStart: offset, end: boxEnd, hasMdat: false });
+      pendingStypStart = null;
+      lastMediaBoxEnd = boxEnd;
+    } else if (type === "mdat") {
+      // Unfragmented mdat before any moof is invalid for fragmented global-sidx DASH
+      if (fragments.length === 0) return null;
+      const curFrag = fragments[fragments.length - 1]!;
+      curFrag.hasMdat = true;
+      curFrag.end = boxEnd;
+      pendingStypStart = null;
+      lastMediaBoxEnd = boxEnd;
+    } else {
+      pendingStypStart = null;
+    }
+
+    offset = boxEnd;
+  }
+
+  if (!sawMoov || sidxCount !== 1 || fragments.length < 1 || sidxOffset < 0) {
+    return null;
+  }
+  // Every fragment in the media section must contain media payload (mdat)
+  if (fragments.some((frag) => !frag.hasMdat)) return null;
+
+  return { sidxOffset, sidxSize, sidxHeaderSize, fragments, lastMediaBoxEnd };
+}
+
+/**
+ * Check that the `sidx` references are direct media references that run back to back from the
+ * first fragment to the end of the last media box, each one starting and ending on a fragment
+ * boundary and covering at least one whole fragment.
+ */
+function sidxCoversEveryFragment(
+  sidx: { firstOffset: number; references: Mp4SidxReference[] },
+  layout: GlobalSidxLayout,
+  fileSize: number,
+): boolean {
+  const { fragments, lastMediaBoxEnd } = layout;
+  const validBoundaries = new Set<number>();
+  for (const frag of fragments) {
+    validBoundaries.add(frag.start);
+    validBoundaries.add(frag.moofStart);
+    validBoundaries.add(frag.end);
+  }
+  validBoundaries.add(lastMediaBoxEnd);
+
+  const sidxEnd = layout.sidxOffset + layout.sidxSize;
+  let cursor = sidxEnd + sidx.firstOffset;
+  const firstFrag = fragments[0]!;
+  // First reference MUST start at the very first fragment (never skip fragment 1)
+  if (cursor !== firstFrag.start && cursor !== firstFrag.moofStart) {
+    return false;
+  }
+
+  let fragIdx = 0;
+  for (const { referenceType, referencedSize, subsegmentDuration } of sidx.references) {
+    // Single-range SegmentBase requires direct media references (reference_type === 0)
+    if (referenceType !== 0) return false;
+    if (referencedSize === 0 || subsegmentDuration === 0) return false;
+    const refStart = cursor;
+    if (!validBoundaries.has(refStart)) return false;
+    cursor += referencedSize;
+    if (cursor > fileSize || !validBoundaries.has(cursor)) {
+      return false;
+    }
+    const refEnd = cursor;
+    // Every sidx reference MUST cover at least one complete media fragment (reject pure padding/free refs)
+    let coveredFrags = 0;
+    while (fragIdx < fragments.length) {
+      const f = fragments[fragIdx]!;
+      if (f.end <= refStart) {
+        fragIdx++;
+        continue;
+      }
+      if ((f.start >= refStart || f.moofStart >= refStart) && f.end <= refEnd) {
+        coveredFrags++;
+        fragIdx++;
+        continue;
+      }
+      break;
+    }
+    if (coveredFrags === 0) return false;
+  }
+
+  return cursor === lastMediaBoxEnd && fragIdx === fragments.length;
 }
 
 export function readMp4BoxHeader(
