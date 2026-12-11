@@ -103,9 +103,9 @@ describe("Mid-playback recovery state machine", () => {
     try {
       const mp4Bytes = makeMp4StreamBytes(600);
 
-      // The cache starts with what the cold Tier 3 download in the previous test leaves behind: a
-      // 912-byte copy of format 137 in the same DASH layout and revision. The target below is
-      // 74 MiB, so that copy must not be served for it.
+      // Seed the cache with a 912-byte copy of format 137 in the same DASH layout, as the
+      // non-progressive Tier 3 download in the previous test writes it. The target below is
+      // 74 MiB, so recovery must not serve that copy.
       new EphemeralStore(tmpDir, 50 * 1024 * 1024, 3_600_000).close();
       const cachedVideoDir = path.join(tmpDir, "abc123XYZ99");
       fs.mkdirSync(cachedVideoDir);
@@ -209,7 +209,11 @@ describe("Mid-playback recovery state machine", () => {
           fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
         },
       );
-      expect(appB.ephemeralStore.findEntriesForVideo("abc123XYZ99").map((e) => e.size)).toEqual([mp4Bytes.byteLength]);
+      expect(
+        appB.ephemeralStore
+          .findEntriesForVideo("abc123XYZ99")
+          .map((e) => ({ size: e.size, formatId: e.meta?.formatId, layout: e.meta?.layout })),
+      ).toEqual([{ size: mp4Bytes.byteLength, formatId: "137", layout: "0-231_232-303" }]);
 
       const vidResB = await appB.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/abc123XYZ99"));
       const urlB = ((await vidResB.json()) as any).adaptiveFormats[0].url as string;

@@ -83,7 +83,7 @@ describe("Mid-playback recovery state machine", () => {
     }
   });
 
-  test("a same-length recovery target with different DASH ranges never replaces the original target, and the request gets 503", async () => {
+  test("a request whose recovery finds a same-length target with different DASH ranges gets 503, and the original Tier 1 target stays cached", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-layout-shift-"));
     let appA: ReturnType<typeof createApp> | undefined;
     try {
