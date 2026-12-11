@@ -44,7 +44,7 @@ export interface RemoteRecoveryOutcome {
 export interface RemoteRecoveryState {
   remoteRecoveryInflight: Map<string, Promise<RemoteRecoveryOutcome>>;
   failedRemoteCooldownByKey: Map<string, { expiresAt: number; outcome: RemoteRecoveryOutcome }>;
-  videoRefreshInflight: Map<string, Promise<ResolvedVideoRecord>>;
+  videoRefreshInflight: Map<string, Promise<ResolvedVideoRecord | null>>;
   ytDlpRefreshInflight: Map<
     string,
     Promise<{ record: ResolvedVideoRecord; rawFormats: YtDlpFormat[] }>
@@ -58,7 +58,7 @@ export function createRemoteRecoveryState(): RemoteRecoveryState {
       string,
       { expiresAt: number; outcome: RemoteRecoveryOutcome }
     >(),
-    videoRefreshInflight: new Map<string, Promise<ResolvedVideoRecord>>(),
+    videoRefreshInflight: new Map<string, Promise<ResolvedVideoRecord | null>>(),
     ytDlpRefreshInflight: new Map<
       string,
       Promise<{ record: ResolvedVideoRecord; rawFormats: YtDlpFormat[] }>
@@ -73,18 +73,11 @@ export interface RemoteRecoveryDeps extends RemoteRecoveryState {
   fetchRaw: FetchLike;
   logger: Logger;
   metrics: PlaybackMetrics;
-  resolveVideo: (
+  tryFastInnertubeDirect: (
     videoId: string,
     origin: string,
-    options?: {
-      forceRefresh?: boolean;
-      minTier?: PlaybackTier;
-      maxTier?: PlaybackTier;
-      skipFastInnertube?: boolean;
-      publishToCache?: boolean;
-      requireDashPair?: boolean;
-    },
-  ) => Promise<ResolvedVideoRecord>;
+    hintsPromise: Promise<InnertubeMetaHints>,
+  ) => Promise<ResolvedVideoRecord | null>;
   fetchInnertubeHints: (videoId: string, origin: string) => Promise<InnertubeMetaHints>;
   buildResolvedFromYtDlp: (
     videoId: string,
@@ -297,13 +290,14 @@ function matchSelectorFromRawListing(
 function singleFlightRefresh(
   videoId: string,
   tier: PlaybackTier,
-  fn: () => Promise<ResolvedVideoRecord>,
+  fn: () => Promise<ResolvedVideoRecord | null>,
   deps: RemoteRecoveryDeps,
   variant = "default",
-): Promise<ResolvedVideoRecord> {
+): Promise<ResolvedVideoRecord | null> {
   const key = `${videoId}:t${tier}:${variant}`;
   const existing = deps.videoRefreshInflight.get(key);
   if (existing) return existing;
+  deps.metrics.totalRequests++;
   const p = fn().finally(() => {
     deps.videoRefreshInflight.delete(key);
   });
@@ -379,20 +373,26 @@ async function executeRemotePhase(
   ) {
     attemptedRemoteStep = true;
     try {
+      // Only the fast InnerTube path: anonymous yt-dlp belongs to Step 1b, and running it here
+      // too would make the player wait for the same extraction twice.
       const fresh = await singleFlightRefresh(
         ctx.videoId,
         1,
-        () =>
-          deps.resolveVideo(ctx.videoId, ctx.origin, {
-            forceRefresh: true,
-            minTier: 1,
-            maxTier: 1,
-            skipFastInnertube: false,
-            publishToCache: false,
-          }),
+        async () => {
+          const record = await deps.tryFastInnertubeDirect(
+            ctx.videoId,
+            ctx.origin,
+            deps.fetchInnertubeHints(ctx.videoId, ctx.origin),
+          );
+          if (record) deps.metrics.tier1Hits++;
+          return record;
+        },
         deps,
         `innertube:g${refreshGen}`,
       );
+      if (!fresh) {
+        throw new Error("No InnerTube client returned playable DASH video and audio");
+      }
       const nextTarget = findByteCompatibleTarget(ctx, fresh);
       if (nextTarget) {
         if (nextTarget.kind !== "remote") {
@@ -424,9 +424,6 @@ async function executeRemotePhase(
         sawIncompatibleRefresh = true;
       }
     } catch (err) {
-      if (err instanceof YtDlpError && err.kind === "timeout") {
-        timedOut = true;
-      }
       deps.logger.warn("Tier 1 fast refresh failed during mid-playback recovery", {
         videoId: ctx.videoId,
         kind: err instanceof YtDlpError ? err.kind : "unknown",
@@ -437,7 +434,6 @@ async function executeRemotePhase(
 
   // Step 1b: yt-dlp Tier 1 refresh if cached >20s or originated from fast InnerTube
   if (
-    !timedOut &&
     ctx.failedTarget.tier === 1 &&
     (ageMs > 20_000 || ctx.failedTarget.resolvedBy === "innertube")
   ) {
