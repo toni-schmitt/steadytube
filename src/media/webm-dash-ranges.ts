@@ -103,27 +103,43 @@ export interface WebmProbeResult {
 }
 
 /**
- * Parse WebM/Matroska EBML header, Segment, Tracks, and Cues to extract
- * DASH `initRange` and `indexRange`.
+ * Read the EBML header and the Segment element header at the start of `buf`. Returns the offset
+ * of the Segment's first child, or null when either header is missing or malformed.
  */
-export function parseWebmDashRanges(buf: Uint8Array): WebmProbeResult {
+function findSegmentDataStart(buf: Uint8Array): number | null {
   let pos = 0;
 
   // 1. EBML header
   const ebmlId = readVint(buf, pos, true);
-  if (!ebmlId || ebmlId.value !== EBML_ID_HEADER) return { ranges: null };
+  if (!ebmlId || ebmlId.value !== EBML_ID_HEADER) return null;
   const ebmlSize = readVint(buf, pos + ebmlId.length, false);
-  if (!ebmlSize || ebmlSize.isUnknown) return { ranges: null };
+  if (!ebmlSize || ebmlSize.isUnknown) return null;
   pos = pos + ebmlId.length + ebmlSize.length + ebmlSize.value;
 
   // 2. Segment element
   const segId = readVint(buf, pos, true);
-  if (!segId || segId.value !== EBML_ID_SEGMENT) return { ranges: null };
+  if (!segId || segId.value !== EBML_ID_SEGMENT) return null;
   const segSize = readVint(buf, pos + segId.length, false);
-  if (!segSize) return { ranges: null };
-  const segmentDataStart = pos + segId.length + segSize.length;
-  pos = segmentDataStart;
+  if (!segSize) return null;
+  return pos + segId.length + segSize.length;
+}
 
+/**
+ * Walk the children of the Segment from `segmentDataStart` up to the first Cues or Cluster, or to
+ * the end of `buf`. `initEnd` is the last byte of the init section, `cuesStart` and `cuesEnd` the
+ * first and last byte of a Cues element found inline, and `seekHeadCuesRel` the Cues position a
+ * SeekHead states, relative to `segmentDataStart`. Each is null when the walk did not find it.
+ */
+function scanSegmentChildren(
+  buf: Uint8Array,
+  segmentDataStart: number,
+): {
+  initEnd: number | null;
+  cuesStart: number | null;
+  cuesEnd: number | null;
+  seekHeadCuesRel: number | null;
+} {
+  let pos = segmentDataStart;
   let initEnd: number | null = null;
   let cuesStart: number | null = null;
   let cuesEnd: number | null = null;
@@ -159,6 +175,18 @@ export function parseWebmDashRanges(buf: Uint8Array): WebmProbeResult {
     if (elemEnd > buf.byteLength || elemEnd <= pos) break;
     pos = elemEnd;
   }
+
+  return { initEnd, cuesStart, cuesEnd, seekHeadCuesRel };
+}
+
+/**
+ * Parse WebM/Matroska EBML header, Segment, Tracks, and Cues to extract
+ * DASH `initRange` and `indexRange`.
+ */
+export function parseWebmDashRanges(buf: Uint8Array): WebmProbeResult {
+  const segmentDataStart = findSegmentDataStart(buf);
+  if (segmentDataStart === null) return { ranges: null };
+  const { initEnd, cuesStart, cuesEnd, seekHeadCuesRel } = scanSegmentChildren(buf, segmentDataStart);
 
   if (initEnd !== null && cuesStart !== null && cuesEnd !== null && cuesEnd >= cuesStart) {
     return {
