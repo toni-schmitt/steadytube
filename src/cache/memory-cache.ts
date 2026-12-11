@@ -141,6 +141,15 @@ export class TtlLruCache<K, V> {
   }
 }
 
+// No permit was granted: the wait queue was full or the wait timed out. Callers answer this as
+// "busy", unlike a failure of the work the permit guards.
+export class SemaphoreBusyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SemaphoreBusyError";
+  }
+}
+
 export class Semaphore {
   private active = 0;
   private readonly queue: Array<() => void> = [];
@@ -238,7 +247,7 @@ export class Semaphore {
       return Promise.resolve();
     }
     if (this.queue.length >= this.maxQueueSize) {
-      return Promise.reject(new Error(`Semaphore queue full (${this.maxQueueSize})`));
+      return Promise.reject(new SemaphoreBusyError(`Semaphore queue full (${this.maxQueueSize})`));
     }
     return new Promise<void>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | null = null;
@@ -274,7 +283,7 @@ export class Semaphore {
           if (idx !== -1) {
             this.queue.splice(idx, 1);
             cleanup();
-            reject(new Error(`Semaphore acquire timed out after ${timeoutMs}ms`));
+            reject(new SemaphoreBusyError(`Semaphore acquire timed out after ${timeoutMs}ms`));
           }
         }, timeoutMs);
         timer.unref?.();
