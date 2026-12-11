@@ -69,6 +69,36 @@ function buildHeadersRecord(input: Headers): Record<string, string> {
   return out;
 }
 
+function buildOutboundHeaders(
+  url: URL,
+  headers: Headers,
+  bodyBuf: Buffer | null,
+  raw: boolean,
+): Record<string, string> {
+  const reqHeaders = buildHeadersRecord(headers);
+  reqHeaders["host"] = url.port ? `${url.hostname}:${url.port}` : url.hostname;
+  if (!reqHeaders["accept-encoding"]) {
+    reqHeaders["accept-encoding"] = raw ? "identity" : "gzip, deflate, br";
+  }
+  if (bodyBuf && !reqHeaders["content-length"]) {
+    reqHeaders["content-length"] = String(bodyBuf.byteLength);
+  }
+  return reqHeaders;
+}
+
+function buildResponseHeaders(input: http.IncomingHttpHeaders): Headers {
+  const resHeaders = new Headers();
+  for (const [k, v] of Object.entries(input)) {
+    if (v === undefined) continue;
+    if (Array.isArray(v)) {
+      for (const item of v) resHeaders.append(k, item);
+    } else {
+      resHeaders.set(k, v);
+    }
+  }
+  return resHeaders;
+}
+
 export interface Ipv4FetchOptions extends RequestInit {
   /** Timeout for DNS resolution + receiving response headers (ms). Default: 20000 */
   timeoutMs?: number;
@@ -106,6 +136,45 @@ function validateUrlPolicy(
   if (opts.allowedHost && !opts.allowedHost(url.hostname)) {
     throw new Error(`Refusing disallowed upstream host: ${url.hostname}`);
   }
+}
+
+/**
+ * Races `lookup` against the DNS timeout and the abort signal. The caller awaits `promise`
+ * itself and calls `clear` in its own `finally`, so no extra promise hop sits between a
+ * shared in-flight lookup settling and the request continuing.
+ */
+function raceDnsDeadline(
+  lookup: Promise<string>,
+  url: URL,
+  options: { signal?: AbortSignal | null; timeoutMs: number },
+  getAbortError: () => Error,
+): { promise: Promise<string>; clear: () => void } {
+  let dnsTimer: ReturnType<typeof setTimeout> | null = null;
+  let onDnsAbort: (() => void) | null = null;
+  const promise = Promise.race([
+    lookup,
+    new Promise<never>((_, reject) => {
+      dnsTimer = setTimeout(
+        () =>
+          reject(
+            new Error(`IPv4 DNS resolution timed out after ${options.timeoutMs}ms: ${url.hostname}`),
+          ),
+        options.timeoutMs,
+      );
+      dnsTimer.unref?.();
+      if (options.signal) {
+        onDnsAbort = () => reject(getAbortError());
+        options.signal.addEventListener("abort", onDnsAbort, { once: true });
+      }
+    }),
+  ]);
+  const clear = () => {
+    if (dnsTimer) clearTimeout(dnsTimer);
+    if (onDnsAbort && options.signal) {
+      options.signal.removeEventListener("abort", onDnsAbort);
+    }
+  };
+  return { promise, clear };
 }
 
 async function doSingleIpv4Request(
@@ -148,47 +217,25 @@ async function doSingleIpv4Request(
   }
 
   // Enforce deadline and abort signal across DNS resolution as well as socket headers
-  let dnsTimer: ReturnType<typeof setTimeout> | null = null;
-  let onDnsAbort: (() => void) | null = null;
+  const dnsLookup = raceDnsDeadline(
+    resolveIpv4(url.hostname, {
+      publicIpv4Only: options.publicIpv4Only,
+      alternate: options.alternateIpv4,
+    }),
+    url,
+    options,
+    getAbortError,
+  );
   let ipv4: string;
   try {
-    ipv4 = await Promise.race([
-      resolveIpv4(url.hostname, {
-        publicIpv4Only: options.publicIpv4Only,
-        alternate: options.alternateIpv4,
-      }),
-      new Promise<never>((_, reject) => {
-        dnsTimer = setTimeout(
-          () =>
-            reject(
-              new Error(`IPv4 DNS resolution timed out after ${options.timeoutMs}ms: ${url.hostname}`),
-            ),
-          options.timeoutMs,
-        );
-        dnsTimer.unref?.();
-        if (options.signal) {
-          onDnsAbort = () => reject(getAbortError());
-          options.signal.addEventListener("abort", onDnsAbort, { once: true });
-        }
-      }),
-    ]);
+    ipv4 = await dnsLookup.promise;
   } finally {
-    if (dnsTimer) clearTimeout(dnsTimer);
-    if (onDnsAbort && options.signal) {
-      options.signal.removeEventListener("abort", onDnsAbort);
-    }
+    dnsLookup.clear();
   }
 
   const remainingMs = Math.max(100, deadlineAt - Date.now());
 
-  const reqHeaders = buildHeadersRecord(headers);
-  reqHeaders["host"] = url.port ? `${url.hostname}:${url.port}` : url.hostname;
-  if (!reqHeaders["accept-encoding"]) {
-    reqHeaders["accept-encoding"] = options.raw ? "identity" : "gzip, deflate, br";
-  }
-  if (bodyBuf && !reqHeaders["content-length"]) {
-    reqHeaders["content-length"] = String(bodyBuf.byteLength);
-  }
+  const reqHeaders = buildOutboundHeaders(url, headers, bodyBuf, options.raw);
 
   return await new Promise((resolve, reject) => {
     let settled = false;
@@ -287,15 +334,7 @@ async function doSingleIpv4Request(
         return;
       }
       const statusText = res.statusMessage ?? "";
-      const resHeaders = new Headers();
-      for (const [k, v] of Object.entries(res.headers)) {
-        if (v === undefined) continue;
-        if (Array.isArray(v)) {
-          for (const item of v) resHeaders.append(k, item);
-        } else {
-          resHeaders.set(k, v);
-        }
-      }
+      const resHeaders = buildResponseHeaders(res.headers);
 
       const location = resHeaders.get("location");
 
