@@ -278,7 +278,8 @@ describe("progressive download fallback", () => {
               waitForBytes(minBytes, signal) {
                 if (status !== "downloading" || 350 >= minBytes) return Promise.resolve();
                 // Only the playback request's wait carries its signal; the startup check waits without one.
-                if (signal) reachedWait();
+                // Fail one tick later, so a request that answered without waiting has already settled.
+                if (signal) setImmediate(reachedWait);
                 return new Promise<void>((resolve) => waiters.push(resolve));
               },
             };
