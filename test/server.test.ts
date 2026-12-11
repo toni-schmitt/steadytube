@@ -142,6 +142,7 @@ describe("startServer", () => {
 describe("createApp", () => {
   test("createApp adopts unmarked default cacheDir while refusing explicit non-empty unmarked cacheDir", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-default-vs-explicit-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       // 1) Explicitly configured non-empty unmarked cacheDir is refused without deleting files
       const explicitDir = path.join(tmpDir, "explicit-cache");
@@ -172,7 +173,7 @@ describe("createApp", () => {
         JSON.stringify({ version: 1, families: { UULF: [{ id: "UULFlegacy0001", requestedAt: Date.now() }] } }),
       );
 
-      const app = createApp(
+      app = createApp(
         { ...makeTestConfig(legacyDefaultDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), cacheDirIsDefault: true },
         {
           logger: noopLogger,
@@ -184,8 +185,8 @@ describe("createApp", () => {
       expect(fs.existsSync(path.join(legacyDefaultDir, ".steadytube.cache-v1"))).toBe(true);
       expect(app.ephemeralStore.get("dQw4w9WgXcQ", "137")?.filePath).toBe(warmMedia);
       expect(fs.existsSync(rssPath)).toBe(true);
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
