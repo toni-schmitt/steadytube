@@ -162,9 +162,9 @@ describe("createGuardedInnertubeFetch", () => {
     let fetchStarted!: () => void;
     let finishFetch!: () => void;
     const wrapped = createGuardedInnertubeFetch(async (input, init) => {
-      seenAborted = Boolean(init?.signal?.aborted);
-      seenSignal = init?.signal ?? undefined;
-      // The headers the transport sends: init's when given, else the Request's own.
+      // The signal and headers the transport uses: init's when given, else the Request's own.
+      seenSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      seenAborted = Boolean(seenSignal?.aborted);
       seenCookie = new Headers(init?.headers !== undefined ? init.headers : (input as Request).headers).get("cookie");
       if (holdFetch) {
         fetchStarted();
