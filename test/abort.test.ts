@@ -17,6 +17,7 @@ describe("getAbortError", () => {
       expect(err).toBeInstanceOf(DOMException);
       expect(err.name).toBe("AbortError");
       expect(err.message).toBe("The operation was aborted.");
+      expect(getAbortError(signal)).not.toBe(err);
     }
   });
 });
