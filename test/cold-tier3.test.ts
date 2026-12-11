@@ -458,6 +458,7 @@ describe("cold Tier 3 downloads", () => {
                   like_count: 56,
                   is_unlisted: true,
                 },
+                primary_info: { published: { text: "Jan 2, 2024" } },
                 watch_next_feed: [],
               };
             },
@@ -491,6 +492,7 @@ describe("cold Tier 3 downloads", () => {
         viewCount: 1234,
         likeCount: 56,
         isListed: false,
+        published: Math.floor(Date.parse("Jan 2, 2024") / 1000),
       });
     } finally {
       app?.stop();
