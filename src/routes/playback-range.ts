@@ -93,77 +93,11 @@ export function validateUpstreamSegmentResponse(
   }
 
   if (res.status === 206) {
-    if (outboundRange === null) {
-      return { ok: false, reason: "recoverable_protocol" };
-    }
-    const parsedCr = parseContentRangeHeader(res.headers.get("content-range"));
-    if (!parsedCr || !("start" in parsedCr)) {
-      return { ok: false, reason: "recoverable_protocol" };
-    }
-    if (expectedTotal > 0) {
-      if (parsedCr.total === null) {
-        return { ok: false, reason: "recoverable_protocol" };
-      }
-      if (parsedCr.total !== expectedTotal) {
-        return { ok: false, reason: "layout_mismatch" };
-      }
-    }
-    const rangeLen = parsedCr.end - parsedCr.start + 1;
-    if (parsedCl !== null && parsedCl !== rangeLen) {
-      return { ok: false, reason: "recoverable_protocol" };
-    }
-
-    // Verify returned interval matches the forwarded single Range
-    const refTotal = expectedTotal > 0 ? expectedTotal : (parsedCr.total ?? 0);
-    if (refTotal > 0) {
-      const parsedReq = parseHttpRangeHeader(outboundRange, refTotal);
-      if (parsedReq === "unsatisfiable") {
-        return { ok: false, reason: "recoverable_protocol" };
-      }
-      if (parsedReq.isPartial && (parsedCr.start !== parsedReq.start || parsedCr.end !== parsedReq.end)) {
-        return { ok: false, reason: "recoverable_protocol" };
-      }
-    } else {
-      const m = /^bytes=(\d*)-(\d*)$/i.exec(outboundRange);
-      if (m) {
-        const [, rawStart, rawEnd] = m;
-        if (rawStart === "") {
-          const trimmedDigits = rawEnd!.replace(/^0+/, "");
-          if (!trimmedDigits) return { ok: false, reason: "recoverable_protocol" };
-          const maxSuffix = trimmedDigits.length > 15 ? Infinity : Number(trimmedDigits);
-          if (rangeLen > maxSuffix) {
-            return { ok: false, reason: "recoverable_protocol" };
-          }
-        } else {
-          const reqStart = Number(rawStart);
-          if (!Number.isFinite(reqStart) || parsedCr.start !== reqStart) {
-            return { ok: false, reason: "recoverable_protocol" };
-          }
-          if (rawEnd !== "" && compareUintStrings(String(parsedCr.end), rawEnd!) > 0) {
-            return { ok: false, reason: "recoverable_protocol" };
-          }
-        }
-      }
-    }
-
-    return { ok: true, expectedBodyBytes: rangeLen };
+    return validatePartialContentResponse(outboundRange, res, expectedTotal, parsedCl);
   }
 
   if (res.status === 416) {
-    if (outboundRange === null) {
-      return { ok: false, reason: "recoverable_protocol" };
-    }
-    const rawCr = res.headers.get("content-range");
-    if (rawCr !== null) {
-      const parsed = parseContentRangeHeader(rawCr);
-      if (!parsed || !("unsatisfiableTotal" in parsed)) {
-        return { ok: false, reason: "recoverable_protocol" };
-      }
-      if (expectedTotal > 0 && parsed.unsatisfiableTotal !== expectedTotal) {
-        return { ok: false, reason: "layout_mismatch" };
-      }
-    }
-    return { ok: true, expectedBodyBytes: 0 };
+    return validateRangeNotSatisfiableResponse(outboundRange, res, expectedTotal);
   }
 
   if (res.status === 200) {
@@ -177,6 +111,89 @@ export function validateUpstreamSegmentResponse(
   }
 
   return { ok: false, reason: "recoverable_protocol" };
+}
+
+function validatePartialContentResponse(
+  outboundRange: string | null,
+  res: Response,
+  expectedTotal: number,
+  parsedCl: number | null,
+): UpstreamValidationResult {
+  if (outboundRange === null) {
+    return { ok: false, reason: "recoverable_protocol" };
+  }
+  const parsedCr = parseContentRangeHeader(res.headers.get("content-range"));
+  if (!parsedCr || !("start" in parsedCr)) {
+    return { ok: false, reason: "recoverable_protocol" };
+  }
+  if (expectedTotal > 0) {
+    if (parsedCr.total === null) {
+      return { ok: false, reason: "recoverable_protocol" };
+    }
+    if (parsedCr.total !== expectedTotal) {
+      return { ok: false, reason: "layout_mismatch" };
+    }
+  }
+  const rangeLen = parsedCr.end - parsedCr.start + 1;
+  if (parsedCl !== null && parsedCl !== rangeLen) {
+    return { ok: false, reason: "recoverable_protocol" };
+  }
+
+  // Verify returned interval matches the forwarded single Range
+  const refTotal = expectedTotal > 0 ? expectedTotal : (parsedCr.total ?? 0);
+  if (refTotal > 0) {
+    const parsedReq = parseHttpRangeHeader(outboundRange, refTotal);
+    if (parsedReq === "unsatisfiable") {
+      return { ok: false, reason: "recoverable_protocol" };
+    }
+    if (parsedReq.isPartial && (parsedCr.start !== parsedReq.start || parsedCr.end !== parsedReq.end)) {
+      return { ok: false, reason: "recoverable_protocol" };
+    }
+  } else {
+    const m = /^bytes=(\d*)-(\d*)$/i.exec(outboundRange);
+    if (m) {
+      const [, rawStart, rawEnd] = m;
+      if (rawStart === "") {
+        const trimmedDigits = rawEnd!.replace(/^0+/, "");
+        if (!trimmedDigits) return { ok: false, reason: "recoverable_protocol" };
+        const maxSuffix = trimmedDigits.length > 15 ? Infinity : Number(trimmedDigits);
+        if (rangeLen > maxSuffix) {
+          return { ok: false, reason: "recoverable_protocol" };
+        }
+      } else {
+        const reqStart = Number(rawStart);
+        if (!Number.isFinite(reqStart) || parsedCr.start !== reqStart) {
+          return { ok: false, reason: "recoverable_protocol" };
+        }
+        if (rawEnd !== "" && compareUintStrings(String(parsedCr.end), rawEnd!) > 0) {
+          return { ok: false, reason: "recoverable_protocol" };
+        }
+      }
+    }
+  }
+
+  return { ok: true, expectedBodyBytes: rangeLen };
+}
+
+function validateRangeNotSatisfiableResponse(
+  outboundRange: string | null,
+  res: Response,
+  expectedTotal: number,
+): UpstreamValidationResult {
+  if (outboundRange === null) {
+    return { ok: false, reason: "recoverable_protocol" };
+  }
+  const rawCr = res.headers.get("content-range");
+  if (rawCr !== null) {
+    const parsed = parseContentRangeHeader(rawCr);
+    if (!parsed || !("unsatisfiableTotal" in parsed)) {
+      return { ok: false, reason: "recoverable_protocol" };
+    }
+    if (expectedTotal > 0 && parsed.unsatisfiableTotal !== expectedTotal) {
+      return { ok: false, reason: "layout_mismatch" };
+    }
+  }
+  return { ok: true, expectedBodyBytes: 0 };
 }
 
 export function classifyRequestedRange(req: Request, totalSize: number): RequestedRangeInfo {
