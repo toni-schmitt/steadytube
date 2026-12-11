@@ -5,6 +5,9 @@ import path from "node:path";
 import { EphemeralStore } from "../src/cache/ephemeral-store.ts";
 import { noopLogger } from "../src/logger.ts";
 
+// Root ignores directory permissions, so the chmod-based tests cannot make an unlink or a listing fail.
+const isRoot = process.getuid?.() === 0;
+
 describe("EphemeralStore cache directory scan, lock and ownership", () => {
   test("scanExistingFiles removes orphaned .stage-* dirs and -FragN sidecars on startup", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-stage-scan-"));
@@ -137,7 +140,7 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
     }
   });
 
-  test("failed unlink keeps disk bytes accounted until subsequent cleanup removes the file", () => {
+  test.skipIf(isRoot)("failed unlink keeps disk bytes accounted until subsequent cleanup removes the file", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-unlink-fail-"));
     try {
       const store = new EphemeralStore(tmpDir, 2000, 60_000);
@@ -197,7 +200,7 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
     }
   });
 
-  test("failed eviction unlink inside reserveBytes stays budgeted until cleanup removes the file", () => {
+  test.skipIf(isRoot)("failed eviction unlink inside reserveBytes stays budgeted until cleanup removes the file", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-evict-unlink-fail-"));
     try {
       // reserveBytes() re-reads retired bytes AFTER cleanup() fails to unlink an unpinned entry
@@ -225,7 +228,7 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
     }
   });
 
-  test("failed startup unlink of an expired file stays budgeted until cleanup removes it", () => {
+  test.skipIf(isRoot)("failed startup unlink of an expired file stays budgeted until cleanup removes it", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-startup-unlink-fail-"));
     try {
       // Failed startup unlink of an expired file stays accounted in totalBytes & blocks over-budget reserveBytes
@@ -256,8 +259,7 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
     }
   });
 
-  // Root reads a mode-000 directory anyway, so the directory is only unreadable for other users.
-  test.skipIf(process.getuid?.() === 0)("startup scan skips an unreadable video directory and still scans the others", () => {
+  test.skipIf(isRoot)("startup scan skips an unreadable video directory and still scans the others", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-unreadable-dir-"));
     const unreadableDir = path.join(tmpDir, "vidLocked");
     try {
