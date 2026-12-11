@@ -36,7 +36,7 @@ jobs:
       - name: Compile ${{ matrix.asset }}
         run: |
           mkdir -p dist
-          bun run build --target=${{ matrix.target }}
+          bun run build
           chmod +x dist/steadytube
           file dist/steadytube
 
