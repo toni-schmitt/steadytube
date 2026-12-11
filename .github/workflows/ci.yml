@@ -52,7 +52,7 @@ jobs:
       - name: Build standalone binary
         run: |
           mkdir -p dist
-          bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig src/index.ts --outfile dist/steadytube
+          bun run build
 
       - name: Smoke test binary
         run: ./scripts/smoke-test.sh dist
@@ -72,13 +72,15 @@ jobs:
           fi
           ruby -c /tmp/steadytube.rb
 
+      # The build script writes dist/steadytube, so this replaces the native binary that the smoke
+      # test above has already run.
       - name: Verify macOS x64 cross-compile
         if: runner.os == 'macOS'
         run: |
-          mkdir -p dist-x64
-          bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --target=bun-darwin-x64 src/index.ts --outfile dist-x64/steadytube
-          file dist-x64/steadytube
-          file dist-x64/steadytube | grep -q 'x86_64' || { echo "missing x86_64 binary" >&2; exit 1; }
+          bun run build --target=bun-darwin-x64
+          kind=$(file -b dist/steadytube)
+          echo "$kind"
+          [[ "$kind" == *x86_64* ]] || { echo "missing x86_64 binary" >&2; exit 1; }
 
   # The only check the main ruleset requires, so adding or renaming jobs above
   # never touches the ruleset. It has no name: because the check is matched by

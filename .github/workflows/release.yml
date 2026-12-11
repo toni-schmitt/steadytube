@@ -97,19 +97,15 @@ jobs:
           - runner: macos-latest
             target: bun-darwin-arm64
             asset: steadytube-macos-arm64
-            smoke: true
           - runner: macos-latest
             target: bun-darwin-x64
             asset: steadytube-macos-x64
-            smoke: false
           - runner: ubuntu-latest
             target: bun-linux-x64
             asset: steadytube-linux-x64
-            smoke: true
           - runner: ubuntu-24.04-arm
             target: bun-linux-arm64
             asset: steadytube-linux-arm64
-            smoke: true
     runs-on: ${{ matrix.runner }}
     # Without a limit, a hung step holds the runner for GitHub's default of six hours.
     timeout-minutes: 10
@@ -128,12 +124,25 @@ jobs:
       - name: Compile ${{ matrix.asset }}
         run: |
           mkdir -p dist
-          bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --target=${{ matrix.target }} src/index.ts --outfile dist/steadytube
+          bun run build --target=${{ matrix.target }}
           chmod +x dist/steadytube
           file dist/steadytube
 
+      # The x64 binary is smoke-tested under Rosetta on the Apple Silicon runner. An arm64 binary
+      # would pass that test natively, so the architecture is checked first.
+      - name: Check the x64 binary and install Rosetta
+        if: matrix.target == 'bun-darwin-x64'
+        run: |
+          kind=$(file -b dist/steadytube)
+          if [[ "$kind" != *x86_64* ]]; then
+            echo "dist/steadytube is not an x86_64 binary: $kind" >&2
+            exit 1
+          fi
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+
       - name: Smoke test
-        if: matrix.smoke
         run: ./scripts/smoke-test.sh dist
 
       - name: Package tarball
