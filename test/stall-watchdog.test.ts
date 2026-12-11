@@ -191,4 +191,28 @@ describe("withStallWatchdog & client-abort isolation", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("withStallWatchdog fails a body shorter or longer than its expected length and calls onStall", async () => {
+    let truncStalls = 0;
+    const shortBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(10));
+        controller.close();
+      },
+    });
+    const guardedShort = withStallWatchdog(shortBody, 500, undefined, () => { truncStalls++; }, 50);
+    await expect(new Response(guardedShort).arrayBuffer()).rejects.toThrow(/truncated/i);
+    expect(truncStalls).toBe(1);
+
+    let overStalls = 0;
+    const overBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(60));
+        controller.close();
+      },
+    });
+    const guardedOver = withStallWatchdog(overBody, 500, undefined, () => { overStalls++; }, 50);
+    await expect(new Response(guardedOver).arrayBuffer()).rejects.toThrow(/exceeded expected/i);
+    expect(overStalls).toBe(1);
+  });
 });
