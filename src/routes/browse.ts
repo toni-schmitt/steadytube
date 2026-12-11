@@ -204,56 +204,12 @@ export class BrowseRoutes {
     const isPlaylistTab =
       tab === "playlists" || tab === "releases" || tab === "podcasts" || tab === "courses";
 
+    // The parts are awaited inside this try (`return await`, the search driver), so their rejections
+    // reach the error mapping below.
     try {
       // Handle continuation pagination first (strictly bound to channel + tab)
       if (continuationToken) {
-        const state = this.channelContinuations.get(continuationToken);
-        const matchesOwner =
-          Boolean(state) &&
-          state!.tab === tab &&
-          (state!.channelId === channelIdOrHandle || state!.channelParam === channelIdOrHandle);
-        if (!state || !matchesOwner) {
-          return Response.json(
-            isPlaylistTab
-              ? { playlists: [], continuation: null }
-              : tab === "community" || tab === "posts"
-                ? { comments: [], continuation: null }
-                : { videos: [], continuation: null },
-          );
-        }
-        const nextFeed = await state.feed.getContinuation();
-        const nextToken = nextFeed?.has_continuation
-          ? this.channelContinuations.put({
-              kind: state.kind,
-              channelId: state.channelId,
-              channelParam: state.channelParam,
-              tab: state.tab,
-              channelAuthor: state.channelAuthor,
-              feed: nextFeed,
-            })
-          : null;
-
-        if (state.kind === "playlists") {
-          const items = (nextFeed.playlists || nextFeed.videos || [])
-            .map((p: unknown) =>
-              mapYoutubeiPlaylistCard(p, origin, {
-                author: state.channelAuthor,
-                authorId: state.channelId,
-              }),
-            )
-            .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
-          return Response.json({ playlists: items, continuation: nextToken });
-        }
-
-        const items = (nextFeed.videos || [])
-          .map((v: unknown) =>
-            mapYoutubeiVideoNode(v, origin, {
-              author: state.channelAuthor,
-              authorId: state.channelId,
-            }),
-          )
-          .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
-        return Response.json({ videos: items, continuation: nextToken });
+        return await this.continueChannelTab(channelIdOrHandle, tab, continuationToken, isPlaylistTab, origin);
       }
 
       if (tab === "community" || tab === "posts") {
@@ -267,132 +223,25 @@ export class BrowseRoutes {
       const channelId = String(channel.metadata?.external_id || resolvedId);
 
       if (tab === "search") {
-        const q = (url.searchParams.get("q") || "").trim();
-        if (!q) return Response.json([]);
-        if (q.length > MAX_SEARCH_QUERY_LEN) {
-          return Response.json({ error: "Search query too long" }, { status: 400 });
-        }
-        const page = Math.max(1, Math.floor(Number(url.searchParams.get("page") || 1) || 1));
-        if (page > MAX_SEARCH_PAGES) {
-          return Response.json([]);
-        }
-        const sessionKey = `chsearch:${channelId}:${q}`;
-        let session = await getOrInitSession(this.searchSessions, this.searchInitInflight, sessionKey, page === 1, async () => {
-          const searchFeed: any = await channel.search(q);
-          const items = (searchFeed.videos || searchFeed.posts || [])
-            .map((n: unknown) =>
-              mapYoutubeiVideoNode(n, CACHE_ORIGIN, { author: channelAuthor, authorId: channelId }),
-            )
-            .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
-          return { pages: [items], lastResult: searchFeed };
-        });
-
-        const paging = advanceSession(
-          this.searchSessions,
-          this.searchInitInflight,
-          sessionKey,
-          session,
-          (s) => s.pages.length >= page,
-          (activeSession) => {
-            if (activeSession.exhausted || !activeSession.lastResult?.has_continuation) {
-              return undefined;
-            }
-            return (async () => {
-              const next: any = await activeSession.lastResult.getContinuation();
-              const more = (next.videos || next.posts || [])
-                .map((n: unknown) =>
-                  mapYoutubeiVideoNode(n, CACHE_ORIGIN, { author: channelAuthor, authorId: channelId }),
-                )
-                .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
-              activeSession.pages.push(more);
-              activeSession.lastResult = next;
-              if (more.length === 0) {
-                const emptyCount = (activeSession.consecutiveEmptyPages ?? 0) + 1;
-                activeSession.consecutiveEmptyPages = emptyCount;
-                if (emptyCount >= MAX_CONSECUTIVE_EMPTY_SEARCH_PAGES) {
-                  activeSession.exhausted = true;
-                }
-                return;
-              }
-              activeSession.consecutiveEmptyPages = 0;
-            })();
-          },
-        );
-        // Awaited here, not in a helper, so the response is built in the same microtask as the last
-        // paging check; see advanceSession.
-        let progress = paging.next();
+        // Driven here, not awaited as an async method, so the response is returned in the same
+        // microtask as the last paging check; see searchChannel.
+        const search = this.searchChannel(channel, channelAuthor, channelId, url, origin);
+        let progress = search.next();
         while (!progress.done) {
           let settled: unknown;
           try {
             settled = await progress.value;
           } catch (err) {
-            progress = paging.throw(err);
+            progress = search.throw(err);
             continue;
           }
-          progress = paging.next(settled);
+          progress = search.next(settled);
         }
-        session = progress.value;
-
-        return Response.json(rebindBrowseItemsOrigin(session.pages[page - 1] || [], CACHE_ORIGIN, origin));
+        return progress.value;
       }
 
-      let feed: any;
-      if (tab === "home" || tab === "videos" || tab === "latest") {
-        feed = await channel.getVideos();
-      } else if (tab === "streams" || tab === "live") {
-        feed = await channel.getLiveStreams();
-      } else if (tab === "shorts") {
-        feed = await channel.getShorts();
-      } else if (tab === "playlists") {
-        feed = await channel.getPlaylists();
-      } else if (tab === "releases") {
-        feed = await channel.getReleases();
-      } else if (tab === "podcasts") {
-        feed = await channel.getPodcasts();
-      } else {
-        feed = await channel.getCourses();
-      }
-
-      // Apply sort filter if requested (newest / popular / oldest)
-      if (!isPlaylistTab && feed && Array.isArray(feed.filters) && feed.filters.length > 1) {
-        if (sortBy === "popular") {
-          const popFilter = feed.filters.find((f: string) => /popular/i.test(f));
-          if (popFilter) feed = await feed.applyFilter(popFilter);
-        } else if (sortBy === "oldest") {
-          const oldFilter = feed.filters.find((f: string) => /oldest/i.test(f));
-          if (oldFilter) feed = await feed.applyFilter(oldFilter);
-        }
-      }
-
-      const nextToken = feed?.has_continuation
-        ? this.channelContinuations.put({
-            kind: isPlaylistTab ? "playlists" : "videos",
-            channelId,
-            channelParam: channelIdOrHandle,
-            tab,
-            channelAuthor,
-            feed,
-          })
-        : null;
-
-      if (isPlaylistTab) {
-        const rawPlaylists = feed?.playlists || [];
-        const playlists = rawPlaylists
-          .map((p: unknown) =>
-            mapYoutubeiPlaylistCard(p, origin, { author: channelAuthor, authorId: channelId }),
-          )
-          .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
-        return Response.json({ playlists, continuation: nextToken });
-      }
-
-      const rawVideos = feed?.videos || [];
-      const videos = rawVideos
-        .map((v: unknown) =>
-          mapYoutubeiVideoNode(v, origin, { author: channelAuthor, authorId: channelId }),
-        )
-        .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
-
-      return Response.json({ videos, continuation: nextToken });
+      const feed = await this.fetchChannelTabFeed(channel, tab, sortBy, isPlaylistTab);
+      return this.serializeChannelTab(feed, channelIdOrHandle, tab, isPlaylistTab, channelAuthor, channelId, origin);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.logger.warn("Channel tab fetch failed", { channelIdOrHandle, tab, error: msg });
@@ -405,6 +254,202 @@ export class BrowseRoutes {
       }
       return Response.json({ error: msg }, { status: 500 });
     }
+  }
+
+  private async continueChannelTab(
+    channelIdOrHandle: string,
+    tab: string,
+    continuationToken: string,
+    isPlaylistTab: boolean,
+    origin: string,
+  ): Promise<Response> {
+    const state = this.channelContinuations.get(continuationToken);
+    const matchesOwner =
+      Boolean(state) &&
+      state!.tab === tab &&
+      (state!.channelId === channelIdOrHandle || state!.channelParam === channelIdOrHandle);
+    if (!state || !matchesOwner) {
+      return Response.json(
+        isPlaylistTab
+          ? { playlists: [], continuation: null }
+          : tab === "community" || tab === "posts"
+            ? { comments: [], continuation: null }
+            : { videos: [], continuation: null },
+      );
+    }
+    const nextFeed = await state.feed.getContinuation();
+    const nextToken = nextFeed?.has_continuation
+      ? this.channelContinuations.put({
+          kind: state.kind,
+          channelId: state.channelId,
+          channelParam: state.channelParam,
+          tab: state.tab,
+          channelAuthor: state.channelAuthor,
+          feed: nextFeed,
+        })
+      : null;
+
+    if (state.kind === "playlists") {
+      const items = (nextFeed.playlists || nextFeed.videos || [])
+        .map((p: unknown) =>
+          mapYoutubeiPlaylistCard(p, origin, {
+            author: state.channelAuthor,
+            authorId: state.channelId,
+          }),
+        )
+        .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
+      return Response.json({ playlists: items, continuation: nextToken });
+    }
+
+    const items = (nextFeed.videos || [])
+      .map((v: unknown) =>
+        mapYoutubeiVideoNode(v, origin, {
+          author: state.channelAuthor,
+          authorId: state.channelId,
+        }),
+      )
+      .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
+    return Response.json({ videos: items, continuation: nextToken });
+  }
+
+  /**
+   * A generator for the same reason as advanceSession: it yields every promise it waits on, and
+   * handleChannelTab awaits them and returns the response this builds right after the last paging
+   * check. Awaited as an async method, the response would reach the caller one microtask later; when
+   * the caller starts a refresh right after that answer, an overlapping page request can then answer
+   * from a different session generation.
+   */
+  private *searchChannel(
+    channel: any,
+    channelAuthor: string,
+    channelId: string,
+    url: URL,
+    origin: string,
+  ): Generator<Promise<unknown>, Response, unknown> {
+    const q = (url.searchParams.get("q") || "").trim();
+    if (!q) return Response.json([]);
+    if (q.length > MAX_SEARCH_QUERY_LEN) {
+      return Response.json({ error: "Search query too long" }, { status: 400 });
+    }
+    const page = Math.max(1, Math.floor(Number(url.searchParams.get("page") || 1) || 1));
+    if (page > MAX_SEARCH_PAGES) {
+      return Response.json([]);
+    }
+    const sessionKey = `chsearch:${channelId}:${q}`;
+    let session = (yield getOrInitSession(this.searchSessions, this.searchInitInflight, sessionKey, page === 1, async () => {
+      const searchFeed: any = await channel.search(q);
+      const items = (searchFeed.videos || searchFeed.posts || [])
+        .map((n: unknown) =>
+          mapYoutubeiVideoNode(n, CACHE_ORIGIN, { author: channelAuthor, authorId: channelId }),
+        )
+        .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
+      return { pages: [items], lastResult: searchFeed };
+    })) as CachedSearchSession;
+
+    session = yield* advanceSession(
+      this.searchSessions,
+      this.searchInitInflight,
+      sessionKey,
+      session,
+      (s) => s.pages.length >= page,
+      (activeSession) => {
+        if (activeSession.exhausted || !activeSession.lastResult?.has_continuation) {
+          return undefined;
+        }
+        return (async () => {
+          const next: any = await activeSession.lastResult.getContinuation();
+          const more = (next.videos || next.posts || [])
+            .map((n: unknown) =>
+              mapYoutubeiVideoNode(n, CACHE_ORIGIN, { author: channelAuthor, authorId: channelId }),
+            )
+            .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
+          activeSession.pages.push(more);
+          activeSession.lastResult = next;
+          if (more.length === 0) {
+            const emptyCount = (activeSession.consecutiveEmptyPages ?? 0) + 1;
+            activeSession.consecutiveEmptyPages = emptyCount;
+            if (emptyCount >= MAX_CONSECUTIVE_EMPTY_SEARCH_PAGES) {
+              activeSession.exhausted = true;
+            }
+            return;
+          }
+          activeSession.consecutiveEmptyPages = 0;
+        })();
+      },
+    );
+
+    return Response.json(rebindBrowseItemsOrigin(session.pages[page - 1] || [], CACHE_ORIGIN, origin));
+  }
+
+  private async fetchChannelTabFeed(channel: any, tab: string, sortBy: string, isPlaylistTab: boolean): Promise<any> {
+    let feed: any;
+    if (tab === "home" || tab === "videos" || tab === "latest") {
+      feed = await channel.getVideos();
+    } else if (tab === "streams" || tab === "live") {
+      feed = await channel.getLiveStreams();
+    } else if (tab === "shorts") {
+      feed = await channel.getShorts();
+    } else if (tab === "playlists") {
+      feed = await channel.getPlaylists();
+    } else if (tab === "releases") {
+      feed = await channel.getReleases();
+    } else if (tab === "podcasts") {
+      feed = await channel.getPodcasts();
+    } else {
+      feed = await channel.getCourses();
+    }
+
+    // Apply sort filter if requested (newest / popular / oldest)
+    if (!isPlaylistTab && feed && Array.isArray(feed.filters) && feed.filters.length > 1) {
+      if (sortBy === "popular") {
+        const popFilter = feed.filters.find((f: string) => /popular/i.test(f));
+        if (popFilter) feed = await feed.applyFilter(popFilter);
+      } else if (sortBy === "oldest") {
+        const oldFilter = feed.filters.find((f: string) => /oldest/i.test(f));
+        if (oldFilter) feed = await feed.applyFilter(oldFilter);
+      }
+    }
+    return feed;
+  }
+
+  private serializeChannelTab(
+    feed: any,
+    channelIdOrHandle: string,
+    tab: string,
+    isPlaylistTab: boolean,
+    channelAuthor: string,
+    channelId: string,
+    origin: string,
+  ): Response {
+    const nextToken = feed?.has_continuation
+      ? this.channelContinuations.put({
+          kind: isPlaylistTab ? "playlists" : "videos",
+          channelId,
+          channelParam: channelIdOrHandle,
+          tab,
+          channelAuthor,
+          feed,
+        })
+      : null;
+
+    if (isPlaylistTab) {
+      const rawPlaylists = feed?.playlists || [];
+      const playlists = rawPlaylists
+        .map((p: unknown) =>
+          mapYoutubeiPlaylistCard(p, origin, { author: channelAuthor, authorId: channelId }),
+        )
+        .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
+      return Response.json({ playlists, continuation: nextToken });
+    }
+
+    const rawVideos = feed?.videos || [];
+    const videos = rawVideos
+      .map((v: unknown) =>
+        mapYoutubeiVideoNode(v, origin, { author: channelAuthor, authorId: channelId }),
+      )
+      .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
+
+    return Response.json({ videos, continuation: nextToken });
   }
 
   /**
