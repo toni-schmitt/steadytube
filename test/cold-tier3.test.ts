@@ -151,8 +151,10 @@ describe("cold Tier 3 downloads", () => {
       expect(cReuse.tier).toBe(3);
       expect(coldDownloads).toBe(2); // Reused!
 
-      // The drain below runs under a newer source revision.
+      // The drain below runs under a newer source revision and a raised cold Tier 3 limit, which is
+      // read from the live config; the cache store keeps the cap it was created with.
       coldLmt = "222";
+      appCold.config.playback.ephemeralBuffer.maxCacheBytes = 50_000;
 
       // #9: Calling stop() while a cold Tier 3 download is active keeps .steadytube.lock held until awaitShutdown() drains!
       holdNextDownload = true;
