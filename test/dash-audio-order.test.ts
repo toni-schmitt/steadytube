@@ -113,7 +113,7 @@ describe("DASH audio track order", () => {
     }
   });
 
-  test("an original track marked only by is_original comes before an earlier-listed dub, with Role main", async () => {
+  test("when a dub is listed before an original marked only by is_original, the first audio AdaptationSet is English with Role main and the second French", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-dash-lang-8a-"));
     let appOrigOnly: ReturnType<typeof createApp> | undefined;
     try {
@@ -198,7 +198,7 @@ describe("DASH audio track order", () => {
     }
   });
 
-  test("without an original track, the dub the source marks as default comes first with Role main", async () => {
+  test("without an original track, the first audio AdaptationSet is French, the language of the default-marked dub, with Role main, and the second Spanish", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-dash-lang-8b-"));
     let appDefaultDub: ReturnType<typeof createApp> | undefined;
     try {
@@ -285,7 +285,7 @@ describe("DASH audio track order", () => {
     }
   });
 
-  test("an explicitly tagged original comes before an earlier untagged track that is only inferred original, and only the tagged one gets a language and Role main", async () => {
+  test("when an untagged inferred original is listed before an explicitly tagged English original, the first audio AdaptationSet is English with Role main, and the second has neither a language nor Role main", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-dash-lang-8c-"));
     let appExpOrig: ReturnType<typeof createApp> | undefined;
     try {

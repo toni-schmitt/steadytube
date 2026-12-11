@@ -10,7 +10,7 @@ import { makeTestConfig } from "./helpers/app.ts";
 import { makeGlobalSidxMp4Bytes, makeMp4StreamBytes, makeWebmStreamBytes } from "./helpers/media-bytes.ts";
 
 describe("DASH audio languages", () => {
-  test("an InnerTube manifest gets one lang-tagged audio AdaptationSet per language with unique Representation ids, and a track without a language field takes it from its audio track", async () => {
+  test("an InnerTube manifest gets one lang-tagged audio AdaptationSet per language, and a track without a language field takes it from its audio track", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-dash-lang-1-"));
     let appIt: ReturnType<typeof createApp> | undefined;
     try {
@@ -247,7 +247,7 @@ describe("DASH audio languages", () => {
     }
   });
 
-  test("a yt-dlp manifest uses InnerTube range hints for same-language original and secondary tracks and for a DRC track flagged only in xtags, and probes formats whose hints conflict or whose clen or lmt does not match", async () => {
+  test("a yt-dlp manifest skips the range probe for same-language original and secondary tracks and for a DRC track whose InnerTube hint flags DRC only in xtags, and probes formats whose hints conflict or whose clen or lmt does not match", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-dash-lang-6-"));
     let appHintSafety: ReturnType<typeof createApp> | undefined;
     try {

@@ -10,7 +10,7 @@ import { makeTestConfig } from "./helpers/app.ts";
 import { makeGlobalSidxMp4Bytes } from "./helpers/media-bytes.ts";
 
 describe("Tier 3 audio language", () => {
-  test("Tier 3 audio whose downloaded size differs from the declared filesize gets no language or audio roles", async () => {
+  test("Tier 3 audio of an original-track listing whose downloaded size differs from the declared filesize has neither a language nor audio roles", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-dash-lang-5-"));
     let appTier3: ReturnType<typeof createApp> | undefined;
     try {
@@ -80,7 +80,7 @@ describe("Tier 3 audio language", () => {
     }
   });
 
-  test("when the signed-in audio download fails, the video reports no audio language, also on a later request that downloads nothing new", async () => {
+  test("with signed-in Tier 3 downloads enabled, a video whose listing names ja audio reports no audio language, also on a later request that downloads nothing new", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-dash-lang-9-"));
     let appTier3Cache: ReturnType<typeof createApp> | undefined;
     try {
@@ -156,7 +156,7 @@ describe("Tier 3 audio language", () => {
     }
   });
 
-  test("when the listing changes the language of Tier 3 audio cached without a revision from en to ja, a second request that downloads nothing new reports no audio language", async () => {
+  test("Tier 3 audio cached without a revision and first labelled en reports no audio language on a second request that downloads nothing new", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-dash-lang-10-"));
     let appLenOnly: ReturnType<typeof createApp> | undefined;
     try {

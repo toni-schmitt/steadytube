@@ -10,7 +10,7 @@ import { makeTestConfig } from "./helpers/app.ts";
 import { makeGlobalSidxMp4Bytes, makeMp4StreamBytes, makeWebmStreamBytes } from "./helpers/media-bytes.ts";
 
 describe("DASH audio track variants", () => {
-  test("in an InnerTube manifest, the descriptive, Stable Volume and Voice Boost variants of a language get separate audio AdaptationSets, marked by Role and, for the last two, by label", async () => {
+  test("an InnerTube manifest with descriptive, Stable Volume and Voice Boost variants has four audio AdaptationSets carrying the description and enhanced-audio-intelligibility Roles and the Stable Volume and Voice Boost labels", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-dash-lang-3a-"));
     let appVarIt: ReturnType<typeof createApp> | undefined;
     try {
@@ -123,7 +123,7 @@ describe("DASH audio track variants", () => {
     }
   });
 
-  test("a yt-dlp audio format whose language has a -desc suffix gets its own AdaptationSet tagged en-US with Role description", async () => {
+  test("a yt-dlp audio format whose language has a -desc suffix appears in a second AdaptationSet tagged en-US, not en-US-desc, with Role description", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-dash-lang-3b-"));
     let appDescYt: ReturnType<typeof createApp> | undefined;
     try {
@@ -229,7 +229,7 @@ describe("DASH audio track variants", () => {
     }
   });
 
-  test("in a yt-dlp manifest, a manual and an automatic French dub get separate AdaptationSets with Role dub, and only the automatic dub is probed for its byte ranges", async () => {
+  test("in a yt-dlp manifest, a manual and an automatic French dub appear in two French AdaptationSets with Role dub, the first without the automatic dub, and only the automatic dub is probed for its byte ranges", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-dash-lang-7-"));
     let appDubKinds: ReturnType<typeof createApp> | undefined;
     try {
@@ -342,7 +342,7 @@ describe("DASH audio track variants", () => {
     }
   });
 
-  test("a dub the source marks as default comes first with Role main, ahead of an untagged inferred original, and the French Stable Volume, auto-dubbed Stable Volume and auto-dubbed tracks get distinct labels", async () => {
+  test("with a default-marked French dub and an untagged inferred original, the first audio AdaptationSet is French with Role main, the second has no language, and the others carry the Stable Volume, auto-dubbed Stable Volume and auto-dubbed French labels", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-dash-lang-11-"));
     let appEdgeLabels: ReturnType<typeof createApp> | undefined;
     try {
