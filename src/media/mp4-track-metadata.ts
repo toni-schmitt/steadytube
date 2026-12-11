@@ -249,7 +249,8 @@ export function probeMp4TrackMetadata(filePath: string): ProbedMp4TrackMetadata 
     }
 
     // 3. sidx subsegment duration sum if still 0 (common with +empty_moov+global_sidx)
-    if (!meta.durationSec && sidxOffset >= 0) {
+    // A sidx of header + 24 bytes or less holds no reference, so it is not read at all.
+    if (!meta.durationSec && sidxOffset >= 0 && sidxSize > sidxHeaderSize + 24) {
       const sidx = readMp4Sidx(fd, sidxOffset, sidxSize, sidxHeaderSize, { unknownVersionAsV1: true });
       const totalSubDur = sidx?.references.reduce((sum, ref) => sum + ref.subsegmentDuration, 0) ?? 0;
       if (sidx && totalSubDur > 0) {
