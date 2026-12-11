@@ -214,6 +214,20 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
     }
   });
 
+  test("an unusable lock file is reported as a lock failure on the cache directory", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-lock-unusable-"));
+    try {
+      new EphemeralStore(tmpDir, 10_000, 60_000).close();
+      const flockPath = path.join(tmpDir, ".steadytube.flock");
+      fs.rmSync(flockPath);
+      fs.mkdirSync(flockPath);
+
+      expect(() => new EphemeralStore(tmpDir, 10_000, 60_000)).toThrow(`${refusal(tmpDir)}: EISDIR`);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   test("a second store in the same process is refused while the owner is open, even with a forged dead-PID lockfile", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-flock-theft-"));
     try {

@@ -112,8 +112,7 @@ function createShutdown(
 
   return {
     stop() {
-      // Flushes feed families first: the default persistence check fails once the store begins
-      // shutting down or closes.
+      // Flushes feed families first, while this instance still owns the cache directory.
       mediaProxy.stop();
       resolver.stop();
       if (resolver.hasActiveDiskWork()) {

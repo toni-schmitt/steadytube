@@ -28,7 +28,8 @@ export class CacheDirLock {
   /**
    * Takes the lock, or returns "failed" while another store in this process or another process
    * holds it. Throws when the lock file cannot be opened or written, and where flock(2) cannot be
-   * loaded: without it a second instance could not be kept out, so the directory is not used.
+   * loaded: without it a second instance could not be kept out, so the directory is not used. Each
+   * error names the directory and says that it could not be locked.
    */
   tryAcquire(): CacheDirLockAcquireResult {
     if (this.ownsCleanupLock) return "already-owned";
@@ -44,11 +45,16 @@ export class CacheDirLock {
 
     // A kernel-enforced exclusive flock on a never-unlinked inode: the OS keeps every other open of
     // the file out, also in this process, and releases the lock when the process exits or crashes.
-    const flockFd = fs.openSync(flockPath, "a+");
+    let flockFd: number;
+    try {
+      flockFd = fs.openSync(flockPath, "a+");
+    } catch (err) {
+      throw this.lockError(err instanceof Error ? err.message : String(err), err);
+    }
     const osLocked = tryOsFlockExNb(flockFd);
     if (osLocked === null) {
       fs.closeSync(flockFd);
-      throw new Error(`Could not lock cache directory "${this.resolvedBaseDir}": flock is not available on this platform`);
+      throw this.lockError("flock is not available on this platform");
     }
     if (!osLocked) {
       fs.closeSync(flockFd);
@@ -71,13 +77,17 @@ export class CacheDirLock {
         // Ignore
       }
       fs.closeSync(flockFd);
-      throw err;
+      throw this.lockError(err instanceof Error ? err.message : String(err), err);
     }
 
     this.lockFd = flockFd;
     activeStoreLocks.set(this.resolvedBaseDir, this.lockToken);
     this.ownsCleanupLock = true;
     return "acquired";
+  }
+
+  private lockError(detail: string, cause?: unknown): Error {
+    return new Error(`Could not lock cache directory "${this.resolvedBaseDir}": ${detail}`, { cause });
   }
 
   release(): void {

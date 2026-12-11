@@ -213,10 +213,11 @@ export class EphemeralStore {
    * directory is refused: running it without the lock let it serve files the owner had replaced.
    */
   acquireLock(waitMs = 0): void {
-    const deadline = Date.now() + waitMs;
+    // Monotonic, so a wall-clock step during a restart does not cut the wait short.
+    const deadline = performance.now() + waitMs;
     let result = this.cleanupLock.tryAcquire();
     while (result === "failed") {
-      if (Date.now() >= deadline) {
+      if (performance.now() >= deadline) {
         throw new Error(
           `Could not lock cache directory "${this.resolvedBaseDir}": another SteadyTube instance is using it. Stop that instance, or point cacheDir (config.json) or STEADYTUBE_CACHE_DIR at another directory.`,
         );
