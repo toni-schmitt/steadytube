@@ -1,6 +1,7 @@
 import type { AppConfig } from "../config.ts";
 import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
+import { KNOWN_WEBM_AUDIO_ITAGS } from "../cache/disk-scan.ts";
 import type { EphemeralStore } from "../cache/ephemeral-store.ts";
 import {
   MAX_DASH_HEADER_PROBE_BYTES,
@@ -37,7 +38,6 @@ import {
 export { withStallWatchdog } from "./stream-guards.ts";
 
 const MAX_RECOVERY_ATTEMPTS = 4;
-const KNOWN_WEBM_AUDIO_ITAGS = new Set([171, 172, 249, 250, 251, 338, 380, 600]);
 
 function isRecoverableStatus(status: number): boolean {
   return status === 403 || status === 404 || status === 410 || status === 429 || status >= 500;

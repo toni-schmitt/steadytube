@@ -16,7 +16,7 @@ import {
 } from "./staging-registry.ts";
 
 const KNOWN_MEDIA_FILE_RE = /\.(?:mp4|webm|m4a)$/i;
-const KNOWN_WEBM_AUDIO_ITAG_RE = /^(?:171|172|249|250|251|338|380|600)(?:\D|$)/;
+export const KNOWN_WEBM_AUDIO_ITAGS = new Set([171, 172, 249, 250, 251, 338, 380, 600]);
 
 export interface DiskScanOptions {
   resolvedBaseDir: string;
@@ -31,6 +31,23 @@ export interface DiskScanResult {
   discoveredEntries: EphemeralFileEntry[];
   failedUnlinkEntries: EphemeralFileEntry[];
   completed: boolean;
+}
+
+// The itag is the whole leading number of the format id, as in "251" or "251-drc"
+function isWebmAudioFormatId(formatId: string): boolean {
+  return KNOWN_WEBM_AUDIO_ITAGS.has(Number(/^[1-9]\d*/.exec(formatId)?.[0])) || formatId.startsWith("tier3-a-");
+}
+
+// A file the scan could not unlink stays charged against the budget until cleanup retries it
+function failedUnlinkEntry(key: string, filePath: string, stat: fs.Stats): EphemeralFileEntry {
+  return {
+    key,
+    filePath: path.resolve(filePath),
+    size: stat.size,
+    mimeType: "application/octet-stream",
+    createdAt: stat.birthtimeMs || stat.mtimeMs,
+    lastAccessedAt: stat.atimeMs || stat.mtimeMs,
+  };
 }
 
 export function performDiskScan(options: DiskScanOptions): DiskScanResult {
@@ -92,6 +109,8 @@ export function performDiskScan(options: DiskScanOptions): DiskScanResult {
         }
         try {
           const stat = fs.statSync(filePath);
+          const formatId = f.name.replace(/\.[^.]+$/, "");
+          const key = makeKey(dirent.name, formatId);
           // Delete orphaned staging/temp files and expired entries on startup
           const isStaging =
             f.name.endsWith(".part") ||
@@ -103,20 +122,8 @@ export function performDiskScan(options: DiskScanOptions): DiskScanResult {
             f.name.endsWith(".dash.mp4");
           if (isStaging) {
             if (!canCleanStaging) continue;
-            const ownerPid = extractStagingOwnerPid(f.name);
-            if (ownerPid !== null && ownerPid !== process.pid && isPidAlive(ownerPid)) {
-              continue;
-            }
             if (!unlinkWithMetaSidecar(filePath)) {
-              const resolved = path.resolve(filePath);
-              failedUnlinkEntries.push({
-                key: makeKey(dirent.name, f.name.replace(/\.[^.]+$/, "")),
-                filePath: resolved,
-                size: stat.size,
-                mimeType: "application/octet-stream",
-                createdAt: stat.birthtimeMs || stat.mtimeMs,
-                lastAccessedAt: stat.atimeMs || stat.mtimeMs,
-              });
+              failedUnlinkEntries.push(failedUnlinkEntry(key, filePath, stat));
             }
             continue;
           }
@@ -129,28 +136,18 @@ export function performDiskScan(options: DiskScanOptions): DiskScanResult {
           if (now - stat.mtimeMs >= ttlMs) {
             if (canCleanStaging) {
               if (!unlinkWithMetaSidecar(filePath)) {
-                const resolved = path.resolve(filePath);
-                failedUnlinkEntries.push({
-                  key: makeKey(dirent.name, f.name.replace(/\.[^.]+$/, "")),
-                  filePath: resolved,
-                  size: stat.size,
-                  mimeType: "application/octet-stream",
-                  createdAt: stat.birthtimeMs || stat.mtimeMs,
-                  lastAccessedAt: stat.atimeMs || stat.mtimeMs,
-                });
+                failedUnlinkEntries.push(failedUnlinkEntry(key, filePath, stat));
               }
             }
             continue;
           }
-          const formatId = f.name.replace(/\.[^.]+$/, "");
-          const key = makeKey(dirent.name, formatId);
           if (retiredPaths.has(path.resolve(filePath))) {
             continue;
           }
           const meta = readMetaSidecar(filePath);
           const logicalFid = meta?.formatId || formatId;
           const inferredMime = f.name.endsWith(".webm")
-            ? KNOWN_WEBM_AUDIO_ITAG_RE.test(logicalFid) || logicalFid.startsWith("tier3-a-")
+            ? isWebmAudioFormatId(logicalFid)
               ? "audio/webm"
               : "video/webm"
             : f.name.endsWith(".m4a")

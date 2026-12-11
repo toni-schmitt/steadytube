@@ -23,7 +23,7 @@ export function isPidAlive(pid: number): boolean {
 }
 
 export function extractStagingOwnerPid(name: string): number | null {
-  const m = /^\.stage-(\d+)-/.exec(name) || /\.pid-(\d+)\.dash\.mp4$/.exec(name);
+  const m = /^\.stage-(\d+)-/.exec(name);
   if (!m) return null;
   const pid = Number(m[1]);
   return Number.isInteger(pid) && pid > 0 ? pid : null;

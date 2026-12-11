@@ -49,12 +49,17 @@ export interface EphemeralFileEntry {
 
 const CACHE_MARKER_FILENAME = ".steadytube.cache-v1";
 
+// Keys and on-disk names share this form, so the start-up scan maps each file back to its key
+function sanitizeKeyPart(input: string): string {
+  return input.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
+}
+
 function sanitizeSegment(input: string, label: string): string {
   // Explicitly reject path separators and traversal sequences
   if (input.includes("/") || input.includes("\\") || input.includes("..")) {
     throw new Error(`Invalid ephemeral cache ${label} segment`);
   }
-  const cleaned = input.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
+  const cleaned = sanitizeKeyPart(input);
   if (!cleaned || /^_+$/.test(cleaned)) {
     throw new Error(`Invalid ephemeral cache ${label} segment`);
   }
@@ -277,9 +282,7 @@ export class EphemeralStore {
   }
 
   makeKey(videoId: string, formatId: string): string {
-    const safeVideo = videoId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
-    const safeFormat = formatId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
-    return `${safeVideo}:${safeFormat}`;
+    return `${sanitizeKeyPart(videoId)}:${sanitizeKeyPart(formatId)}`;
   }
 
   pin(key: string): void {
@@ -529,8 +532,7 @@ export class EphemeralStore {
    * across immutable per-representation storage keys).
    */
   findEntriesForVideo(videoId: string): EphemeralFileEntry[] {
-    const safeVideo = videoId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
-    const prefix = `${safeVideo}:`;
+    const prefix = `${sanitizeKeyPart(videoId)}:`;
     const out: EphemeralFileEntry[] = [];
     for (const [key, entry] of this.entries) {
       if (!key.startsWith(prefix)) continue;
