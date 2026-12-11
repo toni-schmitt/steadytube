@@ -9,7 +9,7 @@ import type { Logger } from "../logger.ts";
 import { hasValidGlobalMp4Sidx, probeLocalFileDashRanges } from "./container-probe.ts";
 import type { ActiveRemuxProc, DiskWorkTracker } from "./disk-work.ts";
 import { withTimeoutNull } from "./with-timeout.ts";
-import { spawnProcessGroup } from "./ytdlp.ts";
+import { BudgetExceededError, spawnProcessGroup } from "./ytdlp.ts";
 
 export interface EnsureDashIndexedFileDeps {
   ffmpegPath: string | null;
@@ -142,9 +142,7 @@ export async function ensureDashIndexedFile(
     const stderrTail = stderr?.slice(-400) ?? "";
 
     if (budgetExceeded) {
-      const budgetErr = new Error(`Remux output exceeded shared ephemeral disk budget for ${filePath}`);
-      budgetErr.name = "BudgetExceededError";
-      throw budgetErr;
+      throw new BudgetExceededError(`Remux output exceeded shared ephemeral disk budget for ${filePath}`);
     }
 
     if (deps.diskWork.isStopped()) return filePath;
@@ -159,11 +157,9 @@ export async function ensureDashIndexedFile(
 
     const finalRemuxSize = fs.statSync(remuxPath).size;
     if (remuxReserveKey && !deps.ephemeralStore.reserveBytes(remuxReserveKey, finalRemuxSize)) {
-      const budgetErr = new Error(
+      throw new BudgetExceededError(
         `Remux final output (${finalRemuxSize} bytes) exceeded shared ephemeral disk budget`,
       );
-      budgetErr.name = "BudgetExceededError";
-      throw budgetErr;
     }
     if (!hasValidGlobalMp4Sidx(remuxPath) || !probeLocalFileDashRanges(remuxPath, "video/mp4")) {
       deps.logger.warn("ffmpeg remux output has no usable global DASH index", {

@@ -5,10 +5,14 @@ import path from "node:path";
 import { EphemeralStore } from "../src/cache/ephemeral-store.ts";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import { noopLogger } from "../src/logger.ts";
-import { buildResolvedFromEphemeralBuffer, createColdTier3State } from "../src/media/cold-tier3.ts";
+import {
+  buildResolvedFromEphemeralBuffer,
+  createColdTier3State,
+  downloadWithAuthFallback,
+} from "../src/media/cold-tier3.ts";
 import { DiskWorkTracker } from "../src/media/disk-work.ts";
 import { createEmptyInnertubeHints } from "../src/media/innertube-hints.ts";
-import type { YtDlpFormat, YtDlpRunner, YtDlpVideoInfo } from "../src/media/ytdlp.ts";
+import { BudgetExceededError, type YtDlpFormat, type YtDlpRunner, type YtDlpVideoInfo } from "../src/media/ytdlp.ts";
 import { selectColdTier3Formats, type StreamTarget } from "../src/media/video-resolver.ts";
 import { createApp } from "../src/server.ts";
 import { makeMockInnertube, makeTestConfig } from "./helpers/app.ts";
@@ -430,6 +434,33 @@ describe("cold Tier 3 downloads", () => {
       ephemeralStore.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  test("a cold Tier 3 download over its byte budget is not retried with the other auth mode", async () => {
+    const budgetErr = new BudgetExceededError("Tier 3 download exceeded maxCacheBytes (2000 > 1000)");
+    const authModes: boolean[] = [];
+    const ytDlp = {
+      async downloadFormat(_id: string, _sel: string, _out: string, opts: { useAuth: boolean }) {
+        authModes.push(opts.useAuth);
+        throw budgetErr;
+      },
+    } as unknown as YtDlpRunner;
+
+    await expect(
+      downloadWithAuthFallback(
+        {
+          config: makeTestConfig(os.tmpdir(), { authEnabled: true }),
+          ytDlp,
+          diskWork: { isStopped: () => false } as unknown as DiskWorkTracker,
+        },
+        "abc123XYZ99",
+        "137",
+        path.join(os.tmpdir(), "unused.mp4"),
+        { maxBytes: 1000 },
+      ),
+    ).rejects.toBe(budgetErr);
+    // The other auth mode downloads the same bytes, so it cannot fit either
+    expect(authModes).toEqual([false]);
   });
 
   test("a cold Tier 3 record built without yt-dlp metadata takes its title, author and counts from InnerTube", async () => {

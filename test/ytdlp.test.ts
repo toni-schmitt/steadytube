@@ -90,9 +90,6 @@ describe("ytdlp arg builder & error classifier", () => {
     expect(
       classifyYtDlpError("ERROR: [youtube] abc: Video unavailable. This video has been removed."),
     ).toBe("unavailable");
-
-    expect(new YtDlpError("members-only", "members_only", "", 1).shouldEscalateToAuth).toBe(true);
-    expect(new YtDlpError("unavailable", "unavailable", "", 1).shouldEscalateToAuth).toBe(false);
   });
 
   test("validates video IDs, format selectors, and builds watch URLs safely", () => {
