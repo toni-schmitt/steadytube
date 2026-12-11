@@ -111,17 +111,18 @@ describe("tryFastInnertubeDirect", () => {
     expect(record!.targetsByFid.get("137")).toMatchObject({ url: googlevideoUrl(137, ADAPTIVE_EXPIRE_SEC, "&c=IOS") });
   });
 
-  test("builds the record from the first client with a usable answer and asks no later client", async () => {
-    const { deps, clients } = makeClientDeps({
-      VISIONOS: () => ({ playability_status: { status: "LOGIN_REQUIRED" } }),
-      ANDROID_VR: usableAnswer("ANDROID_VR"),
-      IOS: usableAnswer("IOS"),
-    });
+  const loginRequired = () => ({ playability_status: { status: "LOGIN_REQUIRED" } });
+
+  test.each([
+    ["VISIONOS", { VISIONOS: usableAnswer("VISIONOS"), ANDROID_VR: usableAnswer("ANDROID_VR"), IOS: usableAnswer("IOS") }, ["VISIONOS"]],
+    ["ANDROID_VR", { VISIONOS: loginRequired, ANDROID_VR: usableAnswer("ANDROID_VR"), IOS: usableAnswer("IOS") }, ["VISIONOS", "ANDROID_VR"]],
+  ])("builds the record from %s, the first client with a usable answer, and asks no later client", async (firstUsable, answers, asked) => {
+    const { deps, clients } = makeClientDeps(answers);
 
     const record = await tryFastInnertubeDirect(VIDEO_ID, "http://127.0.0.1:8787", Promise.resolve(makeEmptyHints()), deps);
 
-    expect(clients).toEqual(["VISIONOS", "ANDROID_VR"]);
-    expect(record!.targetsByFid.get("137")).toMatchObject({ url: googlevideoUrl(137, ADAPTIVE_EXPIRE_SEC, "&c=ANDROID_VR") });
+    expect(clients).toEqual(asked);
+    expect(record!.targetsByFid.get("137")).toMatchObject({ url: googlevideoUrl(137, ADAPTIVE_EXPIRE_SEC, `&c=${firstUsable}`) });
   });
 
   test("gives a repeated format id a numeric suffix instead of replacing the first format", async () => {
