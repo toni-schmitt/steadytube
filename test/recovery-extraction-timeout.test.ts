@@ -406,7 +406,6 @@ describe("Tier 3 recovery after a yt-dlp lookup timeout", () => {
       } finally {
         releaseDownload();
         await Promise.allSettled(req2Promise ? [req1Promise, req2Promise] : [req1Promise]);
-        app.stop();
       }
     } finally {
       app?.stop();

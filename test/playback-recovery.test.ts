@@ -13,6 +13,7 @@ import { makeMp4StreamBytes } from "./helpers/media-bytes.ts";
 describe("Mid-playback recovery state machine", () => {
   test("clears stale flag after failed/skipped Tier 3 and skips oversized streams exceeding maxCacheBytes", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-oversize-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const mp4Bytes = makeMp4StreamBytes();
       const oversizedClen = 3 * 1024 * 1024; // 3 MiB > 1 MiB maxCacheBytes
@@ -84,7 +85,7 @@ describe("Mid-playback recovery state machine", () => {
           },
         });
 
-      const app = createApp(
+      app = createApp(
         makeTestConfig(tmpDir, { authEnabled: false, maxCacheBytes: 1024 * 1024 }),
         {
           logger: noopLogger,
@@ -117,15 +118,15 @@ describe("Mid-playback recovery state machine", () => {
       const res2 = await app.fetch(new Request(playUrl, { headers: { Range: "bytes=0-99" } }));
       expect(res2.status).toBe(206);
       expect(app.resolver.getMetrics().midPlaybackRecoveries).toBe(recoveriesBefore);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("returns 499 immediately when client aborts while waiting on slow mid-playback recovery", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-race-abort-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const mp4Bytes = makeMp4StreamBytes();
       let releaseSlowRecovery!: () => void;
@@ -180,7 +181,7 @@ describe("Mid-playback recovery state machine", () => {
         });
       };
 
-      const app = createApp(makeTestConfig(tmpDir, { authEnabled: true }), {
+      app = createApp(makeTestConfig(tmpDir, { authEnabled: true }), {
         logger: noopLogger,
         ytDlp: mockYtDlp,
         innertube: makeMockInnertube(),
@@ -214,15 +215,15 @@ describe("Mid-playback recovery state machine", () => {
       );
       expect(retryRes.status).toBe(206);
       expect(retryRes.headers.get("x-steadytube-tier")).toBe("2");
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("refreshes aged Tier 2 URL once before escalating to Tier 3", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-tier2-refresh-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const mp4Bytes = makeMp4StreamBytes();
       let tier2Calls = 0;
@@ -278,7 +279,7 @@ describe("Mid-playback recovery state machine", () => {
         });
       };
 
-      const app = createApp(makeTestConfig(tmpDir, { authEnabled: true }), {
+      app = createApp(makeTestConfig(tmpDir, { authEnabled: true }), {
         logger: noopLogger,
         ytDlp: mockYtDlp,
         innertube: makeMockInnertube(),
@@ -302,15 +303,15 @@ describe("Mid-playback recovery state machine", () => {
       expect(res.headers.get("x-steadytube-tier")).toBe("2");
       expect(tier2Calls).toBe(2);
       expect(downloadCalls).toBe(0);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("mid-playback refresh respects maxTier cap and never triggers cold Tier 3 download on far seek", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-maxtier-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const totalClen = MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES + 10 * 1024 * 1024;
       let downloadCalls = 0;
@@ -379,7 +380,7 @@ describe("Mid-playback recovery state machine", () => {
         reset() {},
       } as unknown as AnonymousInnertubeProvider;
 
-      const app = createApp(
+      app = createApp(
         makeTestConfig(tmpDir, { authEnabled: true, maxCacheBytes: 200 * 1024 * 1024 }),
         {
           logger: noopLogger,
@@ -406,9 +407,8 @@ describe("Mid-playback recovery state machine", () => {
       expect(downloadCalls).toBe(0);
       // The first resolution, then the anonymous and the signed-in refresh.
       expect(lookups).toEqual([false, false, true]);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

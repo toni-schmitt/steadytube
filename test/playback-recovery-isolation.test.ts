@@ -13,6 +13,7 @@ import { makeMp4StreamBytes } from "./helpers/media-bytes.ts";
 describe("Mid-playback recovery state machine", () => {
   test("skips mid-playback Tier 3 when requested Range offset is too far ahead without poisoning byte-0 fallback", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-far-offset-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const totalClen = MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES + 10 * 1024 * 1024; // 74 MiB (< 100 MiB cap)
       let progressiveStarts = 0;
@@ -97,7 +98,7 @@ describe("Mid-playback recovery state machine", () => {
 
       const mockFetchRaw = async () => new Response("Forbidden", { status: 403 });
 
-      const app = createApp(
+      app = createApp(
         makeTestConfig(tmpDir, { authEnabled: false, maxCacheBytes: 200 * 1024 * 1024 }),
         {
           logger: noopLogger,
@@ -126,15 +127,15 @@ describe("Mid-playback recovery state machine", () => {
       expect(nearRes.status).toBe(206);
       expect(nearRes.headers.get("x-steadytube-tier")).toBe("3-stream");
       expect(progressiveStarts).toBe(1);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("incompatible mid-playback recovery never poisons cache or clobbers parallel Tier 3 tracks", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-compat-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const mp4Bytes = makeMp4StreamBytes(1000);
       let extractCalls = 0;
@@ -208,7 +209,7 @@ describe("Mid-playback recovery state machine", () => {
 
       const cfg = makeTestConfig(tmpDir, { authEnabled: true });
       cfg.playback.ephemeralBuffer.enabled = false;
-      const app = createApp(cfg, {
+      app = createApp(cfg, {
         logger: noopLogger,
         ytDlp: mockYtDlp,
         innertube: fakeInnertube,
@@ -252,9 +253,8 @@ describe("Mid-playback recovery state machine", () => {
       // Parallel audio track 140 must STILL be Tier 3 local!
       const cached140 = app.resolver.getStreamTarget("abc123XYZ99", "140", 140);
       expect(cached140?.kind).toBe("local");
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

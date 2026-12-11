@@ -52,7 +52,9 @@ describe("progressive download fallback", () => {
             const tmpPath = `${outPath}.c5.tmp.mp4`;
             fs.writeFileSync(tmpPath, mp4Bytes);
             let status: "downloading" | "completed" | "failed" = "downloading";
+            let rejectDone!: (err: Error) => void;
             const done = new Promise<{ filePath: string; size: number }>((_, reject) => {
+              rejectDone = reject;
               rejectProg = (err) => {
                 status = "failed";
                 reject(err);
@@ -69,7 +71,11 @@ describe("progressive download fallback", () => {
               getStatus: () => status,
               getError: () => (status === "failed" ? new Error("idle") : null),
               touch: () => {},
-              cancel: () => { status = "failed"; },
+              // Cancelling fails it too, as a real download does when the app stops.
+              cancel: () => {
+                status = "failed";
+                rejectDone(new Error("cancelled"));
+              },
               waitForBytes: () => Promise.resolve(),
             };
           },
@@ -160,7 +166,9 @@ describe("progressive download fallback", () => {
             fs.writeFileSync(tmpPath, mp4Bytes.subarray(0, 350));
             let status: "downloading" | "completed" | "failed" = "downloading";
             const waiters: Array<() => void> = [];
+            let rejectDone!: (err: Error) => void;
             const done = new Promise<{ filePath: string; size: number }>((_, reject) => {
+              rejectDone = reject;
               failProgNow = () => {
                 status = "failed";
                 for (const w of waiters.splice(0)) w();
@@ -178,7 +186,11 @@ describe("progressive download fallback", () => {
               getStatus: () => status,
               getError: () => (status === "failed" ? new Error("upstream dropped") : null),
               touch: () => {},
-              cancel: () => { status = "failed"; },
+              // Cancelling fails it too, as a real download does when the app stops.
+              cancel: () => {
+                status = "failed";
+                rejectDone(new Error("cancelled"));
+              },
               waitForBytes(minBytes) {
                 if (status !== "downloading" || 350 >= minBytes) return Promise.resolve();
                 return new Promise<void>((resolve) => waiters.push(resolve));
@@ -256,7 +268,9 @@ describe("progressive download fallback", () => {
             fs.writeFileSync(tmpPath, progMp4.subarray(0, 350));
             let status: "downloading" | "completed" | "failed" = "downloading";
             const waiters: Array<() => void> = [];
+            let rejectDone!: (err: Error) => void;
             const done = new Promise<{ filePath: string; size: number }>((_, reject) => {
+              rejectDone = reject;
               failProg8 = () => {
                 status = "failed";
                 for (const w of waiters.splice(0)) w();
@@ -274,7 +288,11 @@ describe("progressive download fallback", () => {
               getStatus: () => status,
               getError: () => (status === "failed" ? new Error("prog failed mid-wait") : null),
               touch: () => {},
-              cancel: () => { status = "failed"; },
+              // Cancelling fails it too, as a real download does when the app stops.
+              cancel: () => {
+                status = "failed";
+                rejectDone(new Error("cancelled"));
+              },
               waitForBytes(minBytes, signal) {
                 if (status !== "downloading" || 350 >= minBytes) return Promise.resolve();
                 // Only the playback request's wait carries its signal; the startup check waits without one.

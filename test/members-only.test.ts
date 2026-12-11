@@ -66,6 +66,7 @@ describe("members-only videos", () => {
 
   test("members-only video detected in Tier 1a with Tier 2 enabled skips anonymous Tier 1b and succeeds via Tier 2", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-memb-t2ok-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const mp4Bytes = makeMp4StreamBytes();
       const basicInfoClients: string[] = [];
@@ -147,7 +148,7 @@ describe("members-only videos", () => {
         },
       };
 
-      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
         logger: noopLogger,
         ytDlp: mockYtDlp,
         innertube: membersOnlyInnertube,
@@ -160,15 +161,15 @@ describe("members-only videos", () => {
       expect(basicInfoClients).toEqual(["VISIONOS"]);
       expect(extractCalls).toEqual([true]);
       expect(downloadCalls).toBe(0);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("eligible member with HLS-only Tier 2 formats escalates to Tier 3 instead of returning 403", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-memb-t3ok-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const mp4Bytes = makeGlobalSidxMp4Bytes();
       const extractCalls: boolean[] = [];
@@ -228,7 +229,7 @@ describe("members-only videos", () => {
         },
       };
 
-      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
         logger: noopLogger,
         ytDlp: mockYtDlp,
         innertube: membersOnlyInnertube,
@@ -240,9 +241,8 @@ describe("members-only videos", () => {
       expect(downloads).toEqual([["232", true], ["234", true]]);
       // Tier 2 extracts signed in and finds only HLS formats; Tier 3 extracts signed in again to download.
       expect(extractCalls).toEqual([true, true]);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
