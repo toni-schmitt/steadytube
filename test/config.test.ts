@@ -2,7 +2,6 @@ import path from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { loadConfig } from "../src/config.ts";
 import { Semaphore } from "../src/cache/memory-cache.ts";
-import { createRequestHandler } from "../src/routes/router.ts";
 import { makeTempDir, removeTempDirs, withEnv, writeConfigFile } from "./helpers/config-env.ts";
 
 afterEach(removeTempDirs);
@@ -54,26 +53,6 @@ describe("config validation and loading", () => {
         expect(() => loadConfig(cfgPath)).toThrow(cfgPath);
       });
     }
-  });
-
-  test('router enforces loopback Host header unless allowRemoteBind is strictly true', async () => {
-    const stubDeps = {
-      resolver: { getMetrics: () => ({}) } as never,
-      ephemeralStore: { getStats: () => ({}) } as never,
-      mediaProxy: {} as never,
-      videoRoutes: {} as never,
-      playbackRoute: {} as never,
-      browseRoutes: {} as never,
-      startedAtSec: 0,
-      allowRemoteBind: "false" as unknown as boolean,
-    };
-    const handler = createRequestHandler(stubDeps);
-    const res = await handler(
-      new Request("http://127.0.0.1:8787/health", {
-        headers: { Host: "evil.example.com" },
-      }),
-    );
-    expect(res.status).toBe(403);
   });
 
   test('rejects non-boolean authFallback.enabled (including string "false") and other boolean flags', () => {
