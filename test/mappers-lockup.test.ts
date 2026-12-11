@@ -38,7 +38,9 @@ describe("LockupView mapping", () => {
     expect(mappedCh!.viewCount).toBe(1_700_000);
     expect(mappedCh!.lengthSeconds).toBe(16 * 60 + 48);
     expect(mappedCh!.publishedText).toBe("1d ago");
-    expect(Math.floor(Date.now() / 1000) - mappedCh!.published).toBeGreaterThanOrEqual(86000);
+    const ageSec = Math.floor(Date.now() / 1000) - mappedCh!.published;
+    expect(ageSec).toBeGreaterThanOrEqual(86400);
+    expect(ageSec).toBeLessThan(86400 + 60);
 
     const recNode = {
       type: "LockupView",

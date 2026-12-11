@@ -4,6 +4,7 @@ import { Parser, YT, YTNodes } from "youtubei.js";
 import "../src/innertube/client.ts";
 import {
   descriptionToHtml,
+  formatCompactCount,
   mapChannelHeaderAndMeta,
   mapCommentThreadToInvidious,
   mapSearchResultNode,
@@ -13,6 +14,7 @@ import {
   parseCompactNumber,
   parseDurationTextToSeconds,
   parseRelativeTimeToUnixSec,
+  parseUploadDateToUnixSec,
 } from "../src/innertube/mappers.ts";
 
 describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
@@ -207,6 +209,23 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
     expect(descriptionToHtml('See "https://example.com/p?a=1&b=2" and <https://example.org>')).toBe(
       'See &quot;<a href="https://example.com/p?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">https://example.com/p?a=1&amp;b=2</a>&quot; and &lt;<a href="https://example.org" target="_blank" rel="noopener noreferrer">https://example.org</a>&gt;',
     );
+  });
+
+  test("formatCompactCount abbreviates counts the way YouTube prints them", () => {
+    expect(formatCompactCount(0)).toBe("");
+    expect(formatCompactCount(999)).toBe("999");
+    expect(formatCompactCount(1_500)).toBe("1.5K");
+    expect(formatCompactCount(1_960)).toBe("2K");
+    expect(formatCompactCount(12_300)).toBe("12.3K");
+    expect(formatCompactCount(1_000_000)).toBe("1M");
+    expect(formatCompactCount(1_230_000)).toBe("1.23M");
+    expect(formatCompactCount(2_500_000_000)).toBe("2.5B");
+  });
+
+  test("parseUploadDateToUnixSec prefers the timestamp and reads YYYYMMDD dates as UTC midnight", () => {
+    expect(parseUploadDateToUnixSec("20240115")).toBe(Date.UTC(2024, 0, 15) / 1000);
+    expect(parseUploadDateToUnixSec("20240115", 1_700_000_000)).toBe(1_700_000_000);
+    expect(parseUploadDateToUnixSec(undefined, 1_700_000_000_999)).toBe(1_700_000_000);
   });
 
   test("parseRelativeTimeToUnixSec dates a prefixed 'yesterday' one day back", () => {
