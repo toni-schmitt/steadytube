@@ -207,7 +207,7 @@ export class FeedFamilyHistory {
     this.writeFeedFamiliesFile({ version: 1, families });
   }
 
-  /** Writes through a temp file and a rename, so a failed write leaves the previous file intact; failures are only logged. */
+  /** Writes through a temp file and a rename, so a failed write leaves the previous file intact; it is logged, not thrown. */
   private writeFeedFamiliesFile(payload: PersistedFeedFamilies): void {
     const tmpPath = `${this.feedFamiliesPath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
     try {
