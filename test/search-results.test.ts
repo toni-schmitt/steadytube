@@ -209,7 +209,7 @@ describe("search result parsing", () => {
 });
 
 describe("search request validation", () => {
-  test("a search query of 501 characters gets 400", async () => {
+  test("a search query of 501 characters gets 400 and one of 500 characters gets 200", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-search-query-cap-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
@@ -276,6 +276,11 @@ describe("search request validation", () => {
         new Request(`http://127.0.0.1:8787/api/v1/search?q=${"a".repeat(501)}`),
       );
       expect(hugeQRes.status).toBe(400);
+      // 500 characters is the longest query the route takes.
+      const longestQRes = await app.fetch(
+        new Request(`http://127.0.0.1:8787/api/v1/search?q=${"a".repeat(500)}`),
+      );
+      expect(longestQRes.status).toBe(200);
     } finally {
       app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
