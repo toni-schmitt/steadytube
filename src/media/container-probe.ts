@@ -43,13 +43,14 @@ export function probeLocalFileDashRanges(
   knownCuesOffset?: number,
 ): DashByteRanges | null {
   // Cleanup can delete a cache entry between its lookup and this probe, and the playback route
-  // must then skip the entry instead of failing the request. Read errors still throw: recovery
-  // callers treat null as a layout mismatch, but retry or fall back on a thrown error.
+  // must then skip the entry instead of failing the request. Every other error still throws:
+  // recovery callers treat null as a layout mismatch, but retry or fall back on a thrown error.
   let fd: number;
   try {
     fd = fs.openSync(filePath, "r");
-  } catch {
-    return null;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
   }
 
   try {
