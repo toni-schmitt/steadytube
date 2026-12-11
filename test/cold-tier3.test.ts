@@ -317,6 +317,9 @@ describe("cold Tier 3 downloads", () => {
       const vEntry1 = appCold.ephemeralStore.getByKey(vLocal1.storeKey!)!;
       expect(vEntry1.meta?.sourceRev).toBe("111");
       expect(vEntry1.meta?.initHash).toBeTruthy();
+      // Plain copies: getByKey returns the live entry, so comparing against vEntry1.meta later would
+      // compare the entry with itself and miss a change made to it in place.
+      const { layout: layout1, initHash: initHash1, indexHash: indexHash1 } = vEntry1.meta ?? {};
 
       // #9: Phase 2 reuses cached video while audio must re-download and fails -> video sidecar MUST stay completely intact!
       const aLocal1 = rCold1.targetsByFid.get("tier3-a-140") as Extract<StreamTarget, { kind: "local" }>;
@@ -329,9 +332,9 @@ describe("cold Tier 3 downloads", () => {
       ).rejects.toThrow();
       const vEntryAfterFail = appCold.ephemeralStore.getByKey(vLocal1.storeKey!)!;
       expect(vEntryAfterFail.meta?.sourceRev).toBe("111");
-      expect(vEntryAfterFail.meta?.layout).toBe(vEntry1.meta?.layout);
-      expect(vEntryAfterFail.meta?.initHash).toBe(vEntry1.meta?.initHash);
-      expect(vEntryAfterFail.meta?.indexHash).toBe(vEntry1.meta?.indexHash);
+      expect(vEntryAfterFail.meta?.layout).toBe(layout1);
+      expect(vEntryAfterFail.meta?.initHash).toBe(initHash1);
+      expect(vEntryAfterFail.meta?.indexHash).toBe(indexHash1);
 
       // #5a: Phase 3 omits lmt -> MUST NOT reuse entry tagged with sourceRev="111"!
       coldPhase = 3;
