@@ -182,7 +182,7 @@ jobs:
             steadytube-linux-arm64.tar.gz; do
             test -f "$f" || { echo "missing release asset: $f" >&2; exit 1; }
           done
-          sha256sum *.tar.gz > SHA256SUMS
+          sha256sum -- *.tar.gz > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
 
@@ -226,7 +226,7 @@ jobs:
           done
           cd published
           if ! shasum -a 256 -c SHA256SUMS \
-            || [ "$(ls | grep -vx SHA256SUMS | sort)" != "$(awk '{print $2}' SHA256SUMS | sort)" ]; then
+            || [ "$(printf '%s\n' * | grep -vx SHA256SUMS | sort)" != "$(awk '{print $2}' SHA256SUMS | sort)" ]; then
             echo "the published files do not match SHA256SUMS" >&2
             exit 1
           fi
