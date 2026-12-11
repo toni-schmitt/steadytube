@@ -233,7 +233,7 @@ describe("cold Tier 3 downloads", () => {
     }
   });
 
-  test("cold Tier 3 downloads pick a fresh path beside surviving files, keep a reused video's metadata when the audio download fails, and leave sourceRev unset when lmt is missing or the declared filesize does not match", async () => {
+  test("cold Tier 3 downloads pick a fresh path beside surviving files, keep the reused video's sourceRev when the audio download fails, and leave sourceRev unset when lmt is missing or the declared filesize does not match", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-cold-meta-"));
     let appCold: ReturnType<typeof createApp> | undefined;
     try {
