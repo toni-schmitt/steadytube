@@ -2,9 +2,13 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { EphemeralStore } from "../src/cache/ephemeral-store.ts";
+import { noopLogger } from "../src/logger.ts";
+import type { YtDlpVideoInfo } from "../src/media/ytdlp.ts";
 import { createApp } from "../src/server.ts";
-import { makeTestConfig } from "./helpers/app.ts";
+import { makeMockInnertube, makeTestConfig } from "./helpers/app.ts";
 import { makeFakeVideoSource } from "./helpers/fake-video-source.ts";
+import { makeGlobalSidxMp4Bytes } from "./helpers/media-bytes.ts";
 
 describe("shutdown", () => {
   test("stop() cancels a progressive download that has not delivered its first byte, and the request gets 503", async () => {
@@ -43,6 +47,69 @@ describe("shutdown", () => {
       expect(resAfterStop.status).toBe(503);
     } finally {
       app?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("when awaitShutdown times out during a cold Tier 3 download, the cache lock stays held until the download finishes", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-shutdown-lock-timeout-"));
+    let app2: ReturnType<typeof createApp> | undefined;
+    let contester2: EphemeralStore | undefined;
+    try {
+      const mp4Bytes = makeGlobalSidxMp4Bytes(400);
+      const audBytes = makeGlobalSidxMp4Bytes(280);
+
+      let dl2Started!: () => void;
+      const dl2StartedP = new Promise<void>((r) => { dl2Started = r; });
+      let releaseDl2!: () => void;
+      const lockDir2 = path.join(tmpDir, "r6-lock-timeout");
+      app2 = createApp(makeTestConfig(lockDir2, { authEnabled: false }), {
+        logger: noopLogger,
+        innertube: makeMockInnertube(),
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            return {
+              id: videoId,
+              title: "Lock Timeout Drain",
+              duration: 60,
+              formats: [
+                { format_id: "137", ext: "mp4", protocol: "m3u8_native", vcodec: "avc1.640028", acodec: "none", width: 1920, height: 1080, fps: 30, url: "https://rr1---sn.googlevideo.com/videoplayback?itag=137" },
+                { format_id: "140", ext: "m4a", protocol: "m3u8_native", vcodec: "none", acodec: "mp4a.40.2", abr: 128, url: "https://rr1---sn.googlevideo.com/videoplayback?itag=140" },
+              ],
+            };
+          },
+          async downloadFormat(_id, sel, outPath) {
+            if (sel === "137") {
+              dl2Started();
+              await new Promise<void>((r) => { releaseDl2 = r; });
+              fs.writeFileSync(outPath, mp4Bytes);
+            } else {
+              fs.writeFileSync(outPath, audBytes);
+            }
+            return outPath;
+          },
+        },
+      });
+      const pendingCold2 = app2.resolver
+        .resolveVideo("vidLockTo11", "http://127.0.0.1:8787", { minTier: 3 })
+        .catch(() => null);
+      await dl2StartedP;
+      app2.stop();
+      // Short timeout expires while download is still active -> lock MUST STILL BE HELD!
+      await app2.awaitShutdown(25);
+      expect(fs.existsSync(path.join(lockDir2, ".steadytube.lock"))).toBe(true);
+      contester2 = new EphemeralStore(lockDir2, 10_000, 60_000);
+      expect(contester2.hasExclusiveLock()).toBe(false);
+      contester2.close();
+      // Once download settles, lock is released automatically!
+      releaseDl2();
+      await pendingCold2;
+      await app2.awaitShutdown(1000);
+      expect(fs.existsSync(path.join(lockDir2, ".steadytube.lock"))).toBe(false);
+    } finally {
+      app2?.stop();
+      contester2?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
