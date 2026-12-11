@@ -69,7 +69,7 @@ describe("cold Tier 3 downloads", () => {
     }
   });
 
-  test("concurrent cold Tier 3 resolves share one download pair, a re-resolve under a tight cache budget reuses the cached files, and stop() during a download keeps the cache lock until awaitShutdown drains", async () => {
+  test("concurrent cold Tier 3 resolves share one download pair, a re-resolve under a tight cache budget reuses the cached files, and the cache lock survives stop() while a download is blocked and is released once shutdown completes", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-cold-tier3-"));
     let appCold: ReturnType<typeof createApp> | undefined;
     try {
@@ -151,9 +151,8 @@ describe("cold Tier 3 downloads", () => {
       expect(cReuse.tier).toBe(3);
       expect(coldDownloads).toBe(2); // Reused!
 
-      // The drain below runs under a newer source revision and without the tight budget.
+      // The drain below runs under a newer source revision.
       coldLmt = "222";
-      appCold.config.playback.ephemeralBuffer.maxCacheBytes = 50_000;
 
       // #9: Calling stop() while a cold Tier 3 download is active keeps .steadytube.lock held until awaitShutdown() drains!
       holdNextDownload = true;
@@ -175,7 +174,7 @@ describe("cold Tier 3 downloads", () => {
     }
   });
 
-  test("cold Tier 3 re-downloads a corrupt cached file, and downloads a new file when the source revision changes", async () => {
+  test("cold Tier 3 replaces a corrupt cached video with a fresh download, and resolves to the new video after the source revision changes", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-cold-rev-"));
     let appColdRev: ReturnType<typeof createApp> | undefined;
     try {

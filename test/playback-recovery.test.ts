@@ -408,7 +408,7 @@ describe("Mid-playback recovery state machine", () => {
     }
   });
 
-  test("a URL whose rev is a hash of the index bytes recovers to a Tier 2 target that reports an lmt, when the index bytes match", async () => {
+  test("a URL whose rev hashes the init and index bytes recovers to a Tier 2 target that reports an lmt, when those bytes match", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-hash-rev-recovery-"));
     let appR1: ReturnType<typeof createApp> | undefined;
     try {

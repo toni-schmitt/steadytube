@@ -419,7 +419,7 @@ describe("Mid-playback recovery state machine", () => {
     }
   });
 
-  test("findMatchingYtDlpFormatId accepts a yt-dlp format only when its URL carries the expected lmt and xtags", async () => {
+  test("findMatchingYtDlpFormatId rejects a yt-dlp format whose URL lacks the expected lmt and xtags, and accepts one that carries both", async () => {
     const mp4Bytes = makeMp4StreamBytes(600);
 
     expect(
