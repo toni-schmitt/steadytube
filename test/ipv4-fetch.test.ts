@@ -682,10 +682,11 @@ describe("ipv4-fetch", () => {
     expect(await send(new Blob(["blob-body"]))).toEqual({ method: "POST", contentLength: "9", body: "blob-body" });
     expect(await send(twoChunks())).toEqual({ method: "POST", contentLength: "11", body: "stream-body" });
 
-    const fromRequest = await ipv4Fetch(
-      new Request(`${baseUrl}/echo-body`, { method: "POST", body: "request-body" }),
-    );
+    const request = new Request(`${baseUrl}/echo-body`, { method: "POST", body: "request-body" });
+    const fromRequest = await ipv4Fetch(request);
     expect(await fromRequest.json()).toEqual({ method: "POST", contentLength: "12", body: "request-body" });
+    // The caller's Request stays unread, so the caller can still send it again.
+    expect(request.bodyUsed).toBe(false);
   });
 
   test("decodes deflate and br bodies", async () => {
