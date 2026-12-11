@@ -293,10 +293,11 @@ describe("container-probe against remote googlevideo ranges", () => {
     const answer = (body: Uint8Array<ArrayBuffer> | ReadableStream<Uint8Array>, init: ResponseInit) => async () =>
       new Response(body, init);
 
-    // Without a numeric Content-Length, a body under 16 KiB is the whole file.
+    // Without a Content-Length of digits only, a body under 16 KiB is the whole file. "303.0"
+    // would reject the sidx if it were read as a number.
     expect(await probeRemoteDashRanges(url, "video/mp4", answer(file, { status: 200 }))).toEqual(ranges);
-    const textLength = { status: 200, headers: { "Content-Length": "304 bytes" } };
-    expect(await probeRemoteDashRanges(url, "video/mp4", answer(file, textLength))).toEqual(ranges);
+    const decimalLength = { status: 200, headers: { "Content-Length": "303.0" } };
+    expect(await probeRemoteDashRanges(url, "video/mp4", answer(file, decimalLength))).toEqual(ranges);
     // A numeric Content-Length is the file size, and a range that ends at or past it is rejected.
     const exactLength = { status: 200, headers: { "Content-Length": "304" } };
     expect(await probeRemoteDashRanges(url, "video/mp4", answer(file, exactLength))).toEqual(ranges);
@@ -305,31 +306,62 @@ describe("container-probe against remote googlevideo ranges", () => {
     // The same holds for the body length: a sidx that ends past the end of the body is rejected.
     expect(await probeRemoteDashRanges(url, "video/mp4", answer(file.subarray(0, 300), { status: 200 }))).toBeNull();
 
-    // A body that does not end is read to one byte past 16 KiB and then released. Its size
-    // stays unknown, so no file size bounds the ranges.
-    let sentBytes = 0;
-    let released = false;
-    const endless = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        const chunk = new Uint8Array(4096);
-        if (sentBytes === 0) chunk.set(file);
-        sentBytes += chunk.byteLength;
-        controller.enqueue(chunk);
-      },
-      cancel() {
-        released = true;
-      },
+    // A 200 body of `length` bytes (Infinity for one that does not end), handed out in 4096-byte
+    // chunks only when read. It starts with the ftyp and moov above and a sidx whose last byte
+    // is at offset `indexEnd`, and records the bytes handed out and whether it was released.
+    const chunkedAnswer = (length: number, indexEnd: number) => {
+      const sidxHeader = makeMp4Box("sidx", 4);
+      new DataView(sidxHeader.buffer).setUint32(0, indexEnd - 236 + 1, false);
+      const head = concatBytes(file.subarray(0, 236), sidxHeader);
+      const state = { sentBytes: 0, released: false };
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            if (state.sentBytes >= length) {
+              controller.close();
+              return;
+            }
+            const chunk = new Uint8Array(Math.min(4096, length - state.sentBytes));
+            if (state.sentBytes === 0) chunk.set(head);
+            state.sentBytes += chunk.byteLength;
+            controller.enqueue(chunk);
+          },
+          cancel() {
+            state.released = true;
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return { state, answer: answer(body, { status: 200 }) };
+    };
+    // A body that does not end is read to one byte past 16 KiB, five chunks, and then released.
+    // Its size stays unknown, so the index may run past the probed bytes, and only ranges inside
+    // the first 16 KiB get a hash: this index ends at byte 16384, the first byte after them.
+    const endless = chunkedAnswer(Infinity, 16384);
+    expect(await probeRemoteDashRanges(url, "video/mp4", endless.answer)).toEqual({
+      init: "0-235",
+      index: "236-16384",
+      initStart: 0,
+      initEnd: 235,
+      indexStart: 236,
+      indexEnd: 16384,
+      initHash: ranges.initHash,
     });
-    expect(await probeRemoteDashRanges(url, "video/mp4", answer(endless, { status: 200 }))).toEqual(ranges);
-    expect(released).toBe(true);
-    expect(sentBytes).toBeLessThan(64 * 1024);
+    expect(endless.state).toEqual({ sentBytes: 5 * 4096, released: true });
+    // The 16,385 bytes read are not taken as the file size either.
+    expect(await probeRemoteDashRanges(url, "video/mp4", chunkedAnswer(Infinity, 16385).answer)).not.toBeNull();
+    // A body that ends at 16 KiB is the whole file, which this index overruns.
+    expect(await probeRemoteDashRanges(url, "video/mp4", chunkedAnswer(16384, 16384).answer)).toBeNull();
 
     // Any status other than 200 and 206, or a compressed 200, is released without being parsed.
     const refused: ResponseInit[] = [{ status: 403 }, { status: 200, headers: { "Content-Encoding": "gzip" } }];
     for (const init of refused) {
       let refusedReleased = false;
       const body = new ReadableStream<Uint8Array>({
-        start: (controller) => controller.enqueue(file),
+        start: (controller) => {
+          controller.enqueue(file);
+          controller.close();
+        },
         cancel: () => {
           refusedReleased = true;
         },
@@ -351,12 +383,15 @@ describe("container-probe against remote googlevideo ranges", () => {
     expect(await probeRemoteDashRanges(url, "video/mp4", answer(mp4))).not.toBeNull();
     expect(await probeRemoteDashRanges(url, "video/mp4", cutShort)).toBeNull();
 
-    // The smallest WebM with inline Cues: EBML header, Segment header and Cues of 5 bytes each.
-    // At 15 bytes it parses, but the probe requires 16.
+    // The smallest WebM with inline Cues: EBML header, Segment header and Cues header of 5
+    // bytes each, then the Cues body. At 15 bytes it parses, but the probe requires 16.
     const ebml = makeEbmlElement([0x1a, 0x45, 0xdf, 0xa3], new Uint8Array(0));
-    const segmentHeader = new Uint8Array([0x18, 0x53, 0x80, 0x67, 0x85]);
     const webm = (cuesBodySize: number) =>
-      concatBytes(ebml, segmentHeader, makeEbmlElement([0x1c, 0x53, 0xbb, 0x6b], new Uint8Array(cuesBodySize)));
+      concatBytes(
+        ebml,
+        new Uint8Array([0x18, 0x53, 0x80, 0x67, 0x80 | (5 + cuesBodySize)]), // Segment holding the Cues
+        makeEbmlElement([0x1c, 0x53, 0xbb, 0x6b], new Uint8Array(cuesBodySize)),
+      );
     expect(await probeRemoteDashRanges(url, "audio/webm", answer(webm(1)))).not.toBeNull();
     expect(await probeRemoteDashRanges(url, "audio/webm", answer(webm(0)))).toBeNull();
   });
@@ -421,10 +456,12 @@ describe("container-probe against remote googlevideo ranges", () => {
       ["a 200", 200, { "Content-Range": `${cuesRange}/2000` }, 32],
       ["a compressed body", 206, { "Content-Range": `${cuesRange}/2000`, "Content-Encoding": "gzip" }, 32],
       ["no Content-Range", 206, {}, 32],
+      ["a Content-Range without the file size", 206, { "Content-Range": cuesRange }, 32],
       ["a range that starts elsewhere", 206, { "Content-Range": `bytes ${cuesOffset + 1}-${cuesOffset + 31}/2000` }, 31],
       ["a range past the 32 requested bytes", 206, { "Content-Range": `bytes ${cuesOffset}-${cuesOffset + 32}/2000` }, 33],
       ["a different file size", 206, { "Content-Range": `${cuesRange}/3000` }, 32],
       ["a Content-Length other than the range length", 206, { "Content-Range": `${cuesRange}/2000`, "Content-Length": "31" }, 32],
+      ["a Content-Length that is not digits only", 206, { "Content-Range": `${cuesRange}/2000`, "Content-Length": "32.0" }, 32],
     ];
     for (const [label, status, headers, bodyLength] of rejectedByHeaders) {
       let released = false;
@@ -443,6 +480,8 @@ describe("container-probe against remote googlevideo ranges", () => {
 
     const rejectedByBody: Array<[string, Uint8Array<ArrayBuffer>]> = [
       ["a body shorter than its Content-Range", cues.slice(0, 20)],
+      ["a body longer than its Content-Range", cues.slice(0, 33)],
+      ["Cues of unknown size", concatBytes(new Uint8Array([0x1c, 0x53, 0xbb, 0x6b, 0xff]), new Uint8Array(27))],
       ["an element other than Cues", makeEbmlElement([0x1f, 0x43, 0xb6, 0x75], new Uint8Array(100)).slice(0, 32)],
       // This index would end at byte 2546 of the 2000-byte file.
       ["Cues that end past the file", makeEbmlElement([0x1c, 0x53, 0xbb, 0x6b], new Uint8Array(2000)).slice(0, 32)],
@@ -456,5 +495,9 @@ describe("container-probe against remote googlevideo ranges", () => {
     const withCuesTotal = (total: number) => probe("*", answer206(`${cuesRange}/${total}`, cues.slice(0, 32)));
     expect((await withCuesTotal(cuesOffset + 105)).ranges).not.toBeNull();
     expect((await withCuesTotal(cuesOffset + 104)).ranges).toBeNull();
+    // Without a size in the Cues answer, the size in the prefix answer does.
+    const withPrefixTotal = (total: number) => probe(String(total), answer206(`${cuesRange}/*`, cues.slice(0, 32)));
+    expect((await withPrefixTotal(cuesOffset + 105)).ranges).not.toBeNull();
+    expect((await withPrefixTotal(cuesOffset + 104)).ranges).toBeNull();
   });
 });
