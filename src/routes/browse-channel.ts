@@ -268,7 +268,16 @@ export class ChannelRoutes {
     }
     const sessionKey = `chsearch:${channelId}:${q}`;
     let session = (yield getOrInitSession(this.searchSessions, this.searchInitInflight, sessionKey, page === 1, async () => {
-      channel ??= await this.lookUpSearchChannel(client, channelIdOrHandle);
+      if (!channel) {
+        const lookup = await this.lookUpSearchChannel(client, channelIdOrHandle);
+        // A session under chsearch:<id> holds results for <id> only. If the id or handle from the
+        // request path now names another channel, fail this initialisation; the map already points
+        // to the new channel, so the next request uses that channel's own session.
+        if (lookup.identity.channelId !== channelId) {
+          throw new Error(`${channelIdOrHandle} now names channel ${lookup.identity.channelId}`);
+        }
+        channel = lookup.channel;
+      }
       const searchFeed: any = await channel.search(q);
       const items = (searchFeed.videos || searchFeed.posts || [])
         .map((n: unknown) =>
@@ -384,11 +393,15 @@ export class ChannelRoutes {
     return Response.json({ videos, continuation: nextToken });
   }
 
-  private async lookUpSearchChannel(client: any, channelIdOrHandle: string): Promise<any> {
+  private async lookUpSearchChannel(
+    client: any,
+    channelIdOrHandle: string,
+  ): Promise<{ channel: any; identity: ChannelIdentity }> {
     const resolvedId = await this.normalizeChannelId(client, channelIdOrHandle);
     const channel: any = await client.getChannel(resolvedId);
-    this.searchChannelIdentities.set(channelIdOrHandle, channelIdentity(channel, resolvedId));
-    return channel;
+    const identity = channelIdentity(channel, resolvedId);
+    this.searchChannelIdentities.set(channelIdOrHandle, identity);
+    return { channel, identity };
   }
 
   private async normalizeChannelId(client: any, idOrHandle: string): Promise<string> {

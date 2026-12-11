@@ -1844,6 +1844,90 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     }
   });
 
+  test("never stores another channel's search results under a channel's search session", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-chsearch-moved-"));
+    let app: ReturnType<typeof createApp> | undefined;
+    try {
+      const channelA = `UC${"a".repeat(22)}`;
+      const channelB = `UC${"b".repeat(22)}`;
+      let handleTarget = channelA;
+      const generations = new Map<string, number>();
+      const makeVideoNode = (id: string) => ({
+        type: "Video",
+        id,
+        title: { text: id },
+        duration: { seconds: 60 },
+        view_count: { text: "1K views" },
+        published: { text: "1 day ago" },
+      });
+      // Video ids are `${a|b}_g${generation}_p${page}`, so every page shows which channel it came from.
+      const makeFeed = (prefix: string, pageNum: number): any => ({
+        videos: [makeVideoNode(`${prefix}_p${pageNum}`)],
+        has_continuation: true,
+        async getContinuation() {
+          return makeFeed(prefix, pageNum + 1);
+        },
+      });
+
+      app = createApp(makeTestConfig(tmpDir, false), {
+        logger: noopLogger,
+        innertube: {
+          async getClient() {
+            return {
+              async resolveURL() {
+                return { payload: { browseId: handleTarget } };
+              },
+              async getChannel(id: string) {
+                const letter = id === channelA ? "a" : "b";
+                return {
+                  metadata: { title: `Channel ${letter}`, external_id: id },
+                  async search(q: string) {
+                    const gen = (generations.get(`${id}:${q}`) ?? 0) + 1;
+                    generations.set(`${id}:${q}`, gen);
+                    return makeFeed(`${letter}_g${gen}`, 1);
+                  },
+                };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider,
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo() { throw new Error("unused"); },
+          async downloadFormat() { throw new Error("unused"); },
+        },
+      });
+      const chSearch = (channel: string, page: number) =>
+        app!.fetch(new Request(`http://127.0.0.1:8787/api/v1/channels/${channel}/search?q=cats&page=${page}`));
+      const videoIds = async (res: Response | Promise<Response>) => {
+        const r = await res;
+        expect(r.status).toBe(200);
+        return ((await r.json()) as any[]).map((v) => v.videoId);
+      };
+
+      // 1) The handle names channel A, so the handle and A's id share A's session
+      expect(await videoIds(chSearch("@moving", 1))).toEqual(["a_g1_p1"]);
+      expect(await videoIds(chSearch("@moving", 2))).toEqual(["a_g1_p2"]);
+      expect(await videoIds(chSearch(channelA, 2))).toEqual(["a_g1_p2"]);
+
+      // 2) Once the handle names channel B, a refresh by handle fails instead of storing B's results in
+      //    A's session, and A's session keeps paging A's results
+      handleTarget = channelB;
+      expect((await chSearch("@moving", 1)).status).toBe(500);
+      expect(await videoIds(chSearch(channelA, 2))).toEqual(["a_g1_p2"]);
+      expect(await videoIds(chSearch(channelA, 3))).toEqual(["a_g1_p3"]);
+
+      // 3) The next request by handle uses B's own session
+      expect(await videoIds(chSearch("@moving", 1))).toEqual(["b_g1_p1"]);
+      expect(await videoIds(chSearch("@moving", 2))).toEqual(["b_g1_p2"]);
+      expect(await videoIds(chSearch(channelA, 2))).toEqual(["a_g1_p2"]);
+    } finally {
+      app?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   test("media proxy enforces body timeout signals and rejects oversized RSS/image responses", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-media-bounds-"));
     try {
