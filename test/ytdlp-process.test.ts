@@ -166,13 +166,16 @@ describe("yt-dlp download subprocesses", () => {
 
   test("startProgressiveDownload fails with a truncation error when the staging file shrinks", async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-truncate-"));
+    let truncHandle: ProgressiveDownloadHandle | undefined;
     try {
-      // Truncation detection: write 200 bytes, pause so poll observes 200, then truncate to 50 bytes
+      // The stub shrinks the file only once the go file exists, which the test creates after the
+      // poll has published all 200 bytes
+      const goFile = path.join(tmpRoot, "go");
       const truncStub = writeStub(
         tmpRoot,
         "stub-truncate.sh",
         `head -c 200 /dev/zero > "$OUT"
-sleep 0.15
+while [ ! -e "${goFile}" ]; do sleep 0.01; done
 head -c 50 /dev/zero > "$OUT"
 exec sleep 5`,
       );
@@ -181,7 +184,7 @@ exec sleep 5`,
       truncCfg.playback.enableBgutilPot = false;
       const truncRunner = createYtDlpRunner(truncCfg);
       const truncOut = path.join(tmpRoot, "trunc.webm");
-      const truncHandle = await truncRunner.startProgressiveDownload!(
+      truncHandle = await truncRunner.startProgressiveDownload!(
         "dQw4w9WgXcQ",
         "313",
         truncOut,
@@ -195,6 +198,8 @@ exec sleep 5`,
           maxTotalTimeoutMs: 10_000,
         },
       );
+      await truncHandle.waitForBytes(200, undefined, 2_000);
+      fs.writeFileSync(goFile, "");
       let truncErr: Error | null = null;
       try {
         await truncHandle.done;
@@ -205,6 +210,8 @@ exec sleep 5`,
       expect(truncErr!.message).toContain("truncated");
       expect(truncHandle.getStatus()).toBe("failed");
     } finally {
+      // Kills the stub, which otherwise waits for the go file forever, when a step above failed
+      truncHandle?.cancel("Test finished");
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
@@ -513,6 +520,7 @@ head -c 1500 /dev/zero > "$OUT-Frag1"`,
 
   test("runner.stop() also kills processes that the yt-dlp child spawned", async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-dl-process-group-"));
+    let descRunner: ReturnType<typeof createYtDlpRunner> | undefined;
     try {
       // Shutdown terminates detached descendant processes (process group kill)
       const descDir = path.join(tmpRoot, "vid-desc");
@@ -521,18 +529,23 @@ head -c 1500 /dev/zero > "$OUT-Frag1"`,
       const descStub = writeStub(
         tmpRoot,
         "stub-desc.sh",
+        // Written under another name and moved into place, so the PID file never exists empty
         `sleep 30 &
-echo $! > "${pidFile}"
+echo $! > "${pidFile}.tmp"
+mv "${pidFile}.tmp" "${pidFile}"
 wait`,
       );
       const descCfg = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
       descCfg.binaries.ytDlp = descStub;
       descCfg.playback.enableBgutilPot = false;
-      const descRunner = createYtDlpRunner(descCfg);
+      descRunner = createYtDlpRunner(descCfg);
       const descPending = descRunner.downloadFormat("dQw4w9WgXcQ", "137", descOut, {
         useAuth: false,
         timeoutMs: 10_000,
       });
+      // Also handled here, so a failed assertion before the rejects check below leaves no unhandled
+      // rejection once the finally block stops the runner
+      descPending.catch(() => {});
       // Poll until the stub has forked its grandchild and written its PID
       const waitDeadline = Date.now() + 3_000;
       while (!fs.existsSync(pidFile) && Date.now() < waitDeadline) {
@@ -554,6 +567,8 @@ wait`,
       }
       expect(grandchildAlive).toBe(false);
     } finally {
+      // Kills the stub and its grandchild when an assertion above failed before the stop
+      descRunner?.stop?.();
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
