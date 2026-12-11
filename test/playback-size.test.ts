@@ -11,15 +11,15 @@ import { makeMockInnertube, makeTestConfig } from "./helpers/app.ts";
 import { makeMp4StreamBytes, makeWebmStreamBytes } from "./helpers/media-bytes.ts";
 
 describe("Mid-playback recovery state machine", () => {
-  test("does not treat filesize_approx as authoritative clen for HEAD or progressive streaming, and isolates far-seek from concurrent byte-0 recovery", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-approx-far-"));
+  test("does not treat filesize_approx as authoritative clen for HEAD or progressive Tier 3 streaming", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-approx-clen-"));
+    let appA: ReturnType<typeof createApp> | undefined;
     try {
       const mp4Bytes = makeMp4StreamBytes(600);
       let headUpstreamCalls = 0;
       let progressiveCalls = 0;
       let downloadFormatCalls = 0;
 
-      // Part A: filesize_approx only -> HEAD must NOT fast-path with approx size, and Tier 3 must NOT use progressive
       const approxYtDlp: YtDlpRunner = {
         async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
@@ -57,7 +57,7 @@ describe("Mid-playback recovery state machine", () => {
         },
       };
 
-      const appA = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+      appA = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
         logger: noopLogger,
         ytDlp: approxYtDlp,
         innertube: makeMockInnertube(),
@@ -90,9 +90,18 @@ describe("Mid-playback recovery state machine", () => {
       expect(progressiveCalls).toBe(0);
       expect(downloadFormatCalls).toBe(1);
       expect(getRes.headers.get("content-range")).toBe(`bytes 0-99/${mp4Bytes.byteLength}`);
-      appA.stop();
+    } finally {
+      appA?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 
-      // Part B: Concurrent far-seek recovery MUST NOT block concurrent byte-0 recovery
+  test("a far-seek recovery does not block a concurrent byte-0 recovery", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-far-seek-byte0-"));
+    let appB: ReturnType<typeof createApp> | undefined;
+    try {
+      const mp4Bytes = makeMp4StreamBytes(600);
+
       const totalClen = MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES + 10 * 1024 * 1024;
       let releaseTier2Fail!: () => void;
       let tier2WaitStarted!: () => void;
@@ -170,7 +179,7 @@ describe("Mid-playback recovery state machine", () => {
         reset() {},
       } as unknown as AnonymousInnertubeProvider;
 
-      const appB = createApp(
+      appB = createApp(
         makeTestConfig(tmpDir, { authEnabled: true, maxCacheBytes: 200 * 1024 * 1024 }),
         {
           logger: noopLogger,
@@ -196,17 +205,18 @@ describe("Mid-playback recovery state machine", () => {
       expect(nearRes.status).toBe(206);
       expect(nearRes.headers.get("x-steadytube-tier")).toBe("3-stream");
       expect(progStartsB).toBe(1);
-      appB.stop();
     } finally {
+      appB?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
-  test("enforces exact clen against clen=0 targets and upstream Content-Range totals, and rejects mismatched WebM Cues/index hashes before serving", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-r3-c3-c4-"));
+  test("rejects a clen=0 target and an upstream Content-Range total that differ from the URL's clen with 410", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-exact-clen-"));
+    let appC3: ReturnType<typeof createApp> | undefined;
     try {
       const mp4Bytes = makeMp4StreamBytes(600);
-      // Part A (C3): URL with clen=912 must reject clen=0 target (410) and reject upstream 206 total=916 (410)
+
       let omitClen = false;
       let upstreamWrongTotal = false;
       const ytDlpC3: YtDlpRunner = {
@@ -240,7 +250,7 @@ describe("Mid-playback recovery state machine", () => {
         async downloadFormat() { throw new Error("unused"); },
       };
 
-      const appC3 = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+      appC3 = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
         logger: noopLogger,
         ytDlp: ytDlpC3,
         innertube: makeMockInnertube(),
@@ -271,9 +281,18 @@ describe("Mid-playback recovery state machine", () => {
       expect(v2Json.adaptiveFormats[0].clen).toBe("0");
       const oldExactAgainstZero = await appC3.fetch(new Request(exactUrl, { headers: { Range: "bytes=0-49" } }));
       expect(oldExactAgainstZero.status).toBe(410);
-      appC3.stop();
+    } finally {
+      appC3?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 
-      // Part B (C4): Progressive WebM with tampered index bytes (same bounds, different Cues payload)
+  test("rejects progressive WebM bytes whose Cues index differs from the one already served, with 503", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-webm-cues-hash-"));
+    let appC4: ReturnType<typeof createApp> | undefined;
+    try {
+      const mp4Bytes = makeMp4StreamBytes(600);
+
       // MUST be rejected via captured SHA-256 indexHash BEFORE serving a single 206 byte!
       const webmOrig = makeWebmStreamBytes(400);
       const webmTampered = new Uint8Array(webmOrig.bytes);
@@ -362,7 +381,7 @@ describe("Mid-playback recovery state machine", () => {
         reset() {},
       } as unknown as AnonymousInnertubeProvider;
 
-      const appC4 = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+      appC4 = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
         logger: noopLogger,
         ytDlp: ytDlpC4,
         innertube: webmInnertube,
@@ -395,8 +414,8 @@ describe("Mid-playback recovery state machine", () => {
         new Request(webmUrl, { headers: { Range: `bytes=${webmOrig.indexEnd + 1}-${webmOrig.indexEnd + 50}` } }),
       );
       expect(segRes.status).toBe(503);
-      appC4.stop();
     } finally {
+      appC4?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
