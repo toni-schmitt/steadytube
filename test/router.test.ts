@@ -66,11 +66,12 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     }
   });
 
-  test("enforces loopback Host guard, Origin allowlist, videoId validation, and anonymous-only cold captions", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-sec-"));
+  test("a Host header or request URL with a non-loopback host gets 403", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-host-guard-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       let ytDlpExtractCalls = 0;
-      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
         logger: noopLogger,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
@@ -96,6 +97,31 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         new Request("http://evil.example.com:8787/api/v1/stats"),
       );
       expect(badUrlHost.status).toBe(403);
+    } finally {
+      app?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a remote or null Origin gets 403, a null Origin gets no CORS header even on a preflight, and app://bundle, file:// and http://localhost:9080 get 200 with their origin echoed and Vary: Origin", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-origin-guard-"));
+    let app: ReturnType<typeof createApp> | undefined;
+    try {
+      let ytDlpExtractCalls = 0;
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
+        logger: noopLogger,
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo() {
+            ytDlpExtractCalls++;
+            throw new Error("should not be called for cold captions");
+          },
+          async downloadFormat() {
+            throw new Error("should not be called for cold captions");
+          },
+        },
+      });
 
       // Remote web origin rejected
       const badOrigin = await app.fetch(
@@ -133,6 +159,31 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         expect(res.headers.get("access-control-allow-origin")).toBe(allowed);
         expect(res.headers.get("vary")).toContain("Origin");
       }
+    } finally {
+      app?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("an invalid video ID gets 400 on /api/v1/videos and /videoplayback", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-video-id-"));
+    let app: ReturnType<typeof createApp> | undefined;
+    try {
+      let ytDlpExtractCalls = 0;
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
+        logger: noopLogger,
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo() {
+            ytDlpExtractCalls++;
+            throw new Error("should not be called for cold captions");
+          },
+          async downloadFormat() {
+            throw new Error("should not be called for cold captions");
+          },
+        },
+      });
 
       // Invalid video IDs rejected with 400
       const badVideo = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/bad!id"));
@@ -141,6 +192,31 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         new Request("http://127.0.0.1:8787/videoplayback?v=..%2F..%2Fetc&fid=137"),
       );
       expect(badPlayback.status).toBe(400);
+    } finally {
+      app?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a caption request for an uncached video gets 404 without calling yt-dlp", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-cold-captions-"));
+    let app: ReturnType<typeof createApp> | undefined;
+    try {
+      let ytDlpExtractCalls = 0;
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
+        logger: noopLogger,
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo() {
+            ytDlpExtractCalls++;
+            throw new Error("should not be called for cold captions");
+          },
+          async downloadFormat() {
+            throw new Error("should not be called for cold captions");
+          },
+        },
+      });
 
       // Cold captions must stay anonymous and never invoke yt-dlp / Tier 2 cookies
       const capRes = await app.fetch(
@@ -148,9 +224,8 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       );
       expect(capRes.status).toBe(404);
       expect(ytDlpExtractCalls).toBe(0);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
