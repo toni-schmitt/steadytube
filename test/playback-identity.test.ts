@@ -7,6 +7,7 @@ import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import type { YtDlpRunner, YtDlpVideoInfo } from "../src/media/ytdlp.ts";
 import { createApp } from "../src/server.ts";
 import { makeMockInnertube, makeTestConfig } from "./helpers/app.ts";
+import { makeFakeVideoSource } from "./helpers/fake-video-source.ts";
 import { makeGlobalSidxMp4Bytes, makeMp4StreamBytes } from "./helpers/media-bytes.ts";
 
 describe("Mid-playback recovery state machine", () => {
@@ -381,6 +382,29 @@ describe("Mid-playback recovery state machine", () => {
 
       app.stop();
     } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("marking a replaced target stale does not mark its replacement stale", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-stale-identity-"));
+    let app: ReturnType<typeof createApp> | undefined;
+    try {
+      const { deps } = makeFakeVideoSource();
+      app = createApp(makeTestConfig(tmpDir, { authEnabled: false }), deps);
+      await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/abc123XYZ99"));
+
+      const rec = app.resolver.getCached("abc123XYZ99")!;
+      const oldTarget = rec.targetsByFid.get("137")!;
+      expect(oldTarget.kind).toBe("remote");
+      const replacement = { ...(oldTarget as Extract<typeof oldTarget, { kind: "remote" }>), url: "https://rr2---new.googlevideo.com/videoplayback" };
+      rec.targetsByFid.set("137", replacement);
+      app.resolver.markTargetStale("abc123XYZ99", "137", oldTarget as Extract<typeof oldTarget, { kind: "remote" }>);
+      expect(Boolean(replacement.stale)).toBe(false);
+      app.resolver.markTargetStale("abc123XYZ99", "137", replacement);
+      expect(replacement.stale).toBe(true);
+    } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
