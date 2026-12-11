@@ -144,7 +144,10 @@ export class AnonymousInnertubeProvider {
   private createdAt = 0;
   private readonly maxSessionAgeMs = 4 * 60 * 60 * 1000; // Refresh session every 4 hours
 
-  constructor(private readonly logger: Logger = noopLogger) {}
+  constructor(
+    private readonly logger: Logger = noopLogger,
+    private readonly createSession: typeof Innertube.create = (config) => Innertube.create(config),
+  ) {}
 
   async getClient(): Promise<Innertube> {
     const now = Date.now();
@@ -158,7 +161,7 @@ export class AnonymousInnertubeProvider {
 
     this.creating = (async () => {
       try {
-        const client = await Innertube.create({
+        const client = await this.createSession({
           fetch: guardedInnertubeFetch as typeof globalThis.fetch,
           lang: "en",
           timezone: "UTC",
