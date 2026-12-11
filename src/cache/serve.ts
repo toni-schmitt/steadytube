@@ -385,6 +385,14 @@ export async function serveProgressive(
           }
 
           source.touch();
+          // Checked before reading: once the download failed, the bytes on disk past what the
+          // stream already sent are not served, even though the file still holds them
+          if (source.getStatus() === "failed") {
+            closed = true;
+            closeFd();
+            controller.error(source.getError() ?? new Error("Tier 3 progressive download failed"));
+            return;
+          }
           const fdSize = fs.fstatSync(fd).size;
           if (fdSize > cursor) {
             const toRead = Math.min(64 * 1024, fdSize - cursor, end - cursor + 1);
@@ -408,15 +416,7 @@ export async function serveProgressive(
             return;
           }
 
-          const status = source.getStatus();
-          if (status === "failed") {
-            const err = source.getError() ?? new Error("Tier 3 progressive download failed");
-            closed = true;
-            closeFd();
-            controller.error(err);
-            return;
-          }
-          if (status === "completed") {
+          if (source.getStatus() === "completed") {
             // Re-check inode size once after status transitioned to completed
             if (fd !== null && fs.fstatSync(fd).size > cursor) {
               continue;
