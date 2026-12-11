@@ -45,8 +45,14 @@ function makeStalledSource(filePath: string, videoId: string, expectedSize: numb
   return { source, counts, pendingWaits, stall };
 }
 
-async function until(condition: () => boolean): Promise<void> {
-  while (!condition()) await Bun.sleep(1);
+// Throws after the deadline: a loop that kept polling would outlive a timed-out test and keep
+// the test process from exiting
+async function until(condition: () => boolean, deadlineMs = 2000): Promise<void> {
+  const deadline = Date.now() + deadlineMs;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`condition not met within ${deadlineMs}ms`);
+    await Bun.sleep(1);
+  }
 }
 
 describe("EphemeralStore progressive serving", () => {
@@ -363,9 +369,10 @@ describe("EphemeralStore progressive serving", () => {
       const abortedReader = aborted.body!.getReader();
       expect((await abortedReader.read()).value!.byteLength).toBeGreaterThan(0);
       expect(store.isPinned(abortKey)).toBe(true);
+      expect(full.counts.readerStarts - full.counts.readerEnds).toBe(1);
       abort.abort();
       expect(store.isPinned(abortKey)).toBe(false);
-      expect(full.counts.readerEnds).toBe(full.counts.readerStarts);
+      expect(full.counts.readerStarts - full.counts.readerEnds).toBe(0);
       let drained: unknown = null;
       try {
         while (!(await abortedReader.read()).done) {}
@@ -382,9 +389,10 @@ describe("EphemeralStore progressive serving", () => {
       const cancelledReader = cancelled.body!.getReader();
       expect((await cancelledReader.read()).value!.byteLength).toBeGreaterThan(0);
       expect(store.isPinned(cancelKey)).toBe(true);
+      expect(partial.counts.readerStarts - partial.counts.readerEnds).toBe(1);
       await cancelledReader.cancel();
       expect(store.isPinned(cancelKey)).toBe(false);
-      expect(partial.counts.readerEnds).toBe(partial.counts.readerStarts);
+      expect(partial.counts.readerStarts - partial.counts.readerEnds).toBe(0);
       partial.stall();
       store.close();
     } finally {
