@@ -209,6 +209,33 @@ describe("EphemeralStore & HTTP Range parsing", () => {
     }
   });
 
+  test("reserveBytes retries a failed unlink even when the reservation fits", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-resv-retry-"));
+    try {
+      const store = new EphemeralStore(tmpDir, 2000, 60_000);
+      const p1 = store.getPathFor("vidStuck", "137", "mp4");
+      fs.writeFileSync(p1, new Uint8Array(1200));
+      store.register("vidStuck", "137", p1, "video/mp4");
+      const unlinkSpy = spyOn(fs, "unlinkSync").mockImplementation(() => {
+        throw new Error("EBUSY: resource busy or locked");
+      });
+      try {
+        store.delete("vidStuck", "137");
+      } finally {
+        unlinkSpy.mockRestore();
+      }
+      expect(store.getStats().totalBytes).toBe(1200);
+
+      // 1200 stuck + 600 fits; the retry it triggers frees the stuck bytes for the larger poll after it
+      expect(store.reserveBytes("vid2:137", 600)).toBe(true);
+      expect(fs.existsSync(p1)).toBe(false);
+      expect(store.reserveBytes("vid2:137", 1000)).toBe(true);
+      store.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   test("a failed metadata sidecar write is logged, keeps the entry and removes the previous sidecar", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-sidecar-fail-"));
     try {

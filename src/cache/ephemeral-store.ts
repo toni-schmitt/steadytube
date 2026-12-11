@@ -380,9 +380,10 @@ export class EphemeralStore {
     // Reserve before cleanup so pruneEmptySubdirs never deletes this video's empty directory
     this.reservedBytesByKey.set(key, needed);
 
-    // A running download re-reserves on every poll. When everything already fits, cleanup would
-    // evict nothing and only walk the cache directory; expiry is left to the periodic cleanup.
-    if (totalBytes + otherReserved + needed <= this.maxCacheBytes) {
+    // A running download re-reserves on every poll. When everything already fits and no failed
+    // unlink waits for its retry, cleanup would free nothing and only walk the cache directory;
+    // expiry is left to the periodic cleanup.
+    if (this.failedUnlinkEntries.size === 0 && totalBytes + otherReserved + needed <= this.maxCacheBytes) {
       return true;
     }
 
