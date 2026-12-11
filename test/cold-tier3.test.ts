@@ -68,4 +68,166 @@ describe("cold Tier 3 downloads", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("concurrent cold Tier 3 resolves share one download pair, a re-resolve under a tight cache budget reuses the cached files, and stop() during a download keeps the cache lock until awaitShutdown drains", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-cold-tier3-"));
+    let appCold: ReturnType<typeof createApp> | undefined;
+    try {
+      const vidA = makeGlobalSidxMp4Bytes(400);
+      const audA = makeGlobalSidxMp4Bytes(300);
+      const vidB = makeGlobalSidxMp4Bytes(420);
+      let coldLmt = "111";
+      let coldDownloads = 0;
+      let holdNextDownload = false;
+      let dlStarted!: () => void;
+      let releaseDl!: () => void;
+      const dlStartedP = new Promise<void>((r) => { dlStarted = r; });
+
+      // Tight maxCacheBytes: vidA (~592B) + audA (~492B) = ~1084B; cap = 1400B so re-charging cached vidA would fail!
+      const coldDir = path.join(tmpDir, "cold-r5");
+      const coldCfg = makeTestConfig(coldDir, { authEnabled: false });
+      coldCfg.playback.ephemeralBuffer.maxCacheBytes = vidA.byteLength + audA.byteLength + 200;
+      appCold = createApp(coldCfg, {
+        logger: noopLogger,
+        innertube: makeMockInnertube(),
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            return {
+              id: videoId,
+              title: "Cold Tier 3 Checks",
+              duration: 99,
+              formats: [
+                {
+                  format_id: "137",
+                  ext: "mp4",
+                  protocol: "m3u8_native",
+                  vcodec: "avc1.640028",
+                  acodec: "none",
+                  width: 1920,
+                  height: 1080,
+                  fps: 30,
+                  tbr: 2000,
+                  url: `https://rr1---sn.googlevideo.com/videoplayback?itag=137&lmt=${coldLmt}`,
+                },
+                {
+                  format_id: "140",
+                  ext: "m4a",
+                  protocol: "m3u8_native",
+                  vcodec: "none",
+                  acodec: "mp4a.40.2",
+                  abr: 128,
+                  url: `https://rr1---sn.googlevideo.com/videoplayback?itag=140&lmt=${coldLmt}`,
+                },
+              ],
+            };
+          },
+          async downloadFormat(_id, sel, outPath) {
+            coldDownloads++;
+            if (holdNextDownload) {
+              holdNextDownload = false;
+              dlStarted();
+              await new Promise<void>((r) => { releaseDl = r; });
+            }
+            const data = sel === "137" ? (coldLmt === "111" ? vidA : vidB) : audA;
+            fs.writeFileSync(outPath, data);
+            return outPath;
+          },
+        },
+      });
+
+      // Concurrent cold Tier 3 calls coalesce into a single video+audio download pair (2 downloads total, not 4)
+      const [c1, c2] = await Promise.all([
+        appCold.resolver.resolveVideo("abc123XYZ99", "http://127.0.0.1:8787", { minTier: 3 }),
+        appCold.resolver.resolveVideo("abc123XYZ99", "http://127.0.0.1:8787", { minTier: 3, forceRefresh: true }),
+      ]);
+      expect(c1.tier).toBe(3);
+      expect(c2.tier).toBe(3);
+      expect(coldDownloads).toBe(2);
+
+      // Re-resolving under tight maxCacheBytes MUST reuse cached files without double-charging pinned size!
+      appCold.resolver.invalidateVideo("abc123XYZ99");
+      const cReuse = await appCold.resolver.resolveVideo("abc123XYZ99", "http://127.0.0.1:8787", { minTier: 3 });
+      expect(cReuse.tier).toBe(3);
+      expect(coldDownloads).toBe(2); // Reused!
+
+      // The drain below runs under a newer source revision and without the tight budget.
+      coldLmt = "222";
+      appCold.config.playback.ephemeralBuffer.maxCacheBytes = 50_000;
+
+      // #9: Calling stop() while a cold Tier 3 download is active keeps .steadytube.lock held until awaitShutdown() drains!
+      holdNextDownload = true;
+      appCold.resolver.invalidateVideo("abc123XYZ99");
+      const inflightCold = appCold.resolver
+        .resolveVideo("vidDrain123", "http://127.0.0.1:8787", { minTier: 3 })
+        .catch(() => null);
+      await dlStartedP;
+      appCold.stop();
+      expect(appCold.ephemeralStore.isClosed()).toBe(true);
+      expect(fs.existsSync(path.join(coldDir, ".steadytube.lock"))).toBe(true);
+      releaseDl();
+      await inflightCold;
+      await appCold.awaitShutdown(1000);
+      expect(fs.existsSync(path.join(coldDir, ".steadytube.lock"))).toBe(false);
+    } finally {
+      appCold?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("cold Tier 3 re-downloads a corrupt cached file, and downloads a new file when the source revision changes", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-cold-rev-"));
+    let appColdRev: ReturnType<typeof createApp> | undefined;
+    try {
+      const vidA = makeGlobalSidxMp4Bytes(400);
+      const audA = makeGlobalSidxMp4Bytes(300);
+      const vidB = makeGlobalSidxMp4Bytes(420);
+      let coldLmt = "111";
+      const appCold2Dir = path.join(tmpDir, "cold-r5-rev");
+      appColdRev = createApp(makeTestConfig(appCold2Dir, { authEnabled: false }), {
+        logger: noopLogger,
+        innertube: makeMockInnertube(),
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+            return {
+              id: videoId,
+              title: "Cold Rev Change",
+              duration: 99,
+              formats: [
+                { format_id: "137", ext: "mp4", protocol: "m3u8_native", vcodec: "avc1.640028", acodec: "none", width: 1920, height: 1080, fps: 30, url: `https://rr1---sn.googlevideo.com/videoplayback?itag=137&lmt=${coldLmt}` },
+                { format_id: "140", ext: "m4a", protocol: "m3u8_native", vcodec: "none", acodec: "mp4a.40.2", abr: 128, url: `https://rr1---sn.googlevideo.com/videoplayback?itag=140&lmt=${coldLmt}` },
+              ],
+            };
+          },
+          async downloadFormat(_id, sel, outPath) {
+            fs.writeFileSync(outPath, sel === "137" ? (coldLmt === "111" ? vidA : vidB) : audA);
+            return outPath;
+          },
+        },
+      });
+      const rev1Rec = await appColdRev.resolver.resolveVideo("abc123XYZ99", "http://127.0.0.1:8787", { minTier: 3 });
+      const rev1Target = rev1Rec.targetsByFid.get("tier3-v-137");
+      expect(rev1Target?.kind === "local" && rev1Target.size).toBe(vidA.byteLength);
+
+      // Corrupt disk file -> next resolve deletes corrupt file and re-downloads cleanly (Mistral Nit 4)
+      if (rev1Target?.kind === "local") {
+        fs.writeFileSync(rev1Target.filePath, new Uint8Array(64).fill(0));
+      }
+      appColdRev.resolver.invalidateVideo("abc123XYZ99");
+      const healedRec = await appColdRev.resolver.resolveVideo("abc123XYZ99", "http://127.0.0.1:8787", { minTier: 3 });
+      const healedTarget = healedRec.targetsByFid.get("tier3-v-137");
+      expect(healedTarget?.kind === "local" && healedTarget.size).toBe(vidA.byteLength);
+
+      // Now lmt changes to 222 -> MUST download vidB into a new file rather than reusing vidA!
+      coldLmt = "222";
+      appColdRev.resolver.invalidateVideo("abc123XYZ99");
+      const rev2Rec = await appColdRev.resolver.resolveVideo("abc123XYZ99", "http://127.0.0.1:8787", { minTier: 3 });
+      const rev2Target = rev2Rec.targetsByFid.get("tier3-v-137");
+      expect(rev2Target?.kind === "local" && rev2Target.size).toBe(vidB.byteLength);
+    } finally {
+      appColdRev?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

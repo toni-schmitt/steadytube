@@ -407,4 +407,85 @@ describe("Mid-playback recovery state machine", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("a URL whose rev is a hash of the index bytes recovers to a Tier 2 target that reports an lmt, when the index bytes match", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-hash-rev-recovery-"));
+    let appR1: ReturnType<typeof createApp> | undefined;
+    try {
+      const mp4Bytes = makeMp4StreamBytes(600);
+
+      let failTier1R1 = false;
+      appR1 = createApp(makeTestConfig(path.join(tmpDir, "r1"), { authEnabled: true }), {
+        logger: noopLogger,
+        innertube: {
+          async getClient() {
+            return { async getInfo() { return { streaming_data: {}, basic_info: {}, watch_next_feed: [] }; } };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider,
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            return {
+              id: videoId,
+              title: "Hash Rev Recovery",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "137",
+                  ext: "mp4",
+                  protocol: "https",
+                  container: "mp4_dash",
+                  vcodec: "avc1.640028",
+                  acodec: "none",
+                  width: 1920,
+                  height: 1080,
+                  fps: 30,
+                  tbr: 2000,
+                  filesize: mp4Bytes.byteLength,
+                  // Tier 1 has NO lmt (so rev=h:<digest> from initial remote probe), Tier 2 reports lmt=1700000555
+                  url: useAuth
+                    ? `https://rr1---t2.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}&lmt=1700000555`
+                    : `https://rr1---t1.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+                },
+              ],
+            };
+          },
+          async downloadFormat() { throw new Error("unused"); },
+        },
+        fetchRawFn: async (input, init) => {
+          const u = input.toString();
+          if (u.includes("rr1---t1") && failTier1R1) {
+            return new Response("Forbidden", { status: 403 });
+          }
+          const range = new Headers(init?.headers).get("range") || "";
+          const m = /^bytes=(\d+)-(\d+)$/.exec(range);
+          if (!m) {
+            return new Response(mp4Bytes, { status: 200, headers: { "Content-Length": String(mp4Bytes.byteLength) } });
+          }
+          const s = Number(m[1]);
+          const e = Math.min(Number(m[2]), mp4Bytes.byteLength - 1);
+          const slice = mp4Bytes.slice(s, e + 1);
+          return new Response(slice, {
+            status: 206,
+            headers: {
+              "Content-Range": `bytes ${s}-${e}/${mp4Bytes.byteLength}`,
+              "Content-Length": String(slice.byteLength),
+            },
+          });
+        },
+      });
+      appR1.config.playback.ephemeralBuffer.enabled = false;
+      const vR1 = (await (await appR1.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/abc123XYZ99"))).json()) as any;
+      const r1Url = vR1.adaptiveFormats[0].url as string;
+      expect(r1Url).toContain("rev=h%3A");
+      failTier1R1 = true;
+      const r1RecRes = await appR1.fetch(new Request(r1Url, { headers: { Range: "bytes=304-353" } }));
+      expect(r1RecRes.status).toBe(206);
+      expect(r1RecRes.headers.get("x-steadytube-tier")).toBe("2");
+    } finally {
+      appR1?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -123,4 +123,96 @@ describe("resolved video records", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("an older, slower Tier 2 resolveVideo does not overwrite a newer complete Tier 1 record", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-slow-tier2-"));
+    let appR3: ReturnType<typeof createApp> | undefined;
+    try {
+      const mp4Bytes = makeMp4StreamBytes(600);
+
+      let slowStarted!: () => void;
+      const slowStartedP = new Promise<void>((r) => { slowStarted = r; });
+      let releaseSlowTier2!: () => void;
+      appR3 = createApp(makeTestConfig(path.join(tmpDir, "r3"), { authEnabled: true }), {
+        logger: noopLogger,
+        innertube: {
+          async getClient() {
+            return {
+              async getInfo() {
+                return {
+                  streaming_data: {
+                    adaptive_formats: [
+                      { itag: 137, init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
+                      { itag: 140, init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
+                    ],
+                  },
+                  basic_info: {},
+                  watch_next_feed: [],
+                };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider,
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+            if (useAuth) {
+              slowStarted();
+              await new Promise<void>((r) => { releaseSlowTier2 = r; });
+            }
+            return {
+              id: videoId,
+              title: useAuth ? "Older Slow Tier 2" : "Newer Fast Tier 1",
+              duration: 60,
+              formats: [
+                {
+                  format_id: "137",
+                  ext: "mp4",
+                  protocol: "https",
+                  container: "mp4_dash",
+                  vcodec: "avc1.640028",
+                  acodec: "none",
+                  width: 1920,
+                  height: 1080,
+                  fps: 30,
+                  tbr: 2000,
+                  filesize: mp4Bytes.byteLength,
+                  url: `https://rr1---${useAuth ? "slow-t2" : "fast-t1"}.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+                },
+                {
+                  format_id: "140",
+                  ext: "m4a",
+                  protocol: "https",
+                  container: "m4a_dash",
+                  vcodec: "none",
+                  acodec: "mp4a.40.2",
+                  tbr: 128,
+                  filesize: mp4Bytes.byteLength,
+                  url: `https://rr1---${useAuth ? "slow-t2" : "fast-t1"}.googlevideo.com/videoplayback?itag=140&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+                },
+              ],
+            };
+          },
+          async downloadFormat() { throw new Error("unused"); },
+        },
+      });
+      const olderSlowTier2 = appR3.resolver.resolveVideo("abc123XYZ99", "http://127.0.0.1:8787", {
+        minTier: 2,
+        maxTier: 2,
+      });
+      await slowStartedP;
+      const newerFastTier1 = await appR3.resolver.resolveVideo("abc123XYZ99", "http://127.0.0.1:8787", {
+        requireDashPair: true,
+      });
+      expect(newerFastTier1.tier).toBe(1);
+      releaseSlowTier2();
+      const slowOut = await olderSlowTier2;
+      expect(slowOut.tier).toBe(1);
+      expect(appR3.resolver.getCached("abc123XYZ99")?.tier).toBe(1);
+    } finally {
+      appR3?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
