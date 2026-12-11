@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { noopLogger } from "../src/logger.ts";
-import { createYtDlpRunner } from "../src/media/ytdlp.ts";
+import { createYtDlpRunner, YtDlpError } from "../src/media/ytdlp.ts";
 import {
   startProgressiveDownload,
   type ProgressiveDownloadHandle,
@@ -337,6 +337,224 @@ exec sleep 5`,
       ).rejects.toThrow(/timed out/i);
       expect(fs.readdirSync(fragDir)).toEqual([]);
     } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("downloadFormat moves a finished download into place and removes its staging directory", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-dl-done-"));
+    try {
+      const outDir = path.join(tmpRoot, "vid-done");
+      const outPath = path.join(outDir, "137.mp4");
+      const runner = createYtDlpRunner(makeStubConfig(tmpRoot, `head -c 1000 /dev/zero > "$OUT"`));
+      const result = await runner.downloadFormat("dQw4w9WgXcQ", "137", outPath, {
+        useAuth: false,
+        maxBytes: 10_000,
+        onStagingBytes: () => true,
+      });
+      expect(result).toBe(outPath);
+      expect(fs.statSync(outPath).size).toBe(1000);
+      expect(fs.readdirSync(outDir)).toEqual(["137.mp4"]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("startProgressiveDownload completes: moves the file into place, wakes every waiter and reports completed", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-done-"));
+    try {
+      const runner = createYtDlpRunner(makeStubConfig(tmpRoot, `head -c 1000 /dev/zero > "$OUT"`));
+      const outPath = path.join(tmpRoot, "done.webm");
+      const handle = await runner.startProgressiveDownload!("dQw4w9WgXcQ", "313", outPath, {
+        useAuth: false,
+        mimeType: "video/webm",
+        expectedSize: 1000,
+        maxBytes: 10_000,
+      });
+      // Both ask for more bytes than the file will hold, so only the completion can wake them.
+      // The exit is handled on a later event-loop turn, so both are registered while downloading.
+      const waiters = [
+        handle.waitForBytes(5_000, undefined, 2_000),
+        handle.waitForBytes(6_000, undefined, 2_000),
+      ];
+      expect(handle.getStatus()).toBe("downloading");
+      await expect(handle.done).resolves.toEqual({ filePath: outPath, size: 1000 });
+      await expect(Promise.all(waiters)).resolves.toEqual([undefined, undefined]);
+      expect(handle.getStatus()).toBe("completed");
+      expect(handle.getReadablePath()).toBe(outPath);
+      expect(handle.getAvailableBytes()).toBe(1000);
+      expect(fs.statSync(outPath).size).toBe(1000);
+      expect(fs.readdirSync(tmpRoot).filter((name) => name.startsWith(".stage-"))).toEqual([]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("startProgressiveDownload fails when yt-dlp exits without writing any bytes", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-empty-"));
+    try {
+      const runner = createYtDlpRunner(makeStubConfig(tmpRoot, `: > "$OUT"`));
+      const outPath = path.join(tmpRoot, "empty.webm");
+      const handle = await runner.startProgressiveDownload!("dQw4w9WgXcQ", "313", outPath, {
+        useAuth: false,
+        mimeType: "video/webm",
+        expectedSize: 1000,
+        maxBytes: 10_000,
+      });
+      await expect(handle.done).rejects.toThrow("empty file");
+      expect(handle.getStatus()).toBe("failed");
+      expect(fs.existsSync(outPath)).toBe(false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  // The two tests below pin the clock with setSystemTime. The poll keeps running on real timers
+  // but reads the pinned time, so the test decides when each deadline is reached. Their stub
+  // writes 100 bytes, waits for the go file, writes 100 more and then hangs.
+  //
+  // Every wait in these and the abort test is short enough that, with all of them timing out, the
+  // test still restores the clock and drains its child well within Bun's 5-second test deadline.
+  // A test cut off by that deadline would run its finally block late, while the next test runs.
+  // Cancels the download and waits up to 500 ms for its process to exit
+  async function cancelAndDrain(handle: ProgressiveDownloadHandle | undefined) {
+    handle?.cancel("Test finished");
+    await Promise.race([handle?.done.catch(() => {}), Bun.sleep(500)]);
+  }
+
+  function makeTwoStepStubConfig(tmpRoot: string, goFile: string) {
+    return makeStubConfig(
+      tmpRoot,
+      `head -c 100 /dev/zero > "$OUT"
+while [ ! -e "${goFile}" ]; do sleep 0.01; done
+head -c 100 /dev/zero >> "$OUT"
+exec sleep 5`,
+    );
+  }
+
+  test("startProgressiveDownload measures its stall timeout from the last growth and then fails with YtDlpError('timeout')", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-stall-"));
+    const goFile = path.join(tmpRoot, "go");
+    let handle: ProgressiveDownloadHandle | undefined;
+    const t0 = Date.now();
+    setSystemTime(new Date(t0));
+    try {
+      const runner = createYtDlpRunner(makeTwoStepStubConfig(tmpRoot, goFile));
+      handle = await runner.startProgressiveDownload!(
+        "dQw4w9WgXcQ",
+        "313",
+        path.join(tmpRoot, "stall.webm"),
+        {
+          useAuth: false,
+          mimeType: "video/webm",
+          expectedSize: 1000,
+          maxBytes: 10_000,
+          stallTimeoutMs: 1_000,
+          idleTimeoutMs: 60_000,
+          maxTotalTimeoutMs: 60_000,
+        },
+      );
+      await handle.waitForBytes(100, undefined, 750);
+      setSystemTime(new Date(t0 + 900));
+      fs.writeFileSync(goFile, "");
+      await handle.waitForBytes(200, undefined, 750);
+
+      // 1.5 s after the start, but only 0.6 s after the last growth
+      setSystemTime(new Date(t0 + 1_500));
+      await Bun.sleep(150);
+      expect(handle.getStatus()).toBe("downloading");
+
+      setSystemTime(new Date(t0 + 1_900));
+      const err = await Promise.race([
+        handle.done.catch((e) => e),
+        Bun.sleep(750).then(() => "still running"),
+      ]);
+      expect(err).toBeInstanceOf(YtDlpError);
+      expect(err).toMatchObject({ kind: "timeout", message: expect.stringContaining("stalled") });
+    } finally {
+      setSystemTime();
+      await cancelAndDrain(handle);
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("startProgressiveDownload measures its maximum duration from the start, growth or not, and fails with YtDlpError('timeout')", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-max-duration-"));
+    const goFile = path.join(tmpRoot, "go");
+    let handle: ProgressiveDownloadHandle | undefined;
+    const t0 = Date.now();
+    setSystemTime(new Date(t0));
+    try {
+      const runner = createYtDlpRunner(makeTwoStepStubConfig(tmpRoot, goFile));
+      handle = await runner.startProgressiveDownload!(
+        "dQw4w9WgXcQ",
+        "313",
+        path.join(tmpRoot, "max-duration.webm"),
+        {
+          useAuth: false,
+          mimeType: "video/webm",
+          expectedSize: 1000,
+          maxBytes: 10_000,
+          stallTimeoutMs: 60_000,
+          idleTimeoutMs: 60_000,
+          maxTotalTimeoutMs: 1_000,
+        },
+      );
+      await handle.waitForBytes(100, undefined, 750);
+      setSystemTime(new Date(t0 + 900));
+      fs.writeFileSync(goFile, "");
+      await handle.waitForBytes(200, undefined, 750);
+
+      // 1 s after the start, only 0.1 s after the last growth
+      setSystemTime(new Date(t0 + 1_000));
+      const err = await Promise.race([
+        handle.done.catch((e) => e),
+        Bun.sleep(750).then(() => "still running"),
+      ]);
+      expect(err).toBeInstanceOf(YtDlpError);
+      expect(err).toMatchObject({ kind: "timeout", message: expect.stringContaining("max duration") });
+    } finally {
+      setSystemTime();
+      await cancelAndDrain(handle);
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("waitForBytes rejects with the signal's reason when the reader aborts, and at once for an aborted signal", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-abort-"));
+    let handle: ProgressiveDownloadHandle | undefined;
+    try {
+      const runner = createYtDlpRunner(
+        makeStubConfig(tmpRoot, `head -c 100 /dev/zero > "$OUT"\nexec sleep 5`),
+      );
+      handle = await runner.startProgressiveDownload!(
+        "dQw4w9WgXcQ",
+        "313",
+        path.join(tmpRoot, "abort.webm"),
+        { useAuth: false, mimeType: "video/webm", expectedSize: 1000, maxBytes: 10_000 },
+      );
+      const controller = new AbortController();
+      const waited = handle.waitForBytes(1000, controller.signal, 500);
+      const reason = new Error("Reader went away");
+      controller.abort(reason);
+      await expect(waited).rejects.toBe(reason);
+      await expect(handle.waitForBytes(1000, controller.signal, 500)).rejects.toBe(reason);
+
+      // A reason that is not an Error is replaced by an AbortError
+      const stringController = new AbortController();
+      const waitedForString = handle.waitForBytes(1000, stringController.signal, 500);
+      stringController.abort("reader left");
+      const pendingErr = await waitedForString.catch((e) => e);
+      expect(pendingErr).toBeInstanceOf(DOMException);
+      expect((pendingErr as DOMException).name).toBe("AbortError");
+      const preAbortedErr = await handle
+        .waitForBytes(1000, stringController.signal, 500)
+        .catch((e) => e);
+      expect(preAbortedErr).toBeInstanceOf(DOMException);
+      expect((preAbortedErr as DOMException).name).toBe("AbortError");
+      expect(handle.getStatus()).toBe("downloading");
+    } finally {
+      await cancelAndDrain(handle);
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
