@@ -77,7 +77,7 @@ export class ImageProxyRoutes {
 
     const pathWithQuery = `${rest}${search}`;
     // The rewrite maps every i.ytimg.com path to /ggpht/, so a path that is neither /vi/ nor /sb/
-    // (such as /vi_webp/, /an_webp/ or /pl_c/) falls back to i.ytimg.com after the yt3 hosts 404.
+    // (such as /vi_webp/, /an_webp/ or /pl_c/) falls back to i.ytimg.com after both yt3 hosts miss.
     const candidates = rest.startsWith("/vi/") || rest.startsWith("/sb/")
       ? [`https://i.ytimg.com${pathWithQuery}`]
       : [
@@ -190,7 +190,8 @@ export class ImageProxyRoutes {
         };
       }
       await res.body?.cancel().catch(() => {});
-      if (res.status !== 404) break;
+      // The yt3 hosts answer 400, not 404, for an i.ytimg.com path such as /vi_webp/.
+      if (res.status !== 404 && res.status !== 400) break;
     }
 
     return {

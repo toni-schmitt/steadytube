@@ -9,7 +9,10 @@ import { makeTestConfig } from "./helpers/app.ts";
 
 const origin = "http://127.0.0.1:8787";
 
-/** Routes whose upstream serves an image from `servingHost` only and answers 404 elsewhere. */
+/**
+ * Routes whose upstream serves an image from `servingHost` only. Other hosts answer 400, as
+ * yt3.ggpht.com and yt3.googleusercontent.com do for an i.ytimg.com path.
+ */
 function routesServedBy(servingHost: string) {
   const requested: string[] = [];
   const fetchRawFn: FetchLike = async (input) => {
@@ -17,7 +20,7 @@ function routesServedBy(servingHost: string) {
     requested.push(url);
     return new URL(url).hostname === servingHost
       ? new Response(new Uint8Array([0xff, 0xd8, 0xff]), { headers: { "Content-Type": "image/jpeg" } })
-      : new Response(null, { status: 404 });
+      : new Response(null, { status: 400 });
   };
   const config = makeTestConfig(path.join(os.tmpdir(), "steadytube-image-proxy"));
   return { routes: new ImageProxyRoutes(config, fetchRawFn, noopLogger), requested };
@@ -35,7 +38,11 @@ describe("/ggpht/ image proxy", () => {
     const res = await routes.handleGgphtProxy(rewritten.pathname, rewritten.search, "GET");
 
     expect(res.status).toBe(200);
-    expect(requested.at(-1)).toBe(`https://i.ytimg.com${upstreamPath}`);
+    expect(requested).toEqual([
+      `https://yt3.ggpht.com${upstreamPath}`,
+      `https://yt3.googleusercontent.com${upstreamPath}`,
+      `https://i.ytimg.com${upstreamPath}`,
+    ]);
   });
 
   test("fetches an avatar from yt3.ggpht.com without trying other hosts", async () => {
