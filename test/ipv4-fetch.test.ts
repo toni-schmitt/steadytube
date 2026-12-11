@@ -702,12 +702,12 @@ describe("ipv4-fetch", () => {
   });
 
   test("a premature close of the upstream connection fails the body and rotates the sticky IPv4 address", async () => {
-    // Promises 100 bytes and sends 6; the test closes the connection once the client has read them.
+    // Promises 100 bytes and sends one; the test closes the connection once the client has read it.
     const sockets: net.Socket[] = [];
     const closingServer = net.createServer((socket) => {
       sockets.push(socket);
       socket.once("data", () => {
-        socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nchunk1");
+        socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nx");
       });
     });
     await new Promise<void>((resolve) => closingServer.listen(0, "127.0.0.1", resolve));
@@ -717,9 +717,12 @@ describe("ipv4-fetch", () => {
       clearIpv4DnsCache();
       const res = await ipv4Fetch(`http://premature-close.example:${port}/`);
       const reader = res.body!.getReader();
-      expect(new TextDecoder().decode((await reader.read()).value)).toBe("chunk1");
+      // Bounded, so a read that never settles fails the test and still reaches the cleanup below.
+      expect(new TextDecoder().decode((await settleWithin(reader.read(), 2_000)).value)).toBe("x");
       for (const socket of sockets) socket.destroy();
-      await expect(reader.read()).rejects.toThrow(/^Upstream connection (aborted|closed prematurely)$/);
+      await expect(settleWithin(reader.read(), 2_000)).rejects.toThrow(
+        /^Upstream connection (aborted|closed prematurely)$/,
+      );
       expect(await resolveIpv4("premature-close.example")).toBe("93.184.216.35");
     } finally {
       resolveSpy.mockRestore();
