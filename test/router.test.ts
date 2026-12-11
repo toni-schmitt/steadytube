@@ -12,27 +12,7 @@ import {
 import { extractInnertubeMembersOnlyReason } from "../src/media/video-resolver.ts";
 import { createYtDlpRunner, YtDlpError, type YtDlpRunner, type YtDlpVideoInfo } from "../src/media/ytdlp.ts";
 import { createApp } from "../src/server.ts";
-
-function makeMp4StreamBytes(): Uint8Array<ArrayBuffer> {
-  const makeBox = (type: string, payloadLen: number, fillByte: number) => {
-    const b = new Uint8Array(8 + payloadLen);
-    new DataView(b.buffer).setUint32(0, b.byteLength, false);
-    for (let i = 0; i < 4; i++) b[4 + i] = type.charCodeAt(i);
-    b.fill(fillByte, 8);
-    return b;
-  };
-  const ftyp = makeBox("ftyp", 16, 1); // 24 bytes (0..23)
-  const moov = makeBox("moov", 200, 2); // 208 bytes (24..231)
-  const sidx = makeBox("sidx", 64, 3); // 72 bytes (232..303)
-  const mdat = makeBox("mdat", 700, 4); // 708 bytes (304..1011)
-  const out = new Uint8Array(ftyp.byteLength + moov.byteLength + sidx.byteLength + mdat.byteLength);
-  let off = 0;
-  for (const part of [ftyp, moov, sidx, mdat]) {
-    out.set(part, off);
-    off += part.byteLength;
-  }
-  return out;
-}
+import { makeMp4StreamBytes } from "./helpers/media-bytes.ts";
 
 function makeTestConfig(cacheDir: string, authEnabled = true): AppConfig {
   return {
