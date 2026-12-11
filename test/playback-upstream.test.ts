@@ -313,7 +313,8 @@ describe("upstream requests", () => {
           const hdrs = new Headers(init?.headers);
           seenRanges13.push(hdrs.get("range"));
           if (mode11 === "unsolicited-416") {
-            return new Response(null, { status: 416, headers: { "Content-Range": "bytes */100" } });
+            // No Content-Range, so only the missing outbound Range can rule this 416 out.
+            return new Response(null, { status: 416 });
           }
           if (mode11 === "malformed-416") {
             return new Response(null, { status: 416, headers: { "Content-Range": "bytes 0-9/100" } });
