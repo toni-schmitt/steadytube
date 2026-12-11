@@ -303,4 +303,84 @@ describe("channel tabs and playlists", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("an encoded slash in a channel tab path gets 400 and an unknown channel tab gets 404, and neither loads the channel's videos", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-channel-tab-path-"));
+    let app: ReturnType<typeof createApp> | undefined;
+    try {
+      let gen = 0;
+      let releaseRefresh!: () => void;
+      let refreshStarted!: () => void;
+      const refreshStartedPromise = new Promise<void>((r) => { refreshStarted = r; });
+      let getVideosCalls = 0;
+
+      const makeVideoNode = (id: string, title: string) => ({
+        type: "Video",
+        id,
+        title: { text: title },
+        author: { name: "Test Channel", id: "UC1234567890123456789012" },
+        duration: { seconds: 60 },
+        view_count: { text: "1K views" },
+        published: { text: "1 day ago" },
+      });
+
+      const fakeInnertube = {
+        async getClient() {
+          return {
+            async search() {
+              const myGen = ++gen;
+              if (myGen === 2) {
+                refreshStarted();
+                await new Promise<void>((r) => { releaseRefresh = r; });
+              }
+              return {
+                results: [makeVideoNode(`gen${myGen}_p1`, `G${myGen} P1`)],
+                has_continuation: true,
+                async getContinuation() {
+                  return {
+                    results: [makeVideoNode(`gen${myGen}_p2`, `G${myGen} P2`)],
+                    has_continuation: false,
+                  };
+                },
+              };
+            },
+            async getChannel() {
+              return {
+                metadata: { title: "Chan", external_id: "UC1234567890123456789012" },
+                async getVideos() {
+                  getVideosCalls++;
+                  return { videos: [], has_continuation: false };
+                },
+              };
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
+
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
+        logger: noopLogger,
+        innertube: fakeInnertube,
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo() { throw new Error("unused"); },
+          async downloadFormat() { throw new Error("unused"); },
+        },
+      });
+
+      const sepRes = await app.fetch(
+        new Request("http://127.0.0.1:8787/api/v1/channels/UC1234567890123456789012/videos%2Fextra"),
+      );
+      expect(sepRes.status).toBe(400);
+
+      const badTabRes = await app.fetch(
+        new Request("http://127.0.0.1:8787/api/v1/channels/UC1234567890123456789012/unknown_tab"),
+      );
+      expect(badTabRes.status).toBe(404);
+      expect(getVideosCalls).toBe(0);
+    } finally {
+      app?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

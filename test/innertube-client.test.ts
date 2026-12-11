@@ -153,4 +153,23 @@ describe("createGuardedInnertubeFetch", () => {
     expect(capturedInnertubeAllowedHost!("suggestqueries-clients6.google.com")).toBe(true);
     expect(capturedInnertubeAllowedHost!("evil.example.com")).toBe(false);
   });
+
+  test("a Request's Cookie header is removed and its already-aborted signal reaches the wrapped fetch as aborted", async () => {
+    let seenAborted = false;
+    let seenCookie: string | null = "unset";
+    const wrapped = createGuardedInnertubeFetch(async (_input, init) => {
+      seenAborted = Boolean(init?.signal?.aborted);
+      seenCookie = new Headers(init?.headers).get("cookie");
+      return new Response("ok", { status: 200 });
+    });
+    const abortedCtrl = new AbortController();
+    abortedCtrl.abort(new DOMException("Pre-aborted", "AbortError"));
+    const reqWithSignalAndCookie = new Request("https://www.youtube.com/sw.js_data", {
+      headers: { Cookie: "PREF=tz=Europe.Berlin;VISITOR_INFO1_LIVE=abc123" },
+      signal: abortedCtrl.signal,
+    });
+    await wrapped(reqWithSignalAndCookie);
+    expect(seenAborted).toBe(true);
+    expect(seenCookie).toBeNull();
+  });
 });
