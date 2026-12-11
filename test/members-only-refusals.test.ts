@@ -3,10 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { noopLogger } from "../src/logger.ts";
-import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import { YtDlpError } from "../src/media/ytdlp.ts";
 import { createApp } from "../src/server.ts";
 import {
+  makeMembersOnlyInnertube,
   makeMockInnertube,
   makeTestConfig,
   ROUTER_CONFIG_OVERRIDES,
@@ -22,29 +22,7 @@ describe("members-only refusals", () => {
         const extractCalls: boolean[] = [];
         let downloadCalls = 0;
 
-        const membersOnlyInnertube = {
-          async getClient() {
-            return {
-              async getBasicInfo() {
-                return {
-                  playability_status: {
-                    status: "UNPLAYABLE",
-                    reason: "Join this channel to get access to members-only content.",
-                  },
-                };
-              },
-              async getInfo() {
-                return {
-                  playability_status: {
-                    status: "UNPLAYABLE",
-                    reason: "Join this channel to get access to members-only content.",
-                  },
-                };
-              },
-            };
-          },
-          reset() {},
-        } as unknown as AnonymousInnertubeProvider;
+        const membersOnlyInnertube = makeMembersOnlyInnertube();
 
         const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
           logger: noopLogger,
@@ -121,30 +99,10 @@ describe("members-only refusals", () => {
         const extractCalls: boolean[] = [];
         let downloadCalls = 0;
 
-        const membersOnlyInnertube = {
-          async getClient() {
-            return {
-              async getBasicInfo() {
-                return {
-                  playability_status: {
-                    status: "UNPLAYABLE",
-                    reason:
-                      "This video is available to this channel's members on level: VIP. Join this channel to get access to members-only content.",
-                  },
-                };
-              },
-              async getInfo() {
-                return {
-                  playability_status: {
-                    status: "UNPLAYABLE",
-                    reason: "Join this channel to get access to members-only content.",
-                  },
-                };
-              },
-            };
-          },
-          reset() {},
-        } as unknown as AnonymousInnertubeProvider;
+        const membersOnlyInnertube = makeMembersOnlyInnertube({
+          basicInfoReason:
+            "This video is available to this channel's members on level: VIP. Join this channel to get access to members-only content.",
+        });
 
         const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
           logger: noopLogger,
@@ -269,29 +227,7 @@ describe("members-only refusals", () => {
         const extractCalls: boolean[] = [];
         let downloadCalls = 0;
 
-        const membersOnlyInnertube = {
-          async getClient() {
-            return {
-              async getBasicInfo() {
-                return {
-                  playability_status: {
-                    status: "UNPLAYABLE",
-                    reason: "Join this channel to get access to members-only content.",
-                  },
-                };
-              },
-              async getInfo() {
-                return {
-                  playability_status: {
-                    status: "UNPLAYABLE",
-                    reason: "Join this channel to get access to members-only content.",
-                  },
-                };
-              },
-            };
-          },
-          reset() {},
-        } as unknown as AnonymousInnertubeProvider;
+        const membersOnlyInnertube = makeMembersOnlyInnertube();
 
         const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
           logger: noopLogger,

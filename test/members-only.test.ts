@@ -4,11 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { noopLogger } from "../src/logger.ts";
-import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import { extractInnertubeMembersOnlyReason } from "../src/media/video-resolver.ts";
 import { YtDlpError, type YtDlpRunner, type YtDlpVideoInfo } from "../src/media/ytdlp.ts";
 import { createApp } from "../src/server.ts";
-import { makeTestConfig, ROUTER_CONFIG_OVERRIDES } from "./helpers/app.ts";
+import { makeMembersOnlyInnertube, makeTestConfig, ROUTER_CONFIG_OVERRIDES } from "./helpers/app.ts";
 import { makeGlobalSidxMp4Bytes, makeMp4StreamBytes } from "./helpers/media-bytes.ts";
 
 describe("members-only videos", () => {
@@ -73,49 +72,31 @@ describe("members-only videos", () => {
       const extractCalls: boolean[] = [];
       let downloadCalls = 0;
 
-      const membersOnlyInnertube = {
-        async getClient() {
-          return {
-            async getBasicInfo(_id: string, opts?: { client?: string }) {
-              basicInfoClients.push(opts?.client ?? "default");
-              return {
-                playability_status: {
-                  status: "UNPLAYABLE",
-                  reason:
-                    "This video is available to this channel's members on level: Supporter. Join this channel to get access to members-only content and other exclusive perks.",
-                },
-              };
-            },
-            async getInfo() {
-              return {
-                playability_status: {
-                  status: "UNPLAYABLE",
-                  reason: "Join this channel to get access to members-only content.",
-                },
-                streaming_data: {
-                  adaptive_formats: [
-                    {
-                      itag: 137,
-                      init_range: { start: 0, end: 231 },
-                      index_range: { start: 232, end: 303 },
-                    },
-                    {
-                      itag: 140,
-                      init_range: { start: 0, end: 231 },
-                      index_range: { start: 232, end: 303 },
-                    },
-                  ],
-                },
-                basic_info: { category: "Education", is_family_safe: true },
-                watch_next_feed: [],
-                storyboards: null,
-                captions: null,
-              };
-            },
-          };
+      const membersOnlyInnertube = makeMembersOnlyInnertube({
+        basicInfoReason:
+          "This video is available to this channel's members on level: Supporter. Join this channel to get access to members-only content and other exclusive perks.",
+        onBasicInfo: (client) => basicInfoClients.push(client),
+        infoFields: {
+          streaming_data: {
+            adaptive_formats: [
+              {
+                itag: 137,
+                init_range: { start: 0, end: 231 },
+                index_range: { start: 232, end: 303 },
+              },
+              {
+                itag: 140,
+                init_range: { start: 0, end: 231 },
+                index_range: { start: 232, end: 303 },
+              },
+            ],
+          },
+          basic_info: { category: "Education", is_family_safe: true },
+          watch_next_feed: [],
+          storyboards: null,
+          captions: null,
         },
-        reset() {},
-      } as unknown as AnonymousInnertubeProvider;
+      });
 
       const mockYtDlp: YtDlpRunner = {
         async isBgutilAvailable() { return false; },
@@ -194,29 +175,7 @@ describe("members-only videos", () => {
       const extractCalls: boolean[] = [];
       const downloadedSelectors: string[] = [];
 
-      const membersOnlyInnertube = {
-        async getClient() {
-          return {
-            async getBasicInfo() {
-              return {
-                playability_status: {
-                  status: "UNPLAYABLE",
-                  reason: "Join this channel to get access to members-only content.",
-                },
-              };
-            },
-            async getInfo() {
-              return {
-                playability_status: {
-                  status: "UNPLAYABLE",
-                  reason: "Join this channel to get access to members-only content.",
-                },
-              };
-            },
-          };
-        },
-        reset() {},
-      } as unknown as AnonymousInnertubeProvider;
+      const membersOnlyInnertube = makeMembersOnlyInnertube();
 
       const mockYtDlp: YtDlpRunner = {
         async isBgutilAvailable() { return false; },
