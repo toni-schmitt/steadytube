@@ -1,3 +1,4 @@
+import { parsePartialContentRange } from "../cache/http-range.ts";
 import type { FetchLike } from "../net/ipv4-fetch.ts";
 import {
   MAX_DASH_HEADER_PROBE_BYTES,
@@ -42,27 +43,6 @@ async function readBoundedBytes(res: Response, maxBytes: number): Promise<Uint8A
 function hasDisallowedContentEncoding(res: Response): boolean {
   const ce = (res.headers.get("content-encoding") || "").trim().toLowerCase();
   return ce.length > 0 && ce !== "identity";
-}
-
-function parseStrictPartialContentRange(
-  header: string | null,
-): { start: number; end: number; total: number | null } | null {
-  if (!header) return null;
-  const m = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(header.trim());
-  if (!m) return null;
-  const start = Number(m[1]);
-  const end = Number(m[2]);
-  const total = m[3] === "*" ? null : Number(m[3]);
-  if (
-    !Number.isFinite(start) ||
-    !Number.isFinite(end) ||
-    start < 0 ||
-    end < start ||
-    (total !== null && (!Number.isFinite(total) || end >= total))
-  ) {
-    return null;
-  }
-  return { start, end, total };
 }
 
 function buildProbeHeaders(
@@ -125,7 +105,7 @@ function checkPrefixResponse(
     return null;
   }
   if (res.status === 206) {
-    const cr = parseStrictPartialContentRange(res.headers.get("content-range"));
+    const cr = parsePartialContentRange(res.headers.get("content-range"));
     if (!cr || cr.start !== 0 || cr.end > maxBytes - 1) {
       return null;
     }
@@ -153,7 +133,7 @@ function checkCuesResponse(
   knownTotal: number | null,
 ): { expectedLen: number; total: number | null } | null {
   if (res.status !== 206 || hasDisallowedContentEncoding(res)) return null;
-  const cr = parseStrictPartialContentRange(res.headers.get("content-range"));
+  const cr = parsePartialContentRange(res.headers.get("content-range"));
   const rawCl = res.headers.get("content-length");
   const expectedLen = cr ? cr.end - cr.start + 1 : 0;
   const clOk = rawCl === null || (/^\d+$/.test(rawCl.trim()) && Number(rawCl.trim()) === expectedLen);
@@ -272,7 +252,7 @@ export async function verifyRemoteDashRangeDigests(
       await res.body?.cancel().catch(() => {});
       return null;
     }
-    const parsedCr = parseStrictPartialContentRange(res.headers.get("content-range"));
+    const parsedCr = parsePartialContentRange(res.headers.get("content-range"));
     if (!parsedCr || parsedCr.start !== start || parsedCr.end !== end) {
       await res.body?.cancel().catch(() => {});
       return null;
