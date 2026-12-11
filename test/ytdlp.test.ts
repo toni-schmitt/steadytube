@@ -192,24 +192,43 @@ describe("bgutil PO-token provider probe", () => {
     return { server, state };
   }
 
-  test("isBgutilAvailable pings a loopback provider and caches the answer for 60 seconds", async () => {
+  test("isBgutilAvailable pings a loopback provider and caches each answer for 60 seconds", async () => {
     const { server, state } = startPingServer();
+    const t0 = Date.now();
+    setSystemTime(new Date(t0));
     try {
       const config = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
       config.playback.bgutilPotUrl = `http://127.0.0.1:${server.port}`;
       const runner = createYtDlpRunner(config);
-      const t0 = Date.now();
 
       expect(await runner.isBgutilAvailable()).toBe(true);
+      expect(state.pings).toBe(1);
       state.healthy = false;
+      setSystemTime(new Date(t0 + 59_999));
       expect(await runner.isBgutilAvailable()).toBe(true);
       expect(state.pings).toBe(1);
 
-      setSystemTime(new Date(t0 + 61_000));
+      setSystemTime(new Date(t0 + 60_000));
+      expect(await runner.isBgutilAvailable()).toBe(false);
+      expect(state.pings).toBe(2);
+      state.healthy = true;
+      setSystemTime(new Date(t0 + 119_999));
       expect(await runner.isBgutilAvailable()).toBe(false);
       expect(state.pings).toBe(2);
     } finally {
       setSystemTime();
+      server.stop(true);
+    }
+  });
+
+  test("isBgutilAvailable reaches a provider configured as localhost", async () => {
+    const { server, state } = startPingServer();
+    try {
+      const config = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
+      config.playback.bgutilPotUrl = `http://localhost:${server.port}`;
+      expect(await createYtDlpRunner(config).isBgutilAvailable()).toBe(true);
+      expect(state.pings).toBe(1);
+    } finally {
       server.stop(true);
     }
   });

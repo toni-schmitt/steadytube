@@ -115,9 +115,10 @@ printf '{"id":"dQw4w9WgXcQ","formats":[{"format_id":"137"'
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-extract-exit-"));
     try {
       const lastLine = "ERROR: [youtube] dQw4w9WgXcQ: Video unavailable. This video has been removed";
+      // Valid JSON on stdout, so only the exit code can turn this into an error
       const runner = makeScriptRunner(
         tmpRoot,
-        `echo "WARNING: retrying" >&2\necho "${lastLine}" >&2\nexit 1`,
+        `echo '{"id":"dQw4w9WgXcQ","formats":[]}'\necho "WARNING: retrying" >&2\necho "${lastLine}" >&2\nexit 1`,
       );
       const err = await runner.extractVideoInfo("dQw4w9WgXcQ", { useAuth: false }).catch((e) => e);
       expect(err).toBeInstanceOf(YtDlpError);
@@ -146,12 +147,18 @@ printf '{"id":"dQw4w9WgXcQ","formats":[{"format_id":"137"'
 
   test("extractVideoInfo kills a subprocess that runs past ytDlpTimeoutMs and rejects with YtDlpError('timeout')", async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-extract-timeout-"));
+    const runner = makeScriptRunner(tmpRoot, "exec sleep 30", 200);
     try {
-      const runner = makeScriptRunner(tmpRoot, "exec sleep 5", 200);
-      const err = await runner.extractVideoInfo("dQw4w9WgXcQ", { useAuth: false }).catch((e) => e);
+      // The stub would run for 30 s, so an answer within 2 s means the runner killed it
+      const err = await Promise.race([
+        runner.extractVideoInfo("dQw4w9WgXcQ", { useAuth: false }).catch((e) => e),
+        Bun.sleep(2_000).then(() => "still running"),
+      ]);
       expect(err).toBeInstanceOf(YtDlpError);
       expect(err).toMatchObject({ kind: "timeout", message: "yt-dlp timed out after 200ms" });
     } finally {
+      runner.stop?.();
+      await runner.awaitShutdown?.(1000);
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
