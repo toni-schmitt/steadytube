@@ -9,6 +9,7 @@ import type { Logger } from "../logger.ts";
 import {
   extractInnertubeMembersOnlyReason,
   type InnertubeMetaHints,
+  mapInnertubeStoryboards,
 } from "./innertube-hints.ts";
 import { assembleInvidiousVideoPayload } from "./invidious-payload.ts";
 import {
@@ -315,18 +316,7 @@ export async function tryFastInnertubeDirect(
   }
 
   // Merge storyboards if hints didn't have them
-  let storyboards = hints.storyboards;
-  if (storyboards.length === 0 && Array.isArray(info.storyboards?.boards)) {
-    storyboards = info.storyboards.boards.map((b: any) => ({
-      template_url: String(b.template_url || ""),
-      thumbnail_width: Number(b.thumbnail_width) || 160,
-      thumbnail_height: Number(b.thumbnail_height) || 90,
-      thumbnail_count: Number(b.thumbnail_count) || 0,
-      interval: Number(b.interval) || 0,
-      columns: Number(b.columns) || 5,
-      rows: Number(b.rows) || 5,
-    }));
-  }
+  const storyboards = hints.storyboards.length > 0 ? hints.storyboards : mapInnertubeStoryboards(info);
 
   const payload = assembleInvidiousVideoPayload({
     videoId,
