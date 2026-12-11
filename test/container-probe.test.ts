@@ -1118,7 +1118,9 @@ describe("MP4 box headers and sidx on edge-case input", () => {
     expect(probe(ftyp, manyFreeBoxes(250_000 - 2), moovBox)).toEqual({ durationSec: 12.5 });
     expect(probe(ftyp, manyFreeBoxes(250_000 - 1), moovBox)).toBeNull();
     const moovWithoutDuration = makeContainerBox("moov", makeMvhd(1000, 0));
-    expect(probe(ftyp, moovWithoutDuration, manyFreeBoxes(250_000 - 3), makeSidxBox([100, 200]))).toEqual({
+    // The sidx is box 250,000 and the cap is reached at the box after it.
+    const pastSidx = makeMp4Box("free", 0);
+    expect(probe(ftyp, moovWithoutDuration, manyFreeBoxes(250_000 - 3), makeSidxBox([100, 200]), pastSidx)).toEqual({
       durationSec: 2,
     });
     expect(probe(ftyp, moovWithoutDuration, manyFreeBoxes(250_000 - 2), makeSidxBox([100, 200]))).toBeNull();
