@@ -31,6 +31,7 @@ import {
   type ResolvedVideoRecord,
   type StreamTarget,
   type StreamTargetLocal,
+  type StreamTargetProgressive,
   type StreamTargetRemote,
 } from "./stream-target.ts";
 import { type ProgressiveDownloadHandle, YtDlpError, type YtDlpRunner } from "./ytdlp.ts";
@@ -240,8 +241,8 @@ interface Tier3Write {
   readonly storeKey: string;
   readonly reserveKey: string;
   readonly releaseClaim: () => void;
-  // Set once a progressive download running in the background owns the destination claim;
-  // it releases the claim when the download settles
+  // Set once a progressive download running in the background owns the destination claim,
+  // semaphore permit, pin and byte reservation; it releases them when the download settles
   ownedByBackground: boolean;
 }
 
@@ -288,6 +289,202 @@ function progressiveStartupVerifyBytes(
   return requiredBytes;
 }
 
+// Reuse a verified local file, or bind to a compatible progressive download that is already running
+function reuseExistingTier3Target(
+  ctx: MidPlaybackRecoveryContext,
+  deps: Tier3RecoveryDeps,
+): StreamTarget | null {
+  const local = findAndReuseValidLocal(ctx, deps.ephemeralStore, deps.cache);
+  if (local) return local;
+  const active = findCompatibleActiveProgressive(ctx, deps.diskWork);
+  if (active) return attachProgressiveBinding(ctx, active, deps.cache);
+  return null;
+}
+
+// Publish a started progressive download, then hand its destination claim, semaphore permit,
+// pin and byte reservation to the background job that releases them when the download settles
+function handOffProgressiveDownload(
+  ctx: MidPlaybackRecoveryContext,
+  handle: ProgressiveDownloadHandle,
+  write: Tier3Write,
+  releasePermit: () => void,
+  ytDlpSelector: string,
+  deps: Tier3RecoveryDeps,
+): StreamTargetProgressive {
+  const verifiedDashRanges = attachVerifiedLocalHashes(
+    handle.getReadablePath(),
+    ctx.failedTarget.dashRanges,
+  );
+  const targetRev =
+    ctx.failedTarget.rev ??
+    computeRepresentationRev({ lmt: ctx.failedTarget.lmt, dashRanges: verifiedDashRanges });
+  const targetXtags = ctx.failedTarget.xtags ?? null;
+  const activeEntry: ActiveProgressiveEntry = {
+    videoId: ctx.videoId,
+    logicalFormatId: ctx.cacheFormatId,
+    handle,
+    storeKey: write.storeKey,
+    storageFormatId: write.storageFormatId,
+    expectedSize: ctx.failedTarget.clen,
+    mimeType: ctx.failedTarget.mimeType,
+    dashRanges: verifiedDashRanges,
+    rev: targetRev,
+    xtags: targetXtags,
+    bindings: [],
+  };
+  deps.diskWork.setActiveProgressive(write.storeKey, activeEntry);
+  const progressiveTarget = attachProgressiveBinding(ctx, activeEntry, deps.cache);
+  deps.metrics.tier3Hits++;
+  deps.logger.info("Mid-playback recovery escalated to Tier 3 progressive stream", {
+    videoId: ctx.videoId,
+    formatId: ctx.cacheFormatId,
+    storageFormatId: write.storageFormatId,
+    ytDlpSelector,
+    expectedSize: ctx.failedTarget.clen,
+  });
+
+  write.ownedByBackground = true;
+  deps.diskWork.trackDiskJob(
+    handle.done
+      .then(({ filePath }) =>
+        settleFinishedProgressiveDownload(ctx, activeEntry, filePath, write, deps),
+      )
+      .catch((err) => settleFailedProgressiveDownload(ctx, activeEntry, err, deps))
+      .finally(() => {
+        deps.diskWork.deleteActiveProgressiveIfMatch(write.storeKey, activeEntry);
+        deps.ephemeralStore.releaseReservation(write.reserveKey);
+        deps.ephemeralStore.unpin(write.storeKey);
+        write.releaseClaim();
+        releasePermit();
+      }),
+  );
+
+  return progressiveTarget;
+}
+
+// Register the completed file and promote every binding still serving the progressive target
+// to it. The file is discarded instead when the server is stopping or the file no longer
+// matches the verified DASH ranges.
+function settleFinishedProgressiveDownload(
+  ctx: MidPlaybackRecoveryContext,
+  activeEntry: ActiveProgressiveEntry,
+  filePath: string,
+  write: Tier3Write,
+  deps: Tier3RecoveryDeps,
+): void {
+  const { dashRanges: verifiedDashRanges, rev: targetRev, xtags: targetXtags } = activeEntry;
+  if (deps.diskWork.isStopped() || deps.ephemeralStore.isClosed()) {
+    try {
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    } catch {
+      // Ignore
+    }
+    return;
+  }
+  // Verify final file DASH ranges + hashes before registering/promoting
+  if (
+    verifiedDashRanges &&
+    !doesLocalFileMatchDashRanges(
+      filePath,
+      ctx.failedTarget.mimeType,
+      verifiedDashRanges,
+    )
+  ) {
+    try {
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    } catch {
+      // Ignore
+    }
+    for (const binding of activeEntry.bindings) {
+      deps.invalidateVideoIfTargetMatches(
+        ctx.videoId,
+        binding.formatId,
+        binding.progressiveTarget,
+      );
+    }
+    return;
+  }
+  const entryMeta: EphemeralEntryMeta = {
+    formatId: ctx.cacheFormatId,
+    layout: formatDashLayoutKey(verifiedDashRanges),
+    rev: targetRev,
+    xtags: targetXtags,
+    initHash: verifiedDashRanges?.initHash,
+    indexHash: verifiedDashRanges?.indexHash,
+  };
+  // Release reservation immediately before register() so cleanup() never double-counts
+  deps.ephemeralStore.releaseReservation(write.reserveKey);
+  deps.ephemeralStore.register(
+    ctx.videoId,
+    write.storageFormatId,
+    filePath,
+    ctx.failedTarget.mimeType,
+    entryMeta,
+  );
+  const rec = deps.cache.get(ctx.videoId);
+  if (rec) {
+    for (const binding of activeEntry.bindings) {
+      const cur = rec.targetsByFid.get(binding.formatId);
+      if (cur === binding.progressiveTarget) {
+        promoteToLocalTarget(
+          ctx.videoId,
+          binding.formatId,
+          binding.itag,
+          filePath,
+          write.storeKey,
+          ctx.failedTarget.mimeType,
+          deps.cache,
+          verifiedDashRanges,
+          targetRev,
+          targetXtags,
+          cur,
+        );
+      }
+    }
+  }
+}
+
+// Point every binding still serving the failed progressive target back at the remote target it
+// replaced, or invalidate it after a size mismatch
+function settleFailedProgressiveDownload(
+  ctx: MidPlaybackRecoveryContext,
+  activeEntry: ActiveProgressiveEntry,
+  err: unknown,
+  deps: Tier3RecoveryDeps,
+): void {
+  const errMsg = err instanceof Error ? err.message : String(err);
+  const isIdleCancel = err instanceof Error && err.name === "IdleCancelledError";
+  deps.logger.warn("Tier 3 progressive download terminated with error", {
+    videoId: ctx.videoId,
+    formatId: ctx.cacheFormatId,
+    error: errMsg,
+  });
+  if (err instanceof Error && err.name === "SizeMismatchError") {
+    for (const binding of activeEntry.bindings) {
+      deps.invalidateVideoIfTargetMatches(
+        ctx.videoId,
+        binding.formatId,
+        binding.progressiveTarget,
+      );
+    }
+    return;
+  }
+  const rec = deps.cache.get(ctx.videoId);
+  for (const binding of activeEntry.bindings) {
+    binding.fallbackTarget.stale = false;
+    if (!isIdleCancel) {
+      binding.fallbackTarget.tier3CooldownUntil = Date.now() + 60_000;
+    }
+    const cur = rec?.targetsByFid.get(binding.formatId);
+    if (rec && cur === binding.progressiveTarget) {
+      rec.targetsByFid.set(binding.formatId, binding.fallbackTarget);
+      if (binding.itag > 0 && rec.targetsByItag.get(binding.itag) === cur) {
+        rec.targetsByItag.set(binding.itag, binding.fallbackTarget);
+      }
+    }
+  }
+}
+
 export async function runTier3Phase(
   ctx: MidPlaybackRecoveryContext,
   remoteOutcome: RemoteRecoveryOutcome,
@@ -295,10 +492,8 @@ export async function runTier3Phase(
 ): Promise<StreamTarget | null> {
   if (deps.diskWork.isStopped()) return null;
 
-  const recheckLocalPre = findAndReuseValidLocal(ctx, deps.ephemeralStore, deps.cache);
-  if (recheckLocalPre) return recheckLocalPre;
-  const recheckProgPre = findCompatibleActiveProgressive(ctx, deps.diskWork);
-  if (recheckProgPre) return attachProgressiveBinding(ctx, recheckProgPre, deps.cache);
+  const reusablePre = reuseExistingTier3Target(ctx, deps);
+  if (reusablePre) return reusablePre;
 
   if (
     ctx.failedTarget.tier3CooldownUntil &&
@@ -373,21 +568,14 @@ export async function runTier3Phase(
         });
         return null;
       }
-      let permitOwnedByBackground = false;
       let reservationActive = false;
       deps.ephemeralStore.pin(storeKey);
 
       try {
         if (deps.diskWork.isStopped()) return null;
 
-        const recheckLocal = findAndReuseValidLocal(ctx, deps.ephemeralStore, deps.cache);
-        if (recheckLocal) {
-          return recheckLocal;
-        }
-        const recheckProgressive = findCompatibleActiveProgressive(ctx, deps.diskWork);
-        if (recheckProgressive) {
-          return attachProgressiveBinding(ctx, recheckProgressive, deps.cache);
-        }
+        const reusable = reuseExistingTier3Target(ctx, deps);
+        if (reusable) return reusable;
 
         if (!deps.ephemeralStore.reserveBytes(reserveKey, ctx.failedTarget.clen)) {
           deps.logger.warn(
@@ -435,30 +623,29 @@ export async function runTier3Phase(
             firstErr instanceof Error && firstErr.name === "BudgetExceededError";
           const isTimeoutErr = firstErr instanceof YtDlpError && firstErr.kind === "timeout";
           if (
-            !deps.diskWork.isStopped() &&
-            !isLayoutErr &&
-            !isBudgetErr &&
-            !isTimeoutErr &&
-            fallbackAttempt
+            deps.diskWork.isStopped() ||
+            isLayoutErr ||
+            isBudgetErr ||
+            isTimeoutErr ||
+            !fallbackAttempt
           ) {
-            const retryAttempt = await resolveVerifiedFallbackAttempt(
-              ctx,
-              fallbackAttempt,
-              deps.ytDlp,
-            );
-            if (!retryAttempt) {
-              throw firstErr;
-            }
-            handle = await startProgressiveRecoveryAttempt(
-              ctx,
-              retryAttempt.useAuth,
-              retryAttempt.selector,
-              progressiveAttempt,
-              progressiveAttemptDeps,
-            );
-          } else {
             throw firstErr;
           }
+          const retryAttempt = await resolveVerifiedFallbackAttempt(
+            ctx,
+            fallbackAttempt,
+            deps.ytDlp,
+          );
+          if (!retryAttempt) {
+            throw firstErr;
+          }
+          handle = await startProgressiveRecoveryAttempt(
+            ctx,
+            retryAttempt.useAuth,
+            retryAttempt.selector,
+            progressiveAttempt,
+            progressiveAttemptDeps,
+          );
         }
 
         if (deps.diskWork.isStopped()) {
@@ -472,156 +659,7 @@ export async function runTier3Phase(
           return null;
         }
 
-        const verifiedDashRanges = attachVerifiedLocalHashes(
-          handle.getReadablePath(),
-          ctx.failedTarget.dashRanges,
-        );
-        const targetRev =
-          ctx.failedTarget.rev ??
-          computeRepresentationRev({ lmt: ctx.failedTarget.lmt, dashRanges: verifiedDashRanges });
-        const targetXtags = ctx.failedTarget.xtags ?? null;
-        const activeEntry: ActiveProgressiveEntry = {
-          videoId: ctx.videoId,
-          logicalFormatId: ctx.cacheFormatId,
-          handle,
-          storeKey,
-          storageFormatId,
-          expectedSize: ctx.failedTarget.clen,
-          mimeType: ctx.failedTarget.mimeType,
-          dashRanges: verifiedDashRanges,
-          rev: targetRev,
-          xtags: targetXtags,
-          bindings: [],
-        };
-        deps.diskWork.setActiveProgressive(storeKey, activeEntry);
-        const progressiveTarget = attachProgressiveBinding(ctx, activeEntry, deps.cache);
-        deps.metrics.tier3Hits++;
-        deps.logger.info("Mid-playback recovery escalated to Tier 3 progressive stream", {
-          videoId: ctx.videoId,
-          formatId: ctx.cacheFormatId,
-          storageFormatId,
-          ytDlpSelector,
-          expectedSize: ctx.failedTarget.clen,
-        });
-
-        permitOwnedByBackground = true;
-        write.ownedByBackground = true;
-        deps.diskWork.trackDiskJob(
-          handle.done
-            .then(({ filePath }) => {
-              if (deps.diskWork.isStopped() || deps.ephemeralStore.isClosed()) {
-                try {
-                  if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-                } catch {
-                  // Ignore
-                }
-                return;
-              }
-              // Verify final file DASH ranges + hashes before registering/promoting
-              if (
-                verifiedDashRanges &&
-                !doesLocalFileMatchDashRanges(
-                  filePath,
-                  ctx.failedTarget.mimeType,
-                  verifiedDashRanges,
-                )
-              ) {
-                try {
-                  if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-                } catch {
-                  // Ignore
-                }
-                for (const binding of activeEntry.bindings) {
-                  deps.invalidateVideoIfTargetMatches(
-                    ctx.videoId,
-                    binding.formatId,
-                    binding.progressiveTarget,
-                  );
-                }
-                return;
-              }
-              const entryMeta: EphemeralEntryMeta = {
-                formatId: ctx.cacheFormatId,
-                layout: formatDashLayoutKey(verifiedDashRanges),
-                rev: targetRev,
-                xtags: targetXtags,
-                initHash: verifiedDashRanges?.initHash,
-                indexHash: verifiedDashRanges?.indexHash,
-              };
-              // Release reservation immediately before register() so cleanup() never double-counts
-              deps.ephemeralStore.releaseReservation(reserveKey);
-              deps.ephemeralStore.register(
-                ctx.videoId,
-                storageFormatId,
-                filePath,
-                ctx.failedTarget.mimeType,
-                entryMeta,
-              );
-              const rec = deps.cache.get(ctx.videoId);
-              if (rec) {
-                for (const binding of activeEntry.bindings) {
-                  const cur = rec.targetsByFid.get(binding.formatId);
-                  if (cur === binding.progressiveTarget) {
-                    promoteToLocalTarget(
-                      ctx.videoId,
-                      binding.formatId,
-                      binding.itag,
-                      filePath,
-                      storeKey,
-                      ctx.failedTarget.mimeType,
-                      deps.cache,
-                      verifiedDashRanges,
-                      targetRev,
-                      targetXtags,
-                      cur,
-                    );
-                  }
-                }
-              }
-            })
-            .catch((err) => {
-              const errMsg = err instanceof Error ? err.message : String(err);
-              const isIdleCancel = err instanceof Error && err.name === "IdleCancelledError";
-              deps.logger.warn("Tier 3 progressive download terminated with error", {
-                videoId: ctx.videoId,
-                formatId: ctx.cacheFormatId,
-                error: errMsg,
-              });
-              if (err instanceof Error && err.name === "SizeMismatchError") {
-                for (const binding of activeEntry.bindings) {
-                  deps.invalidateVideoIfTargetMatches(
-                    ctx.videoId,
-                    binding.formatId,
-                    binding.progressiveTarget,
-                  );
-                }
-                return;
-              }
-              const rec = deps.cache.get(ctx.videoId);
-              for (const binding of activeEntry.bindings) {
-                binding.fallbackTarget.stale = false;
-                if (!isIdleCancel) {
-                  binding.fallbackTarget.tier3CooldownUntil = Date.now() + 60_000;
-                }
-                const cur = rec?.targetsByFid.get(binding.formatId);
-                if (rec && cur === binding.progressiveTarget) {
-                  rec.targetsByFid.set(binding.formatId, binding.fallbackTarget);
-                  if (binding.itag > 0 && rec.targetsByItag.get(binding.itag) === cur) {
-                    rec.targetsByItag.set(binding.itag, binding.fallbackTarget);
-                  }
-                }
-              }
-            })
-            .finally(() => {
-              deps.diskWork.deleteActiveProgressiveIfMatch(storeKey, activeEntry);
-              deps.ephemeralStore.releaseReservation(reserveKey);
-              deps.ephemeralStore.unpin(storeKey);
-              releaseClaim();
-              releasePermit();
-            }),
-        );
-
-        return progressiveTarget;
+        return handOffProgressiveDownload(ctx, handle, write, releasePermit, ytDlpSelector, deps);
       } catch (err) {
         if (err instanceof Error && err.name === "LayoutMismatchError") {
           deps.markNeedsMetadataRefresh(ctx.videoId, ctx.cacheFormatId, ctx.failedTarget);
@@ -635,7 +673,7 @@ export async function runTier3Phase(
         });
         return null;
       } finally {
-        if (!permitOwnedByBackground) {
+        if (!write.ownedByBackground) {
           if (reservationActive) {
             deps.ephemeralStore.releaseReservation(reserveKey);
           }
