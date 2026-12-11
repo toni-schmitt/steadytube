@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { ProgressiveStreamSource } from "../cache/ephemeral-store.ts";
+import type { TtlLruCache } from "../cache/memory-cache.ts";
 import type { AdaptiveFormatOutput } from "../innertube/mappers.ts";
 import { sha256Hex } from "./container-probe.ts";
 
@@ -241,6 +242,30 @@ export function doesTargetMatchRequestIdentity(
     }
   }
   return true;
+}
+
+/**
+ * Puts `target` into the cached record of its video, under its format id and, by the rule below,
+ * its itag. With `expectedCurrent`, only while the record still holds that target for the format,
+ * so a target from a newer resolution is never overwritten.
+ */
+export function replaceStreamTargetInRecord(
+  cache: TtlLruCache<string, ResolvedVideoRecord>,
+  target: StreamTargetLocal | StreamTargetProgressive,
+  expectedCurrent?: StreamTarget,
+): void {
+  const rec = cache.get(target.videoId);
+  if (!rec) return;
+  if (expectedCurrent && rec.targetsByFid.get(target.formatId) !== expectedCurrent) return;
+  rec.targetsByFid.set(target.formatId, target);
+  if (target.itag <= 0) return;
+  // The itag serves requests without a format id. A DRC variant takes it only when it is free,
+  // held by the replaced target or by the same format, so it never displaces another format there.
+  const holder = rec.targetsByItag.get(target.itag);
+  const isDrc = target.formatId.includes("drc");
+  if (!holder || holder === expectedCurrent || holder.formatId === target.formatId || !isDrc) {
+    rec.targetsByItag.set(target.itag, target);
+  }
 }
 
 /**

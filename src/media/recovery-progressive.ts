@@ -7,6 +7,7 @@ import { matchesStrictHashes, type MidPlaybackRecoveryContext } from "./recovery
 import {
   type DashRangeIdentity,
   formatDashLayoutKey,
+  replaceStreamTargetInRecord,
   type ResolvedVideoRecord,
   type StreamTargetProgressive,
   type StreamTargetRemote,
@@ -65,20 +66,7 @@ function promoteToProgressiveTarget(
     tier: 3,
     source,
   };
-  const rec = cache.get(videoId);
-  if (rec && (!expectedCurrent || rec.targetsByFid.get(formatId) === expectedCurrent)) {
-    rec.targetsByFid.set(formatId, progressiveTarget);
-    const isDrc = formatId.includes("drc");
-    if (
-      itag > 0 &&
-      (!rec.targetsByItag.has(itag) ||
-        rec.targetsByItag.get(itag) === expectedCurrent ||
-        rec.targetsByItag.get(itag)?.formatId === formatId ||
-        !isDrc)
-    ) {
-      rec.targetsByItag.set(itag, progressiveTarget);
-    }
-  }
+  replaceStreamTargetInRecord(cache, progressiveTarget, expectedCurrent);
   return progressiveTarget;
 }
 
