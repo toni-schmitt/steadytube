@@ -68,6 +68,7 @@ export type UpstreamValidationResult =
  *   exact `expectedTotal` (rejecting `*` when exact total is known), and exact Content-Length.
  * - 200 MUST match `expectedTotal` when Content-Length is supplied.
  * - 416 MUST match `expectedTotal` when `bytes *\/total` is supplied.
+ * - 416 MUST answer a range that the known total (`expectedTotal`, else Content-Range) cannot satisfy.
  */
 export function validateUpstreamSegmentResponse(
   outboundRange: string | null,
@@ -183,6 +184,7 @@ function validateRangeNotSatisfiableResponse(
   if (outboundRange === null) {
     return { ok: false, reason: "recoverable_protocol" };
   }
+  let total = expectedTotal > 0 ? expectedTotal : null;
   const rawCr = res.headers.get("content-range");
   if (rawCr !== null) {
     const parsed = parseContentRangeHeader(rawCr);
@@ -192,6 +194,12 @@ function validateRangeNotSatisfiableResponse(
     if (expectedTotal > 0 && parsed.unsatisfiableTotal !== expectedTotal) {
       return { ok: false, reason: "layout_mismatch" };
     }
+    total ??= parsed.unsatisfiableTotal;
+  }
+  // A 416 for a range inside the stream comes from a broken upstream URL, not from the player
+  // asking past the end; passing it on would end playback instead of recovering.
+  if (total !== null && parseHttpRangeHeader(outboundRange, total) !== "unsatisfiable") {
+    return { ok: false, reason: "recoverable_protocol" };
   }
   return { ok: true, expectedBodyBytes: 0 };
 }
