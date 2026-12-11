@@ -103,7 +103,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     }
   });
 
-  test("a remote or null Origin gets 403, a null Origin gets no CORS header even on a preflight, and app://bundle, file:// and http://localhost:9080 get 200 with their origin echoed and Vary: Origin", async () => {
+  test("a remote or null Origin gets 403, a null Origin gets no Access-Control-Allow-Origin header even on a preflight, and app://bundle, file:// and http://localhost:9080 get 200 with their origin echoed and Vary: Origin", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-origin-guard-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
@@ -198,7 +198,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     }
   });
 
-  test("a caption request for an uncached video gets 404 without calling yt-dlp", async () => {
+  test("a caption request for an uncached video gets 404 without a yt-dlp extraction call", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-cold-captions-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
