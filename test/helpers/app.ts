@@ -142,14 +142,15 @@ export interface MembersOnlyInnertubeOptions {
   basicInfoReason?: string;
   // Called with the client each getBasicInfo call names, or "default" when it names none.
   onBasicInfo?: (client: string) => void;
-  // Fields getInfo returns next to its playability status.
+  // Fields getInfo returns next to its playability status, which they cannot replace.
   infoFields?: Record<string, unknown>;
 }
 
 const MEMBERS_ONLY_REASON = "Join this channel to get access to members-only content.";
 
 // Both player calls answer UNPLAYABLE with a members-only reason, as YouTube does for a video only
-// channel members may watch. Every getInfo call returns fresh copies of infoFields.
+// channel members may watch. Every getInfo call returns fresh copies of infoFields, so a caller
+// that mutates the response cannot affect the next call.
 export function makeMembersOnlyInnertube(options?: MembersOnlyInnertubeOptions): AnonymousInnertubeProvider {
   return {
     async getClient() {
@@ -162,8 +163,8 @@ export function makeMembersOnlyInnertube(options?: MembersOnlyInnertubeOptions):
         },
         async getInfo() {
           return {
-            playability_status: { status: "UNPLAYABLE", reason: MEMBERS_ONLY_REASON },
             ...structuredClone(options?.infoFields ?? {}),
+            playability_status: { status: "UNPLAYABLE", reason: MEMBERS_ONLY_REASON },
           };
         },
       };
