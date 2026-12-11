@@ -1,4 +1,4 @@
-import { describe, expect, setSystemTime, test } from "bun:test";
+import { describe, expect, jest, setSystemTime, test } from "bun:test";
 import { Parser, YT } from "youtubei.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -11,6 +11,7 @@ import {
 } from "../src/innertube/client.ts";
 import { extractInnertubeMembersOnlyReason } from "../src/media/video-resolver.ts";
 import { createYtDlpRunner, YtDlpError, type YtDlpRunner, type YtDlpVideoInfo } from "../src/media/ytdlp.ts";
+import { FeedFamilyHistory } from "../src/routes/feed-families.ts";
 import { createApp } from "../src/server.ts";
 
 function makeMp4StreamBytes(): Uint8Array<ArrayBuffer> {
@@ -884,6 +885,32 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       expect(mergedIds).toContain("UULFnextown001");
       expect(merged.families["UULF"]?.find((e) => e.id === "UULFdiskmerge1")?.slowMs).toBe(2100);
     } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("RSS feed families keep a failed write pending so the next flush retries it", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-retry-"));
+    jest.useFakeTimers();
+    try {
+      const history = new FeedFamilyHistory(makeTestConfig(tmpDir, false), noopLogger, true, () => true);
+      history.prefetchFeedFamily("playlist", "UULFretry0001");
+
+      // A directory at the target path makes the rename fail, so the debounced flush cannot write.
+      const familiesPath = path.join(tmpDir, "rss-families.json");
+      fs.mkdirSync(familiesPath);
+      jest.advanceTimersByTime(2_000);
+      expect(fs.statSync(familiesPath).isDirectory()).toBe(true);
+
+      // The flush at shutdown writes the feed that the failed flush could not.
+      fs.rmdirSync(familiesPath);
+      history.stop();
+      const saved = JSON.parse(fs.readFileSync(familiesPath, "utf8")) as {
+        families: Record<string, Array<{ id: string }>>;
+      };
+      expect((saved.families["UULF"] ?? []).map((e) => e.id)).toEqual(["UULFretry0001"]);
+    } finally {
+      jest.useRealTimers();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
