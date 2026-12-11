@@ -893,14 +893,16 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-retry-"));
     jest.useFakeTimers();
     try {
-      const history = new FeedFamilyHistory(makeTestConfig(tmpDir, false), noopLogger, true, () => true);
+      const debugMessages: string[] = [];
+      const logger = { ...noopLogger, debug: (msg: string) => { debugMessages.push(msg); } };
+      const history = new FeedFamilyHistory(makeTestConfig(tmpDir, false), logger, true, () => true);
       history.prefetchFeedFamily("playlist", "UULFretry0001");
 
       // A directory at the target path makes the rename fail, so the debounced flush cannot write.
       const familiesPath = path.join(tmpDir, "rss-families.json");
       fs.mkdirSync(familiesPath);
-      jest.advanceTimersByTime(2_000);
-      expect(fs.statSync(familiesPath).isDirectory()).toBe(true);
+      jest.runOnlyPendingTimers();
+      expect(debugMessages).toContain("Failed to persist RSS feed families");
 
       // The flush at shutdown writes the feed that the failed flush could not.
       fs.rmdirSync(familiesPath);
