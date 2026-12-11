@@ -105,6 +105,8 @@ describe("DASH audio languages", () => {
       expect(itAudioSets[1]![2]).toContain("es.3");
       expect(itAudioSets[1]![2]).not.toContain("en-US");
       const itRepIds = [...itMpd.matchAll(/<Representation\s+id="([^"]+)"/g)].map((m) => m[1]!);
+      // One video and three audio Representations, two of them itag 251.
+      expect(itRepIds).toHaveLength(4);
       expect(new Set(itRepIds).size).toBe(itRepIds.length);
     } finally {
       appIt?.stop();
@@ -426,14 +428,20 @@ describe("DASH audio languages", () => {
       expect(hintProbedUrls.some((u) => u.includes("sn-fr-900"))).toBe(true);
       expect(hintProbedUrls.some((u) => u.includes("sn-es-drc"))).toBe(false);
       expect(hintProbedUrls.some((u) => u.includes("sn-pt-lmt2"))).toBe(true);
-      expect(hsMpd).toContain("fid=140-en-orig");
-      expect(hsMpd).toContain('indexRange="232-303"');
-      expect(hsMpd).toContain("fid=140-en-sec");
-      expect(hsMpd).toContain('indexRange="181-250"');
-      expect(hsMpd).toContain("fid=140-it");
-      expect(hsMpd).toContain("fid=140-fr-900");
-      expect(hsMpd).toContain("fid=140-drc-es");
-      expect(hsMpd).toContain('indexRange="211-280"');
+      // The video Representation also carries 232-303, so each range is read per format.
+      const fidRanges = [...hsMpd.matchAll(/fid=([^&<]+)[^<]*<\/BaseURL><SegmentBase indexRange="([^"]+)"/g)].map(
+        (m) => [m[1]!, m[2]!] as const,
+      );
+      const indexRangeByFid = new Map(fidRanges);
+      // One Representation per format, so a second one cannot hide behind the Map.
+      expect(indexRangeByFid.size).toBe(fidRanges.length);
+      expect(indexRangeByFid.get("140-en-orig")).toBe("232-303");
+      expect(indexRangeByFid.get("140-en-sec")).toBe("181-250");
+      expect(indexRangeByFid.get("140-drc-es")).toBe("211-280");
+      // Every probe answers with the same file, whose index is at 152-195.
+      expect(indexRangeByFid.get("140-it")).toBe("152-195");
+      expect(indexRangeByFid.get("140-fr-900")).toBe("152-195");
+      expect(indexRangeByFid.get("140-pt-lmt2")).toBe("152-195");
     } finally {
       appHintSafety?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
