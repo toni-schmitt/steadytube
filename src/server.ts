@@ -37,7 +37,6 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): Runn
     createLogger({
       level: config.logLevel,
       logDir: config.logDir,
-      writeToConsole: true,
     });
 
   const fetchFn = overrides.fetchFn ?? ipv4Fetch;
