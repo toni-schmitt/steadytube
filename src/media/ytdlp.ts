@@ -471,9 +471,6 @@ export function createYtDlpRunner(
 
         const finalSize = fs.statSync(stagingFile).size;
         const totalStagedBytes = Math.max(finalSize, getDirectoryBytes(stagingDir));
-        if (finalSize <= 0) {
-          throw new Error("Tier 3 download produced empty file");
-        }
         if (opts.maxBytes && opts.maxBytes > 0 && totalStagedBytes > opts.maxBytes) {
           const budgetErr = new Error(
             `Tier 3 download exceeded maxCacheBytes (${totalStagedBytes} > ${opts.maxBytes})`,
@@ -488,6 +485,11 @@ export function createYtDlpRunner(
           );
           budgetErr.name = "BudgetExceededError";
           throw budgetErr;
+        }
+        // After the budget checks, so a budget overrun still reports BudgetExceededError, on which
+        // callers do not retry
+        if (finalSize <= 0) {
+          throw new Error("Tier 3 download produced empty file");
         }
 
         fs.renameSync(stagingFile, outputPath);
