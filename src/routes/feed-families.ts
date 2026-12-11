@@ -168,7 +168,6 @@ export class FeedFamilyHistory {
     // preventing standby instances from clobbering the primary's remembered feed history.
     // Keep feedFamiliesDirty set so a standby that later acquires the lock reconciles and flushes.
     if (!this.canPersistFeedFamilies()) return;
-    this.feedFamiliesDirty = false;
 
     const now = Date.now();
     let diskFamilies = new Map<string, Map<string, RememberedFeed>>();
@@ -204,16 +203,23 @@ export class FeedFamilyHistory {
       }));
     }
 
-    this.writeFeedFamiliesFile({ version: 1, families });
+    // Cleared only once the file is replaced, so a failed write is retried by the next flush.
+    if (this.writeFeedFamiliesFile({ version: 1, families })) {
+      this.feedFamiliesDirty = false;
+    }
   }
 
-  /** Writes through a temp file and a rename, so a failed write leaves the previous file intact. */
-  private writeFeedFamiliesFile(payload: PersistedFeedFamilies): void {
+  /**
+   * Writes through a temp file and a rename, so a failed write leaves the previous file intact.
+   * Returns whether the file was replaced.
+   */
+  private writeFeedFamiliesFile(payload: PersistedFeedFamilies): boolean {
     const tmpPath = `${this.feedFamiliesPath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
     try {
       fs.mkdirSync(this.config.cacheDir, { recursive: true });
       fs.writeFileSync(tmpPath, JSON.stringify(payload), { mode: 0o600 });
       fs.renameSync(tmpPath, this.feedFamiliesPath);
+      return true;
     } catch (err) {
       try {
         if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
@@ -224,6 +230,7 @@ export class FeedFamilyHistory {
         path: this.feedFamiliesPath,
         error: err instanceof Error ? err.message : String(err),
       });
+      return false;
     }
   }
 
