@@ -60,8 +60,9 @@ export function mapCommentThreadToInvidious(
 
   if (isHearted) {
     mapped.creatorHeart = {
-      creatorThumbnail: "",
-      creatorName: "",
+      creatorThumbnail: rewriteImageToOrigin(comment.creator_thumbnail_url, origin),
+      // The heart tooltip is the only source of the name; the client requests English, where it reads "❤ by @handle".
+      creatorName: /^❤ by (.+)$/u.exec(comment.heart_active_tooltip ?? "")?.[1] ?? "",
     };
   }
 

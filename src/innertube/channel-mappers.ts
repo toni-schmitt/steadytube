@@ -229,10 +229,12 @@ export function mapChannelHeaderAndMeta(
     isFamilyFriendly: meta.is_family_safe !== false,
     description,
     descriptionHtml: descriptionToHtml(description),
-    allowedRegions: [],
+    allowedRegions: Array.isArray(meta.available_countries) ? meta.available_countries : [],
     tabs,
-    tags: Array.isArray(meta.keywords) ? meta.keywords : [],
-    authorVerified: false,
+    // `keywords` arrives as one space-separated string; the microformat carries them split.
+    tags: Array.isArray(meta.tags) ? meta.tags : [],
+    authorVerified:
+      Boolean(header.author?.is_verified) || hasVerifiedAttachment(header.content?.title?.text),
     latestVideos: [],
     relatedChannels: [],
   };

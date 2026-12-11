@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { Parser } from "youtubei.js";
+import { Parser, YT, YTNodes } from "youtubei.js";
 // Importing client registers the ChannelAwareLockupView runtime parser with youtubei.js
 import "../src/innertube/client.ts";
 import {
   descriptionToHtml,
+  mapChannelHeaderAndMeta,
   mapCommentThreadToInvidious,
   mapSearchResultNode,
   mapSearchResultsList,
@@ -58,6 +59,124 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
     expect(mapped!.isPinned).toBe(true);
     expect(mapped!.creatorHeart).toBeDefined();
     expect(mapped!.replies).toEqual({ replyCount: 3, continuation: "reply_tok_1" });
+  });
+
+  test("mapCommentThreadToInvidious fills the creator heart of a hearted CommentView", () => {
+    const heartedComment = (heartActiveTooltip: string) => {
+      const comment = new YTNodes.CommentView({ commentId: "UgzHearted" });
+      comment.applyMutations(
+        {
+          properties: { content: { content: "Loved it" }, publishedTime: "1 day ago" },
+          author: { displayName: "@viewer", channelId: "UCviewer0000000000000001" },
+          toolbar: { creatorThumbnailUrl: "https://yt3.ggpht.com/creator=s48-c-k", heartActiveTooltip },
+        },
+        { heartState: "TOOLBAR_HEART_STATE_HEARTED" },
+      );
+      return mapCommentThreadToInvidious({ comment }, "http://127.0.0.1:8787");
+    };
+
+    expect(heartedComment("❤ by @creator")!.creatorHeart).toEqual({
+      creatorThumbnail: "http://127.0.0.1:8787/ggpht/creator=s48-c-k",
+      creatorName: "@creator",
+    });
+    expect(heartedComment("❤ von @creator")!.creatorHeart!.creatorName).toBe("");
+  });
+
+  test("mapChannelHeaderAndMeta reads the verified flag, regions and tags of a C4TabbedHeader channel", () => {
+    const channel = new YT.Channel(undefined as any, {
+      data: {
+        header: {
+          c4TabbedHeaderRenderer: {
+            channelId: "UCc4header00000000000001",
+            title: "C4 Creator",
+            navigationEndpoint: { browseEndpoint: { browseId: "UCc4header00000000000001" } },
+            avatar: { thumbnails: [{ url: "https://yt3.ggpht.com/c4=s88", width: 88, height: 88 }] },
+            badges: [
+              {
+                metadataBadgeRenderer: {
+                  icon: { iconType: "CHECK_CIRCLE_THICK" },
+                  style: "BADGE_STYLE_TYPE_VERIFIED",
+                  tooltip: "Verified",
+                },
+              },
+            ],
+          },
+        },
+        metadata: {
+          channelMetadataRenderer: {
+            title: "C4 Creator",
+            externalId: "UCc4header00000000000001",
+            keywords: 'music "live sessions"',
+            availableCountryCodes: ["DE", "US"],
+          },
+        },
+        microformat: {
+          microformatDataRenderer: {
+            title: "C4 Creator",
+            tags: ["music", "live sessions"],
+            availableCountries: ["DE", "US"],
+          },
+        },
+      },
+    } as any);
+
+    const mapped = mapChannelHeaderAndMeta(channel, "UCfallback", "http://127.0.0.1:8787");
+    expect(mapped.author).toBe("C4 Creator");
+    expect(mapped.authorId).toBe("UCc4header00000000000001");
+    expect(mapped.authorVerified).toBe(true);
+    expect(mapped.allowedRegions).toEqual(["DE", "US"]);
+    expect(mapped.tags).toEqual(["music", "live sessions"]);
+  });
+
+  test("mapChannelHeaderAndMeta reads the verified badge from a PageHeader title", () => {
+    const pageHeaderChannel = (verified: boolean) =>
+      new YT.Channel(undefined as any, {
+        data: {
+          header: {
+            pageHeaderRenderer: {
+              pageTitle: "Page Creator",
+              content: {
+                pageHeaderViewModel: {
+                  title: {
+                    dynamicTextViewModel: {
+                      text: {
+                        content: "Page Creator",
+                        attachmentRuns: verified
+                          ? [
+                              {
+                                startIndex: 12,
+                                length: 0,
+                                element: {
+                                  type: {
+                                    imageType: {
+                                      image: {
+                                        sources: [{ clientResource: { imageName: "CHECK_CIRCLE_FILLED" } }],
+                                      },
+                                    },
+                                  },
+                                },
+                              },
+                            ]
+                          : [],
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          metadata: {
+            channelMetadataRenderer: { title: "Page Creator", externalId: "UCpageheader000000000001" },
+          },
+        },
+      } as any);
+
+    const origin = "http://127.0.0.1:8787";
+    expect(mapChannelHeaderAndMeta(pageHeaderChannel(true), "UCfallback", origin).authorVerified).toBe(true);
+    const unverified = mapChannelHeaderAndMeta(pageHeaderChannel(false), "UCfallback", origin);
+    expect(unverified.authorVerified).toBe(false);
+    expect(unverified.allowedRegions).toEqual([]);
+    expect(unverified.tags).toEqual([]);
   });
 
   test("helper parsers handle compact counts, durations, relative times, and HTML escaping", () => {
