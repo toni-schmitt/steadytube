@@ -20,8 +20,9 @@ describe("shutdown", () => {
       const playUrl251 = vidJson.adaptiveFormats.find((f: any) => f.itag === "251").url as string;
 
       // An upstream 403 sends the request to a progressive Tier 3 download. The cache already
-      // holds a buffered copy of another format, the WebM audio, which recovery has to pass over;
-      // it is registered as video/webm and served once, as a restart scan and a first play leave it.
+      // holds a buffered copy of another format, the WebM audio, which recovery has to pass over.
+      // It is set up as in the local-buffer test: registered as video/webm, then served once,
+      // which corrects its MIME type to audio/webm.
       state.failUpstream = true;
       const audioPath = app.ephemeralStore.getPathFor("abc123XYZ99", "251", "webm");
       fs.writeFileSync(audioPath, webmFixture.bytes);
