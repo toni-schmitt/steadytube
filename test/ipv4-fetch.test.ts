@@ -757,12 +757,20 @@ describe("nextRedirectHop", () => {
 
   test("301 and 302 turn POST into a bodyless GET and keep other methods", () => {
     for (const status of [301, 302]) {
-      const post = hop("https://a.example/form", "POST", { "Content-Type": "text/plain", "Content-Length": "4" }, "data");
-      const fromPost = nextRedirectHop({ status, location: "/moved" }, post, {});
+      const post = hop(
+        "https://a.example/form",
+        "POST",
+        { ...credentials, "Content-Type": "text/plain", "Content-Length": "4" },
+        "data",
+      );
+      // Cross-origin, so the rewrite to GET must strip the credentials as well.
+      const fromPost = nextRedirectHop({ status, location: "https://b.example/moved" }, post, {});
       expect(fromPost.method).toBe("GET");
       expect(fromPost.bodyBuf).toBeNull();
       expect(fromPost.headers.get("content-type")).toBeNull();
       expect(fromPost.headers.get("content-length")).toBeNull();
+      expect(fromPost.headers.get("authorization")).toBeNull();
+      expect(fromPost.headers.get("cookie")).toBeNull();
 
       const put = hop("https://a.example/form", "PUT", { "Content-Type": "text/plain" }, "data");
       const fromPut = nextRedirectHop({ status, location: "/moved" }, put, {});
