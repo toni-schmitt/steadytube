@@ -485,6 +485,142 @@ function settleFailedProgressiveDownload(
   }
 }
 
+// Reserve the fallback download's bytes and return its maxBytes cap, or null to skip the
+// download when the shared ephemeral disk budget has no room for it
+function reserveFallbackDownloadBudget(
+  ctx: MidPlaybackRecoveryContext,
+  reserveKey: string,
+  maxCacheBytes: number,
+  deps: Tier3RecoveryDeps,
+): number | null {
+  const budgetBefore = deps.ephemeralStore.getAvailableBudgetFor(reserveKey);
+  if (ctx.failedTarget.clen > 0) {
+    if (!deps.ephemeralStore.reserveBytes(reserveKey, ctx.failedTarget.clen)) {
+      deps.logger.warn(
+        "Skipping Tier 3 fallback buffer: insufficient shared ephemeral disk budget",
+        {
+          videoId: ctx.videoId,
+          formatId: ctx.cacheFormatId,
+          clen: ctx.failedTarget.clen,
+          maxCacheBytes,
+        },
+      );
+      return null;
+    }
+  } else if (budgetBefore <= 0) {
+    return null;
+  }
+
+  return ctx.failedTarget.clen > 0
+      ? Math.min(maxCacheBytes, Math.max(ctx.failedTarget.clen, budgetBefore))
+      : Math.min(maxCacheBytes, budgetBefore);
+}
+
+// Verify the completed fallback download, register it and promote the failed target to it.
+// The file is discarded and null returned when the server is stopping, the file exceeds the
+// cache budget, or its size or DASH layout differs from the failed target.
+function registerFallbackDownload(
+  ctx: MidPlaybackRecoveryContext,
+  write: Tier3Write,
+  ytDlpSelector: string,
+  maxCacheBytes: number,
+  deps: Tier3RecoveryDeps,
+): StreamTargetLocal | null {
+  if (deps.diskWork.isStopped() || deps.ephemeralStore.isClosed()) {
+    try {
+      if (fs.existsSync(write.outPath)) fs.unlinkSync(write.outPath);
+    } catch {
+      // Ignore
+    }
+    return null;
+  }
+
+  const downloadedSize = fs.statSync(write.outPath).size;
+  deps.ephemeralStore.releaseReservation(write.reserveKey);
+  const allowedBytes = deps.ephemeralStore.getAvailableBudgetFor(write.reserveKey);
+  if (downloadedSize > maxCacheBytes || downloadedSize > allowedBytes) {
+    deps.logger.warn("Tier 3 downloaded file exceeded available cache budget; discarding", {
+      videoId: ctx.videoId,
+      formatId: ctx.cacheFormatId,
+      actualSize: downloadedSize,
+      maxCacheBytes,
+      allowedBytes,
+    });
+    try {
+      if (fs.existsSync(write.outPath)) fs.unlinkSync(write.outPath);
+    } catch {
+      // Ignore
+    }
+    ctx.failedTarget.tier3CooldownUntil = Date.now() + 5 * 60_000;
+    return null;
+  }
+  // Verify byte length and DASH init/index compatibility BEFORE registering
+  if (
+    (ctx.failedTarget.clen > 0 && downloadedSize !== ctx.failedTarget.clen) ||
+    !doesLocalFileMatchDashRanges(
+      write.outPath,
+      ctx.failedTarget.mimeType,
+      ctx.failedTarget.dashRanges,
+    )
+  ) {
+    deps.logger.warn("Tier 3 downloaded stream differs from original layout/size; forcing reload", {
+      videoId: ctx.videoId,
+      formatId: ctx.cacheFormatId,
+      expectedClen: ctx.failedTarget.clen,
+      actualSize: downloadedSize,
+      expectedLayout: formatDashLayoutKey(ctx.failedTarget.dashRanges),
+    });
+    try {
+      if (fs.existsSync(write.outPath)) fs.unlinkSync(write.outPath);
+    } catch {
+      // Ignore
+    }
+    deps.markNeedsMetadataRefresh(ctx.videoId, ctx.cacheFormatId, ctx.failedTarget);
+    return null;
+  }
+  const verifiedRanges = attachVerifiedLocalHashes(write.outPath, ctx.failedTarget.dashRanges);
+  const targetRev =
+    ctx.failedTarget.rev ??
+    computeRepresentationRev({ lmt: ctx.failedTarget.lmt, dashRanges: verifiedRanges });
+  const targetXtags = ctx.failedTarget.xtags ?? null;
+  const entryMeta: EphemeralEntryMeta = {
+    formatId: ctx.cacheFormatId,
+    layout: formatDashLayoutKey(verifiedRanges),
+    rev: targetRev,
+    xtags: targetXtags,
+    initHash: verifiedRanges?.initHash,
+    indexHash: verifiedRanges?.indexHash,
+  };
+  deps.ephemeralStore.register(
+    ctx.videoId,
+    write.storageFormatId,
+    write.outPath,
+    ctx.failedTarget.mimeType,
+    entryMeta,
+  );
+  const localTarget = promoteToLocalTarget(
+    ctx.videoId,
+    ctx.cacheFormatId,
+    ctx.itag,
+    write.outPath,
+    write.storeKey,
+    ctx.failedTarget.mimeType,
+    deps.cache,
+    verifiedRanges,
+    targetRev,
+    targetXtags,
+    ctx.failedTarget,
+  );
+  deps.metrics.tier3Hits++;
+  deps.logger.info("Mid-playback recovery escalated to Tier 3 ephemeral buffer", {
+    videoId: ctx.videoId,
+    formatId: ctx.cacheFormatId,
+    storageFormatId: write.storageFormatId,
+    ytDlpSelector,
+  });
+  return localTarget;
+}
+
 export async function runTier3Phase(
   ctx: MidPlaybackRecoveryContext,
   remoteOutcome: RemoteRecoveryOutcome,
@@ -702,28 +838,8 @@ export async function runTier3Phase(
         return recheck;
       }
 
-      const budgetBefore = deps.ephemeralStore.getAvailableBudgetFor(reserveKey);
-      if (ctx.failedTarget.clen > 0) {
-        if (!deps.ephemeralStore.reserveBytes(reserveKey, ctx.failedTarget.clen)) {
-          deps.logger.warn(
-            "Skipping Tier 3 fallback buffer: insufficient shared ephemeral disk budget",
-            {
-              videoId: ctx.videoId,
-              formatId: ctx.cacheFormatId,
-              clen: ctx.failedTarget.clen,
-              maxCacheBytes,
-            },
-          );
-          return null;
-        }
-      } else if (budgetBefore <= 0) {
-        return null;
-      }
-
-      const downloadMaxBytes =
-        ctx.failedTarget.clen > 0
-          ? Math.min(maxCacheBytes, Math.max(ctx.failedTarget.clen, budgetBefore))
-          : Math.min(maxCacheBytes, budgetBefore);
+      const downloadMaxBytes = reserveFallbackDownloadBudget(ctx, reserveKey, maxCacheBytes, deps);
+      if (downloadMaxBytes === null) return null;
       const onStagingBytes = (bytes: number) =>
         deps.ephemeralStore.reserveBytes(reserveKey, Math.max(ctx.failedTarget.clen, bytes));
 
@@ -752,123 +868,25 @@ export async function runTier3Phase(
           const isBudgetErr =
             firstErr instanceof Error && firstErr.name === "BudgetExceededError";
           const isTimeoutErr = firstErr instanceof YtDlpError && firstErr.kind === "timeout";
-          if (
-            !deps.diskWork.isStopped() &&
-            !isBudgetErr &&
-            !isTimeoutErr &&
-            fallbackAttempt
-          ) {
-            const retryAttempt = await resolveVerifiedFallbackAttempt(
-              ctx,
-              fallbackAttempt,
-              deps.ytDlp,
-            );
-            if (!retryAttempt) {
-              throw firstErr;
-            }
-            await deps.ytDlp.downloadFormat(ctx.videoId, retryAttempt.selector, outPath, {
-              useAuth: retryAttempt.useAuth,
-              maxBytes: downloadMaxBytes,
-              onStagingBytes,
-            });
-          } else {
+          if (deps.diskWork.isStopped() || isBudgetErr || isTimeoutErr || !fallbackAttempt) {
             throw firstErr;
           }
+          const retryAttempt = await resolveVerifiedFallbackAttempt(
+            ctx,
+            fallbackAttempt,
+            deps.ytDlp,
+          );
+          if (!retryAttempt) {
+            throw firstErr;
+          }
+          await deps.ytDlp.downloadFormat(ctx.videoId, retryAttempt.selector, outPath, {
+            useAuth: retryAttempt.useAuth,
+            maxBytes: downloadMaxBytes,
+            onStagingBytes,
+          });
         }
 
-        if (deps.diskWork.isStopped() || deps.ephemeralStore.isClosed()) {
-          try {
-            if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
-          } catch {
-            // Ignore
-          }
-          return null;
-        }
-
-        const downloadedSize = fs.statSync(outPath).size;
-        deps.ephemeralStore.releaseReservation(reserveKey);
-        const allowedBytes = deps.ephemeralStore.getAvailableBudgetFor(reserveKey);
-        if (downloadedSize > maxCacheBytes || downloadedSize > allowedBytes) {
-          deps.logger.warn("Tier 3 downloaded file exceeded available cache budget; discarding", {
-            videoId: ctx.videoId,
-            formatId: ctx.cacheFormatId,
-            actualSize: downloadedSize,
-            maxCacheBytes,
-            allowedBytes,
-          });
-          try {
-            if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
-          } catch {
-            // Ignore
-          }
-          ctx.failedTarget.tier3CooldownUntil = Date.now() + 5 * 60_000;
-          return null;
-        }
-        // Verify byte length and DASH init/index compatibility BEFORE registering
-        if (
-          (ctx.failedTarget.clen > 0 && downloadedSize !== ctx.failedTarget.clen) ||
-          !doesLocalFileMatchDashRanges(
-            outPath,
-            ctx.failedTarget.mimeType,
-            ctx.failedTarget.dashRanges,
-          )
-        ) {
-          deps.logger.warn("Tier 3 downloaded stream differs from original layout/size; forcing reload", {
-            videoId: ctx.videoId,
-            formatId: ctx.cacheFormatId,
-            expectedClen: ctx.failedTarget.clen,
-            actualSize: downloadedSize,
-            expectedLayout: formatDashLayoutKey(ctx.failedTarget.dashRanges),
-          });
-          try {
-            if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
-          } catch {
-            // Ignore
-          }
-          deps.markNeedsMetadataRefresh(ctx.videoId, ctx.cacheFormatId, ctx.failedTarget);
-          return null;
-        }
-        const verifiedRanges = attachVerifiedLocalHashes(outPath, ctx.failedTarget.dashRanges);
-        const targetRev =
-          ctx.failedTarget.rev ??
-          computeRepresentationRev({ lmt: ctx.failedTarget.lmt, dashRanges: verifiedRanges });
-        const targetXtags = ctx.failedTarget.xtags ?? null;
-        const entryMeta: EphemeralEntryMeta = {
-          formatId: ctx.cacheFormatId,
-          layout: formatDashLayoutKey(verifiedRanges),
-          rev: targetRev,
-          xtags: targetXtags,
-          initHash: verifiedRanges?.initHash,
-          indexHash: verifiedRanges?.indexHash,
-        };
-        deps.ephemeralStore.register(
-          ctx.videoId,
-          storageFormatId,
-          outPath,
-          ctx.failedTarget.mimeType,
-          entryMeta,
-        );
-        const localTarget = promoteToLocalTarget(
-          ctx.videoId,
-          ctx.cacheFormatId,
-          ctx.itag,
-          outPath,
-          storeKey,
-          ctx.failedTarget.mimeType,
-          deps.cache,
-          verifiedRanges,
-          targetRev,
-          targetXtags,
-          ctx.failedTarget,
-        );
-        deps.metrics.tier3Hits++;
-        deps.logger.info("Mid-playback recovery escalated to Tier 3 ephemeral buffer", {
-          videoId: ctx.videoId,
-          formatId: ctx.cacheFormatId,
-          storageFormatId,
-          ytDlpSelector,
-        });
-        return localTarget;
+        return registerFallbackDownload(ctx, write, ytDlpSelector, maxCacheBytes, deps);
       } catch (err) {
         if (!deps.diskWork.isStopped()) {
           ctx.failedTarget.tier3CooldownUntil = Date.now() + 60_000;
