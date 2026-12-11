@@ -116,7 +116,7 @@ describe("IPv4 address selection and rotation", () => {
       // Primary socket error rotates sticky IP A -> B so non-alternate retry dials B (not A)
       await expect(
         ipv4Fetch(`http://dual-refused.example:${closedPort}/`, { timeoutMs: 2000 }),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ code: "ECONNREFUSED" });
       expect(await resolveIpv4("dual-refused.example")).toBe("93.184.216.35");
     } finally {
       resolveSpy.mockRestore();
@@ -161,7 +161,7 @@ describe("IPv4 address selection and rotation", () => {
           timeoutMs: 2000,
           signal: AbortSignal.timeout(40),
         }),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ name: "TimeoutError" });
       expect(await resolveIpv4("dual-timeout.example")).toBe("93.184.216.35");
     } finally {
       resolveSpy.mockRestore();
@@ -209,7 +209,8 @@ describe("IPv4 address selection and rotation", () => {
             timeoutMs: 2000,
             signal: abortCtrl.signal,
           }),
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({ name: "AbortError" });
+        expect(abortCtrl.signal.aborted).toBe(true);
       } finally {
         clearTimeout(abortTimer);
       }
@@ -223,8 +224,12 @@ describe("IPv4 address selection and rotation", () => {
   });
 
   test("a timeout on the alternate address does not rotate the host's address", async () => {
+    // The caller's timeout fires when the request reaches this server, the alternate address; the
+    // primary is a public address. A fixed timer could fire before a slow runner sends the request.
+    const timeoutCtrl = new AbortController();
     const hangServer = http.createServer((_req, _res) => {
       // Intentionally never respond so timeout/abort paths are exercised deterministically.
+      timeoutCtrl.abort(new DOMException("The operation timed out.", "TimeoutError"));
     });
     await new Promise<void>((resolve) => hangServer.listen(0, "127.0.0.1", resolve));
 
@@ -257,9 +262,9 @@ describe("IPv4 address selection and rotation", () => {
         ipv4Fetch(`http://triple-alt.example:${hangPort}/`, {
           timeoutMs: 2000,
           alternateIpv4: true,
-          signal: AbortSignal.timeout(40),
+          signal: timeoutCtrl.signal,
         }),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ name: "TimeoutError" });
       expect(await resolveIpv4("triple-alt.example")).toBe("93.184.216.34");
     } finally {
       resolveSpy.mockRestore();
