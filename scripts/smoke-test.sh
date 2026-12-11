@@ -20,8 +20,10 @@ TMP_DIR="$(mktemp -d)"
 PORT=$((20000 + (RANDOM % 20000)))
 cleanup() {
   local status=$?
+  # The daemon is still running only when the test failed, possibly because it ignored SIGTERM, so
+  # SIGKILL keeps the wait below from hanging.
   if [[ -n "${PID:-}" ]]; then
-    kill "${PID}" 2>/dev/null || true
+    kill -KILL "${PID}" 2>/dev/null || true
     wait "${PID}" 2>/dev/null || true
   fi
   # The daemon's output and log live in TMP_DIR, so a failure shows them before they are deleted.
