@@ -5,7 +5,7 @@ import { noopLogger } from "../src/logger.ts";
 import { fetchInnertubeHints } from "../src/media/innertube-hints.ts";
 
 const ORIGIN = "http://127.0.0.1:8787";
-const INFO_WITHOUT_FORMATS = { streaming_data: { adaptive_formats: [] }, basic_info: {}, watch_next_feed: [] };
+const INFO_WITHOUT_FORMATS = { streaming_data: { adaptive_formats: [] }, basic_info: { title: "Hints Title" }, watch_next_feed: [] };
 
 function hintsDeps(client: object, hintsSemaphore = new Semaphore(1)) {
   return {
@@ -69,6 +69,8 @@ describe("InnerTube hints", () => {
         const hints = await fetchInnertubeHints("abc123XYZ99", ORIGIN, hintsDeps(client, semaphore));
 
         expect(hints.rangesByItag.size).toBe(0);
+        // A slow fallback must not cost the metadata getInfo already returned
+        expect(hints.title).toBe(slowCall === "getBasicInfo" ? "Hints Title" : undefined);
         expect(semaphore.tryAcquireSparePermit()).toBeNull();
         settle({});
         await slow;
