@@ -275,9 +275,10 @@ describe("progressive download fallback", () => {
               getError: () => (status === "failed" ? new Error("prog failed mid-wait") : null),
               touch: () => {},
               cancel: () => { status = "failed"; },
-              waitForBytes(minBytes) {
+              waitForBytes(minBytes, signal) {
                 if (status !== "downloading" || 350 >= minBytes) return Promise.resolve();
-                reachedWait();
+                // Only the playback request's wait carries its signal; the startup check waits without one.
+                if (signal) reachedWait();
                 return new Promise<void>((resolve) => waiters.push(resolve));
               },
             };
