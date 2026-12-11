@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { Logger } from "../logger.ts";
 import type { EphemeralFileEntry } from "./ephemeral-store.ts";
 import {
   getMetaSidecarPath,
@@ -23,6 +24,7 @@ export interface DiskScanOptions {
   ttlMs: number;
   retiredPaths: ReadonlySet<string>;
   makeKey: (videoId: string, formatId: string) => string;
+  logger: Logger;
 }
 
 export interface DiskScanResult {
@@ -32,7 +34,7 @@ export interface DiskScanResult {
 }
 
 export function performDiskScan(options: DiskScanOptions): DiskScanResult {
-  const { resolvedBaseDir, canCleanStaging, ttlMs, retiredPaths, makeKey } = options;
+  const { resolvedBaseDir, canCleanStaging, ttlMs, retiredPaths, makeKey, logger } = options;
   const discoveredEntries: EphemeralFileEntry[] = [];
   const failedUnlinkEntries: EphemeralFileEntry[] = [];
   try {
@@ -42,7 +44,16 @@ export function performDiskScan(options: DiskScanOptions): DiskScanResult {
       if (!dirent.isDirectory()) continue;
       if (dirent.name.startsWith(".")) continue;
       const dirPath = path.join(resolvedBaseDir, dirent.name);
-      const files = fs.readdirSync(dirPath, { withFileTypes: true });
+      let files: fs.Dirent[];
+      try {
+        files = fs.readdirSync(dirPath, { withFileTypes: true });
+      } catch (err) {
+        logger.warn("Skipping unreadable cache directory", {
+          dirPath,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        continue;
+      }
       for (const f of files) {
         const filePath = path.join(dirPath, f.name);
         if (f.isDirectory()) {
