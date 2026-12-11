@@ -39,7 +39,18 @@ function setup(ffmpegBody: string | null) {
 
   const ephemeralStore = new EphemeralStore(path.join(tmpRoot, "cache"), 50_000, 60_000);
   const diskWork = new DiskWorkTracker(ephemeralStore, {} as YtDlpRunner);
-  expect(ephemeralStore.reserveBytes(RESERVE_KEY, INPUT.byteLength)).toBe(true);
+  const cleanup = () => {
+    diskWork.stop();
+    ephemeralStore.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  };
+  // The calling test's finally runs only once setup has returned.
+  try {
+    expect(ephemeralStore.reserveBytes(RESERVE_KEY, INPUT.byteLength)).toBe(true);
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
 
   const warnings: Warning[] = [];
   const logger: Logger = { ...noopLogger, warn: (msg, meta) => warnings.push({ msg, meta }) };
@@ -51,11 +62,7 @@ function setup(ffmpegBody: string | null) {
     deps: { ffmpegPath, ephemeralStore, diskWork, logger },
     warnings,
     stageDirs: () => fs.readdirSync(mediaDir).filter((name) => name.startsWith(".stage-")),
-    cleanup() {
-      diskWork.stop();
-      ephemeralStore.close();
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
-    },
+    cleanup,
   };
 }
 
