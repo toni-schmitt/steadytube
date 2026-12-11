@@ -1,6 +1,7 @@
 import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
 import { buildStaticDashMpdXml } from "../innertube/mappers.ts";
+import type { CaptionTrackRef } from "../media/stream-target.ts";
 import { hasCompleteDashPair, type VideoResolver } from "../media/video-resolver.ts";
 import { VALID_VIDEO_ID_RE, YtDlpError } from "../media/ytdlp.ts";
 import { ipv4Fetch, readBoundedResponseBytes, type FetchLike } from "../net/ipv4-fetch.ts";
@@ -137,10 +138,9 @@ export class VideoRoutes {
       });
     }
 
-    const hasLabel = url.searchParams.has("label");
-    const hasLang = url.searchParams.has("lang");
-    const label = url.searchParams.get("label") ?? "";
-    const lang = url.searchParams.get("lang") ?? "";
+    // null means the parameter is absent; a present but empty `?label=` only matches an empty label.
+    const label = url.searchParams.get("label");
+    const lang = url.searchParams.get("lang");
 
     try {
       // Never trigger Tier 2 cookies or Tier 3 downloads just to read captions
@@ -152,13 +152,7 @@ export class VideoRoutes {
         return new Response(null, { status: 499 });
       }
 
-      const track =
-        hasLabel || hasLang
-          ? captions.find(
-              (c) => (!hasLabel || c.label === label) && (!hasLang || c.languageCode === lang),
-            )
-          : captions[0];
-
+      const track = this.selectCaptionTrack(captions, label, lang);
       if (!track) {
         return new Response("WEBVTT\n\n", {
           status: 404,
@@ -166,40 +160,7 @@ export class VideoRoutes {
         });
       }
 
-      const upstream = new URL(track.url);
-      if (!upstream.searchParams.has("fmt")) {
-        upstream.searchParams.set("fmt", "vtt");
-      }
-
-      const timeoutSignal = AbortSignal.timeout(CAPTION_FETCH_TIMEOUT_MS);
-      const signal = reqSignal ? AbortSignal.any([reqSignal, timeoutSignal]) : timeoutSignal;
-
-      const res = await this.fetchFn(upstream.toString(), {
-        method: "GET",
-        timeoutMs: CAPTION_FETCH_TIMEOUT_MS,
-        signal,
-        maxBodyBytes: MAX_CAPTION_BODY_BYTES,
-        httpsOnly: true,
-        publicIpv4Only: true,
-        allowedHost: (h) => ALLOWED_CAPTION_HOST.test(h),
-      });
-      if (!res.ok) {
-        await res.body?.cancel().catch(() => {});
-        return new Response("WEBVTT\n\n", {
-          status: res.status,
-          headers: { "Content-Type": "text/vtt; charset=utf-8" },
-        });
-      }
-
-      const vttBytes = await readBoundedResponseBytes(res, MAX_CAPTION_BODY_BYTES);
-      const vttText = new TextDecoder("utf-8").decode(vttBytes);
-      return new Response(vttText, {
-        status: 200,
-        headers: {
-          "Content-Type": "text/vtt; charset=utf-8",
-          "Cache-Control": "public, max-age=1800",
-        },
-      });
+      return await this.fetchCaptionTrack(track, reqSignal);
     } catch (err) {
       if (reqSignal?.aborted) {
         return new Response(null, { status: 499 });
@@ -213,6 +174,58 @@ export class VideoRoutes {
         headers: { "Content-Type": "text/plain; charset=utf-8" },
       });
     }
+  }
+
+  private selectCaptionTrack(
+    captions: CaptionTrackRef[],
+    label: string | null,
+    lang: string | null,
+  ): CaptionTrackRef | undefined {
+    if (label === null && lang === null) return captions[0];
+    return captions.find(
+      (c) => (label === null || c.label === label) && (lang === null || c.languageCode === lang),
+    );
+  }
+
+  /** Fetches the track as WebVTT with a timeout and a body size cap; errors propagate to the caller. */
+  private async fetchCaptionTrack(
+    track: CaptionTrackRef,
+    reqSignal: AbortSignal | undefined,
+  ): Promise<Response> {
+    const upstream = new URL(track.url);
+    if (!upstream.searchParams.has("fmt")) {
+      upstream.searchParams.set("fmt", "vtt");
+    }
+
+    const timeoutSignal = AbortSignal.timeout(CAPTION_FETCH_TIMEOUT_MS);
+    const signal = reqSignal ? AbortSignal.any([reqSignal, timeoutSignal]) : timeoutSignal;
+
+    const res = await this.fetchFn(upstream.toString(), {
+      method: "GET",
+      timeoutMs: CAPTION_FETCH_TIMEOUT_MS,
+      signal,
+      maxBodyBytes: MAX_CAPTION_BODY_BYTES,
+      httpsOnly: true,
+      publicIpv4Only: true,
+      allowedHost: (h) => ALLOWED_CAPTION_HOST.test(h),
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return new Response("WEBVTT\n\n", {
+        status: res.status,
+        headers: { "Content-Type": "text/vtt; charset=utf-8" },
+      });
+    }
+
+    const vttBytes = await readBoundedResponseBytes(res, MAX_CAPTION_BODY_BYTES);
+    const vttText = new TextDecoder("utf-8").decode(vttBytes);
+    return new Response(vttText, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/vtt; charset=utf-8",
+        "Cache-Control": "public, max-age=1800",
+      },
+    });
   }
 
   async handleStoryboards(videoId: string, url: URL, origin: string): Promise<Response> {
