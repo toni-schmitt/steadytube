@@ -26,7 +26,7 @@ describe("cold Tier 3 downloads", () => {
     expect(selected.audio?.format_id).toBe("140");
   });
 
-  test("cold Tier 3 downloads use the same auth mode as the yt-dlp lookup, and their URLs carry an h: revision", async () => {
+  test("cold Tier 3 downloads use the same auth mode as the yt-dlp lookup, and the video URL carries an h: revision", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-cold-auth-"));
     let appM8: ReturnType<typeof createApp> | undefined;
     try {
