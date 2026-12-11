@@ -160,7 +160,24 @@ export class VideoRoutes {
         });
       }
 
-      return await this.fetchCaptionTrack(track, reqSignal);
+      const res = await this.fetchCaptionTrack(track, reqSignal);
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        return new Response("WEBVTT\n\n", {
+          status: res.status,
+          headers: { "Content-Type": "text/vtt; charset=utf-8" },
+        });
+      }
+
+      const vttBytes = await readBoundedResponseBytes(res, MAX_CAPTION_BODY_BYTES);
+      const vttText = new TextDecoder("utf-8").decode(vttBytes);
+      return new Response(vttText, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/vtt; charset=utf-8",
+          "Cache-Control": "public, max-age=1800",
+        },
+      });
     } catch (err) {
       if (reqSignal?.aborted) {
         return new Response(null, { status: 499 });
@@ -187,8 +204,13 @@ export class VideoRoutes {
     );
   }
 
-  /** Fetches the track as WebVTT with a timeout and a body size cap; errors propagate to the caller. */
-  private async fetchCaptionTrack(
+  /**
+   * Starts the bounded upstream fetch for a track: `fmt` defaults to `vtt`, with a timeout, the
+   * request's abort signal, a body cap, and HTTPS, public-IPv4 and host checks. Not `async`, so the
+   * caller awaits the fetch promise itself and its catch runs at the same microtask as an inline
+   * fetch.
+   */
+  private fetchCaptionTrack(
     track: CaptionTrackRef,
     reqSignal: AbortSignal | undefined,
   ): Promise<Response> {
@@ -200,7 +222,7 @@ export class VideoRoutes {
     const timeoutSignal = AbortSignal.timeout(CAPTION_FETCH_TIMEOUT_MS);
     const signal = reqSignal ? AbortSignal.any([reqSignal, timeoutSignal]) : timeoutSignal;
 
-    const res = await this.fetchFn(upstream.toString(), {
+    return this.fetchFn(upstream.toString(), {
       method: "GET",
       timeoutMs: CAPTION_FETCH_TIMEOUT_MS,
       signal,
@@ -208,23 +230,6 @@ export class VideoRoutes {
       httpsOnly: true,
       publicIpv4Only: true,
       allowedHost: (h) => ALLOWED_CAPTION_HOST.test(h),
-    });
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      return new Response("WEBVTT\n\n", {
-        status: res.status,
-        headers: { "Content-Type": "text/vtt; charset=utf-8" },
-      });
-    }
-
-    const vttBytes = await readBoundedResponseBytes(res, MAX_CAPTION_BODY_BYTES);
-    const vttText = new TextDecoder("utf-8").decode(vttBytes);
-    return new Response(vttText, {
-      status: 200,
-      headers: {
-        "Content-Type": "text/vtt; charset=utf-8",
-        "Cache-Control": "public, max-age=1800",
-      },
     });
   }
 
