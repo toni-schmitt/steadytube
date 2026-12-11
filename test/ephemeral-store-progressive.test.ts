@@ -4,6 +4,57 @@ import os from "node:os";
 import path from "node:path";
 import { EphemeralStore, type ProgressiveStreamSource } from "../src/cache/ephemeral-store.ts";
 
+// A download that has written `written` of `expectedSize` bytes and writes no more. A wait for
+// more bytes stays pending until the request aborts or the test calls `stall`, which rejects it
+// the way the source's stall timeout does.
+function makeStalledSource(filePath: string, videoId: string, expectedSize: number, written: number) {
+  fs.writeFileSync(filePath, new Uint8Array(written).fill(7));
+  const counts = { readerStarts: 0, readerEnds: 0 };
+  const pendingWaits = new Set<(err: Error) => void>();
+  const source: ProgressiveStreamSource = {
+    videoId,
+    formatId: "137",
+    mimeType: "video/mp4",
+    expectedSize,
+    getReadablePath: () => filePath,
+    getAvailableBytes: () => written,
+    getStatus: () => "downloading",
+    getError: () => null,
+    touch: () => {},
+    onReaderStart: () => {
+      counts.readerStarts++;
+    },
+    onReaderEnd: () => {
+      counts.readerEnds++;
+    },
+    waitForBytes(minBytes, signal) {
+      if (written >= minBytes) return Promise.resolve();
+      return new Promise<void>((_, reject) => {
+        const fail = (err: Error) => {
+          pendingWaits.delete(fail);
+          reject(err);
+        };
+        signal?.addEventListener("abort", () => fail(new DOMException("Aborted", "AbortError")), { once: true });
+        pendingWaits.add(fail);
+      });
+    },
+  };
+  const stall = () => {
+    for (const fail of [...pendingWaits]) fail(new Error("stalled"));
+  };
+  return { source, counts, pendingWaits, stall };
+}
+
+// Throws after the deadline: a loop that kept polling would outlive a timed-out test and keep
+// the test process from exiting
+async function until(condition: () => boolean, deadlineMs = 2000): Promise<void> {
+  const deadline = Date.now() + deadlineMs;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`condition not met within ${deadlineMs}ms`);
+    await Bun.sleep(1);
+  }
+}
+
 describe("EphemeralStore progressive serving", () => {
   test("serveProgressive streams bytes live as file grows and across atomic rename", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-prog-"));
@@ -79,36 +130,41 @@ describe("EphemeralStore progressive serving", () => {
       expect(oobRes.status).toBe(416);
       expect(oobRes.headers.get("content-range")).toBe("bytes */400");
 
-      // Request bytes 100-299 while only 0..119 exist; append remaining bytes & rename mid-stream!
-      const resPromise = store.serveProgressive(
+      // Request bytes 100-299 while only 0..119 exist
+      const rangeRes = await store.serveProgressive(
         source,
         new Request("http://127.0.0.1/videoplayback", { headers: { Range: "bytes=100-299" } }),
         2000,
       );
-
-      setTimeout(() => {
-        fs.appendFileSync(tmpPath, fullData.subarray(120, 260));
-        available = 260;
-        wakeAll();
-      }, 25);
-
-      setTimeout(() => {
-        fs.appendFileSync(tmpPath, fullData.subarray(260, 400));
-        fs.renameSync(tmpPath, finalPath);
-        currentPath = finalPath;
-        available = 400;
-        status = "completed";
-        wakeAll();
-      }, 60);
-
-      const rangeRes = await resPromise;
       expect(rangeRes.status).toBe(206);
       expect(rangeRes.headers.get("content-range")).toBe("bytes 100-299/400");
       expect(rangeRes.headers.get("content-length")).toBe("200");
       expect(rangeRes.headers.get("x-steadytube-tier")).toBe("3-stream");
 
-      const received = new Uint8Array(await rangeRes.arrayBuffer());
-      expect(received).toEqual(fullData.subarray(100, 300));
+      // The bytes already on disk arrive before the download writes any more; a stream that
+      // buffered until completion would hang here
+      const reader = rangeRes.body!.getReader();
+      const first = await reader.read();
+      expect(first.value!.byteLength).toBeGreaterThan(0);
+      const chunks = [first.value!];
+      const rest = (async () => {
+        for (let next = await reader.read(); !next.done; next = await reader.read()) chunks.push(next.value);
+      })();
+
+      // Append the remaining bytes, each time once the stream waits for them, and rename mid-stream
+      await until(() => waiters.length > 0);
+      fs.appendFileSync(tmpPath, fullData.subarray(120, 260));
+      available = 260;
+      wakeAll();
+      await until(() => waiters.length > 0);
+      fs.appendFileSync(tmpPath, fullData.subarray(260, 400));
+      fs.renameSync(tmpPath, finalPath);
+      currentPath = finalPath;
+      available = 400;
+      status = "completed";
+      wakeAll();
+      await rest;
+      expect(new Uint8Array(Buffer.concat(chunks))).toEqual(fullData.subarray(100, 300));
       expect(store.isPinned(store.makeKey("progVid1", "137"))).toBe(false);
       store.close();
     } finally {
@@ -249,6 +305,95 @@ describe("EphemeralStore progressive serving", () => {
       );
       expect(res.status).toBe(503);
       expect(waited).toBe(false);
+      store.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("serveProgressive answers 499 for an aborted request and 503 when the first byte stalls", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-prog-wait-"));
+    try {
+      const store = new EphemeralStore(tmpDir, 10 * 1024 * 1024, 60_000);
+      const filePath = store.getPathFor("waitVid1", "137", "mp4");
+      const { source, counts, pendingWaits, stall } = makeStalledSource(filePath, "waitVid1", 400, 50);
+      const url = "http://127.0.0.1/videoplayback";
+
+      // Aborted before the call, with the first byte already on disk
+      const preAborted = await store.serveProgressive(
+        source,
+        new Request(url, { headers: { Range: "bytes=0-49" }, signal: AbortSignal.abort() }),
+        1000,
+      );
+      expect(preAborted.status).toBe(499);
+
+      // Aborted while waiting for the first requested byte
+      const abort = new AbortController();
+      const aborting = store.serveProgressive(
+        source,
+        new Request(url, { headers: { Range: "bytes=100-199" }, signal: abort.signal }),
+        1000,
+      );
+      await until(() => pendingWaits.size === 1);
+      abort.abort();
+      expect((await aborting).status).toBe(499);
+
+      // The first requested byte stalls
+      const stalling = store.serveProgressive(source, new Request(url, { headers: { Range: "bytes=100-199" } }), 1000);
+      await until(() => pendingWaits.size === 1);
+      stall();
+      expect((await stalling).status).toBe(503);
+
+      expect(counts.readerEnds).toBe(counts.readerStarts);
+      expect(store.isPinned(store.makeKey("waitVid1", "137"))).toBe(false);
+      store.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("serveProgressive releases its pin and reader when the request aborts or the body is cancelled mid-stream", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-prog-abort-"));
+    try {
+      const store = new EphemeralStore(tmpDir, 10 * 1024 * 1024, 60_000);
+      const url = "http://127.0.0.1/videoplayback";
+
+      // Abort while the next chunk is already queued and no wait is pending: the abort alone has to
+      // release the pin and the reader. The 4 MiB keep the body open after the first chunk.
+      const fullPath = store.getPathFor("abortVid1", "137", "mp4");
+      const full = makeStalledSource(fullPath, "abortVid1", 4 * 1024 * 1024, 4 * 1024 * 1024);
+      const abortKey = store.makeKey("abortVid1", "137");
+      const abort = new AbortController();
+      const aborted = await store.serveProgressive(full.source, new Request(url, { signal: abort.signal }), 1000);
+      expect(aborted.status).toBe(200);
+      const abortedReader = aborted.body!.getReader();
+      expect((await abortedReader.read()).value!.byteLength).toBeGreaterThan(0);
+      expect(store.isPinned(abortKey)).toBe(true);
+      expect(full.counts.readerStarts - full.counts.readerEnds).toBe(1);
+      abort.abort();
+      expect(store.isPinned(abortKey)).toBe(false);
+      expect(full.counts.readerStarts - full.counts.readerEnds).toBe(0);
+      let drained: unknown = null;
+      try {
+        while (!(await abortedReader.read()).done) {}
+      } catch (err) {
+        drained = err;
+      }
+      expect(drained).toMatchObject({ name: "AbortError" });
+
+      // Cancel the body while the stream waits for bytes past the 120 on disk
+      const partialPath = store.getPathFor("cancelVid1", "137", "mp4");
+      const partial = makeStalledSource(partialPath, "cancelVid1", 400, 120);
+      const cancelKey = store.makeKey("cancelVid1", "137");
+      const cancelled = await store.serveProgressive(partial.source, new Request(url), 1000);
+      const cancelledReader = cancelled.body!.getReader();
+      expect((await cancelledReader.read()).value!.byteLength).toBeGreaterThan(0);
+      expect(store.isPinned(cancelKey)).toBe(true);
+      expect(partial.counts.readerStarts - partial.counts.readerEnds).toBe(1);
+      await cancelledReader.cancel();
+      expect(store.isPinned(cancelKey)).toBe(false);
+      expect(partial.counts.readerStarts - partial.counts.readerEnds).toBe(0);
+      partial.stall();
       store.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
