@@ -172,7 +172,7 @@ describe("members-only videos", () => {
     try {
       const mp4Bytes = makeGlobalSidxMp4Bytes();
       const extractCalls: boolean[] = [];
-      const downloadedSelectors: string[] = [];
+      const downloads: Array<[selector: string, useAuth: boolean]> = [];
 
       const membersOnlyInnertube = makeMembersOnlyInnertube();
 
@@ -220,8 +220,9 @@ describe("members-only videos", () => {
           };
         },
         async downloadFormat(_id, selector, outputPath, { useAuth }) {
-          expect(useAuth).toBe(true);
-          downloadedSelectors.push(selector);
+          // Recorded, not asserted here: the app retries a failed download with the other auth mode,
+          // which would hide a throw from this fake.
+          downloads.push([selector, useAuth]);
           fs.writeFileSync(outputPath, mp4Bytes);
           return outputPath;
         },
@@ -236,7 +237,7 @@ describe("members-only videos", () => {
       const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membHls1234"));
       expect(res.status).toBe(200);
       expect(res.headers.get("x-steadytube-tier")).toBe("3");
-      expect(downloadedSelectors).toEqual(["232", "234"]);
+      expect(downloads).toEqual([["232", true], ["234", true]]);
       // Tier 2 extracts signed in and finds only HLS formats; Tier 3 extracts signed in again to download.
       expect(extractCalls).toEqual([true, true]);
 
