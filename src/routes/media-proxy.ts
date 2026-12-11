@@ -26,7 +26,6 @@ export interface MediaProxyOptions {
   feedAttemptTimeoutMs?: number;
   feedRetryBackoffMs?: number;
   persistFeedFamilies?: boolean;
-  canPersistFeedFamilies?: () => boolean;
 }
 
 export class MediaProxyRoutes {
@@ -59,12 +58,7 @@ export class MediaProxyRoutes {
     );
     this.feedSemaphore = new Semaphore(config.rss.maxConcurrentUpstream, MAX_SEMAPHORE_QUEUE_SIZE);
     this.feedUpstream = new FeedUpstream(config, this.feedSemaphore, fetchFn, logger, options);
-    this.feedFamilyHistory = new FeedFamilyHistory(
-      config,
-      logger,
-      options.persistFeedFamilies ?? true,
-      options.canPersistFeedFamilies ?? (() => true),
-    );
+    this.feedFamilyHistory = new FeedFamilyHistory(config, logger, options.persistFeedFamilies ?? true);
   }
 
   /** Drops the queued prefetches and starts no new ones; requests already running finish. */

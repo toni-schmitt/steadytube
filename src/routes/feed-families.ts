@@ -80,7 +80,6 @@ export class FeedFamilyHistory {
     private readonly config: AppConfig,
     private readonly logger: Logger,
     private readonly persistFeedFamilies: boolean,
-    private readonly canPersistFeedFamilies: () => boolean,
   ) {
     this.feedFamiliesPath = path.join(config.cacheDir, FEED_FAMILIES_FILENAME);
     if (this.persistFeedFamilies) {
@@ -167,10 +166,6 @@ export class FeedFamilyHistory {
 
   private flushFeedFamilies(): void {
     if (!this.persistFeedFamilies || !this.feedFamiliesDirty) return;
-    // Only the instance owning the cache directory lock may write rss-families.json,
-    // preventing standby instances from clobbering the primary's remembered feed history.
-    // Keep feedFamiliesDirty set so a standby that later acquires the lock reconciles and flushes.
-    if (!this.canPersistFeedFamilies()) return;
 
     const now = Date.now();
     let diskFamilies = new Map<string, Map<string, RememberedFeed>>();

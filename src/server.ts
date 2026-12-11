@@ -62,10 +62,7 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): Runn
     fetchFn,
     fetchRawFn,
     logger,
-    {
-      canPersistFeedFamilies: () => ephemeralStore.hasExclusiveLock(),
-      ...overrides.mediaProxyOptions,
-    },
+    overrides.mediaProxyOptions,
   );
   const videoRoutes = new VideoRoutes(resolver, fetchFn, logger);
   const playbackRoute = new VideoPlaybackRoute(config, resolver, ephemeralStore, fetchRawFn, logger);
@@ -115,8 +112,7 @@ function createShutdown(
 
   return {
     stop() {
-      // Flushes feed families first: the default persistence check fails once the store begins
-      // shutting down or closes.
+      // Flushes feed families first, while this instance still owns the cache directory.
       mediaProxy.stop();
       resolver.stop();
       if (resolver.hasActiveDiskWork()) {
@@ -155,6 +151,10 @@ function createShutdown(
   };
 }
 
+// A restarted daemon can start while the old one still holds the cache lock: shutdown waits up to
+// 1.5 s for disk jobs after the port is freed.
+const CACHE_LOCK_WAIT_MS = 5_000;
+
 // A cold video, manifest or playback request can wait on two yt-dlp downloads and a remux before
 // its first byte, longer than the idle timeout, which would close the connection while the work
 // still succeeds on the server. Matched with any trailing slashes, as the router matches them.
@@ -163,29 +163,30 @@ function createShutdown(
 const NO_IDLE_TIMEOUT_ROUTE = /^\/(?:api\/v1\/videos\/[^/]+|api\/manifest\/dash\/id\/[^/]+|videoplayback)\/*$/;
 
 export function startServer(config: AppConfig, overrides: AppOverrides = {}) {
-  // Defer destructive startup staging-dir cleanup until AFTER the listening port is bound
-  // so an accidental second daemon failing with EADDRINUSE never touches live downloads.
+  // The start-up scan deletes expired and orphaned files; it waits for the port, so an instance that
+  // cannot bind leaves the cache as it found it.
   const app = createApp(config, { ...overrides, deferCacheScan: true });
 
-  const server = Bun.serve({
-    hostname: config.host,
-    port: config.port,
-    idleTimeout: 120,
-    fetch(req, server) {
-      if (NO_IDLE_TIMEOUT_ROUTE.test(new URL(req.url).pathname)) server.timeout(req, 0);
-      return app.fetch(req);
-    },
-  });
+  let server: ReturnType<typeof Bun.serve>;
+  try {
+    // Locked before the port is bound, so an instance refused the cache directory never serves.
+    app.ephemeralStore.acquireLock(CACHE_LOCK_WAIT_MS);
+    server = Bun.serve({
+      hostname: config.host,
+      port: config.port,
+      idleTimeout: 120,
+      fetch(req, server) {
+        if (NO_IDLE_TIMEOUT_ROUTE.test(new URL(req.url).pathname)) server.timeout(req, 0);
+        return app.fetch(req);
+      },
+    });
+  } catch (err) {
+    app.stop();
+    throw err;
+  }
 
   app.ephemeralStore.initialize();
-  // Always arm periodic cleanup (no-op while standby without lock, active immediately on takeover)
   app.ephemeralStore.startPeriodicCleanup();
-  if (!app.ephemeralStore.hasExclusiveLock()) {
-    app.logger.warn(
-      "Ephemeral cache directory is locked by another live SteadyTube instance; Tier 3 disk writes and cleanup are disabled until lock acquisition",
-      { cacheDir: config.cacheDir },
-    );
-  }
 
   app.logger.info("steadytube listening", {
     url: `http://${server.hostname}:${server.port}`,
