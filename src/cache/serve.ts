@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import type { EphemeralFileEntry } from "./ephemeral-store.ts";
-import { parseHttpRangeHeader } from "./http-range.ts";
+import { parseHttpRangeHeader, type ParsedByteRange } from "./http-range.ts";
 
 export interface ProgressiveStreamSource {
   readonly videoId: string;
@@ -27,19 +27,25 @@ export interface ServeStoreDeps {
   assertContainedPath(candidatePath: string): string;
 }
 
-export function serveFile(
-  entry: EphemeralFileEntry,
-  req: Request,
-  deps: Pick<ServeStoreDeps, "pin" | "unpin" | "assertContainedPath">,
-): Response {
-  entry.lastAccessedAt = Date.now();
-  const totalSize = entry.size;
+interface RangeHead {
+  headers: Record<string, string>;
+  range: ParsedByteRange;
+}
 
-  const commonHeaders: Record<string, string> = {
-    "Content-Type": entry.mimeType,
+// The response head both serve paths share: the full answer for HEAD and for an unsatisfiable
+// range, otherwise the headers and the range a body has to deliver. The tier header tells the
+// client whether the bytes came from a finished file or a running download.
+function resolveRangeHead(
+  req: Request,
+  totalSize: number,
+  mimeType: string,
+  tier: "3-buffer" | "3-stream",
+): RangeHead | Response {
+  const headers: Record<string, string> = {
+    "Content-Type": mimeType,
     "Accept-Ranges": "bytes",
     "Cache-Control": "private, max-age=300",
-    "X-SteadyTube-Tier": "3-buffer",
+    "X-SteadyTube-Tier": tier,
   };
 
   // RFC 9110 §14.2: HEAD returns full metadata (200) rather than 206
@@ -47,7 +53,7 @@ export function serveFile(
     return new Response(null, {
       status: 200,
       headers: {
-        ...commonHeaders,
+        ...headers,
         "Content-Length": String(totalSize),
       },
     });
@@ -56,26 +62,95 @@ export function serveFile(
   // If-Range: if client sends an If-Range validator we don't match, fall back to full 200
   const ifRange = req.headers.get("if-range");
   const effectiveRangeHeader = ifRange ? null : req.headers.get("range");
-  const parsed = parseHttpRangeHeader(effectiveRangeHeader, totalSize);
+  const range = parseHttpRangeHeader(effectiveRangeHeader, totalSize);
 
-  if (parsed === "unsatisfiable") {
+  if (range === "unsatisfiable") {
     return new Response(null, {
       status: 416,
       headers: {
-        ...commonHeaders,
+        ...headers,
         "Content-Length": "0",
         "Content-Range": `bytes */${totalSize}`,
       },
     });
   }
+  return { headers, range };
+}
 
-  const contentLength = parsed.isPartial ? parsed.end - parsed.start + 1 : totalSize;
+function rangeResponse(body: ReadableStream<Uint8Array>, head: RangeHead, totalSize: number): Response {
+  const { headers, range } = head;
+  const outHeaders: Record<string, string> = {
+    ...headers,
+    "Content-Length": String(range.isPartial ? range.end - range.start + 1 : totalSize),
+  };
+  if (range.isPartial) {
+    outHeaders["Content-Range"] = `bytes ${range.start}-${range.end}/${totalSize}`;
+  }
 
-  if (!parsed.isPartial && totalSize === 0) {
+  return new Response(body, {
+    status: range.isPartial ? 206 : 200,
+    headers: outHeaders,
+  });
+}
+
+// The open descriptor behind one response body. Abort, cancel, a read error and the end of the
+// range can each end the body, in any order, so `close` closes the descriptor, runs `release`
+// and detaches the abort listener only on its first call; `fd` is null from then on.
+interface BodyHandle {
+  fd: number | null;
+  close(): void;
+}
+
+function openBodyHandle(fd: number, signal: AbortSignal, release: () => void): BodyHandle {
+  let released = false;
+  const onAbort = () => handle.close();
+  const handle: BodyHandle = {
+    fd,
+    close() {
+      if (handle.fd !== null) {
+        const toClose = handle.fd;
+        handle.fd = null;
+        try {
+          fs.closeSync(toClose);
+        } catch {
+          // Already closed
+        }
+      }
+      if (!released) {
+        released = true;
+        release();
+      }
+      signal.removeEventListener("abort", onAbort);
+    },
+  };
+  if (!signal.aborted) {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+  return handle;
+}
+
+function abortError(signal: AbortSignal): unknown {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new DOMException("The operation was aborted.", "AbortError");
+}
+
+export function serveFile(
+  entry: EphemeralFileEntry,
+  req: Request,
+  deps: Pick<ServeStoreDeps, "pin" | "unpin" | "assertContainedPath">,
+): Response {
+  entry.lastAccessedAt = Date.now();
+  const totalSize = entry.size;
+
+  const head = resolveRangeHead(req, totalSize, entry.mimeType, "3-buffer");
+  if (head instanceof Response) return head;
+
+  if (!head.range.isPartial && totalSize === 0) {
     return new Response(null, {
       status: 200,
       headers: {
-        ...commonHeaders,
+        ...head.headers,
         "Content-Length": "0",
       },
     });
@@ -94,53 +169,24 @@ export function serveFile(
   // Pin the entry for the lifetime of this open descriptor so quota cleanup or
   // explicit retirement keeps disk accounting accurate until the reader closes.
   deps.pin(entry.key);
-  let fd: number | null = openFd;
-  let cursor = parsed.start;
-  const end = parsed.end;
-  let closed = false;
-  let unpinned = false;
   const signal = req.signal;
+  const handle = openBodyHandle(openFd, signal, () => deps.unpin(entry.key));
+  let cursor = head.range.start;
+  const end = head.range.end;
 
-  const closeFd = () => {
-    if (fd !== null) {
-      const toClose = fd;
-      fd = null;
-      try {
-        fs.closeSync(toClose);
-      } catch {
-        // Already closed
-      }
-    }
-    if (!unpinned) {
-      unpinned = true;
-      deps.unpin(entry.key);
-    }
-    signal.removeEventListener("abort", onAbort);
-  };
-
-  const onAbort = () => {
-    closed = true;
-    closeFd();
-  };
   if (signal.aborted) {
-    closed = true;
-    closeFd();
+    handle.close();
     return new Response(null, { status: 499 });
   }
-  signal.addEventListener("abort", onAbort, { once: true });
 
   // Backpressure-aware bounded reads directly from the opened FD
   const body = new ReadableStream<Uint8Array>({
     pull(controller) {
-      if (closed || signal.aborted || fd === null) {
-        closeFd();
+      if (handle.fd === null || signal.aborted) {
+        handle.close();
         if (signal.aborted) {
           try {
-            controller.error(
-              signal.reason instanceof Error
-                ? signal.reason
-                : new DOMException("The operation was aborted.", "AbortError"),
-            );
+            controller.error(abortError(signal));
           } catch {
             // Already closed
           }
@@ -150,23 +196,20 @@ export function serveFile(
       try {
         const toRead = Math.min(64 * 1024, end - cursor + 1);
         const buf = Buffer.allocUnsafe(toRead);
-        const bytesRead = fs.readSync(fd, buf, 0, toRead, cursor);
+        const bytesRead = fs.readSync(handle.fd, buf, 0, toRead, cursor);
         if (bytesRead <= 0) {
-          closed = true;
-          closeFd();
+          handle.close();
           controller.error(new Error("Cached ephemeral file truncated mid-stream"));
           return;
         }
         cursor += bytesRead;
         controller.enqueue(new Uint8Array(buf.buffer, buf.byteOffset, bytesRead));
         if (cursor > end) {
-          closed = true;
-          closeFd();
+          handle.close();
           controller.close();
         }
       } catch (err) {
-        closed = true;
-        closeFd();
+        handle.close();
         try {
           controller.error(err);
         } catch {
@@ -175,23 +218,11 @@ export function serveFile(
       }
     },
     cancel() {
-      closed = true;
-      closeFd();
+      handle.close();
     },
   });
 
-  const outHeaders: Record<string, string> = {
-    ...commonHeaders,
-    "Content-Length": String(contentLength),
-  };
-  if (parsed.isPartial) {
-    outHeaders["Content-Range"] = `bytes ${parsed.start}-${parsed.end}/${totalSize}`;
-  }
-
-  return new Response(body, {
-    status: parsed.isPartial ? 206 : 200,
-    headers: outHeaders,
-  });
+  return rangeResponse(body, head, totalSize);
 }
 
 /**
@@ -210,48 +241,19 @@ export async function serveProgressive(
     return new Response("Tier 3 stream size unknown", { status: 503 });
   }
 
-  const commonHeaders: Record<string, string> = {
-    "Content-Type": source.mimeType,
-    "Accept-Ranges": "bytes",
-    "Cache-Control": "private, max-age=300",
-    "X-SteadyTube-Tier": "3-stream",
-  };
-
-  if (req.method === "HEAD") {
-    return new Response(null, {
-      status: 200,
-      headers: {
-        ...commonHeaders,
-        "Content-Length": String(totalSize),
-      },
-    });
-  }
-
-  const ifRange = req.headers.get("if-range");
-  const effectiveRangeHeader = ifRange ? null : req.headers.get("range");
-  const parsed = parseHttpRangeHeader(effectiveRangeHeader, totalSize);
-
-  if (parsed === "unsatisfiable") {
-    return new Response(null, {
-      status: 416,
-      headers: {
-        ...commonHeaders,
-        "Content-Length": "0",
-        "Content-Range": `bytes */${totalSize}`,
-      },
-    });
-  }
+  const head = resolveRangeHead(req, totalSize, source.mimeType, "3-stream");
+  if (head instanceof Response) return head;
 
   // Fail fast if a seek jumps far ahead of the active sequential download frontier
   if (
     source.getStatus() === "downloading" &&
-    parsed.start - source.getAvailableBytes() > MAX_PROGRESSIVE_SEEK_AHEAD_BYTES
+    head.range.start - source.getAvailableBytes() > MAX_PROGRESSIVE_SEEK_AHEAD_BYTES
   ) {
     return new Response("Requested range too far ahead of progressive download", { status: 503 });
   }
 
   // Wait until at least the first requested byte is on disk before committing 206/200 headers
-  const neededInitialBytes = parsed.start + 1;
+  const neededInitialBytes = head.range.start + 1;
   source.onReaderStart?.();
   let readerTrackingActive = true;
   const endReaderTracking = () => {
@@ -327,56 +329,25 @@ export async function serveProgressive(
     return new Response("Tier 3 progressive file unavailable", { status: 503 });
   }
 
-  const contentLength = parsed.end - parsed.start + 1;
   const signal = req.signal;
   const pinKey = deps.makeKey(source.videoId, source.formatId);
   deps.pin(pinKey);
-  let fd: number | null = openFd;
-  let cursor = parsed.start;
-  const end = parsed.end;
-  let closed = false;
-  let unpinned = false;
-
-  const getAbortError = () =>
-    signal.reason instanceof Error
-      ? signal.reason
-      : new DOMException("The operation was aborted.", "AbortError");
-
-  const closeFd = () => {
-    if (fd !== null) {
-      const toClose = fd;
-      fd = null;
-      try {
-        fs.closeSync(toClose);
-      } catch {
-        // Already closed
-      }
-    }
-    if (!unpinned) {
-      unpinned = true;
-      deps.unpin(pinKey);
-    }
+  const handle = openBodyHandle(openFd, signal, () => {
+    deps.unpin(pinKey);
     endReaderTracking();
-    signal.removeEventListener("abort", onAbort);
-  };
-
-  const onAbort = () => {
-    closed = true;
-    closeFd();
-  };
-  if (!signal.aborted) {
-    signal.addEventListener("abort", onAbort, { once: true });
-  }
+  });
+  let cursor = head.range.start;
+  const end = head.range.end;
 
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         while (cursor <= end) {
-          if (closed || signal.aborted || fd === null) {
-            closeFd();
+          if (handle.fd === null || signal.aborted) {
+            handle.close();
             if (signal.aborted) {
               try {
-                controller.error(getAbortError());
+                controller.error(abortError(signal));
               } catch {
                 // Already closed
               }
@@ -388,29 +359,26 @@ export async function serveProgressive(
           // Checked before reading: once the download failed, the bytes on disk past what the
           // stream already sent are not served, even though the file still holds them
           if (source.getStatus() === "failed") {
-            closed = true;
-            closeFd();
+            handle.close();
             controller.error(source.getError() ?? new Error("Tier 3 progressive download failed"));
             return;
           }
-          const fdSize = fs.fstatSync(fd).size;
+          const fdSize = fs.fstatSync(handle.fd).size;
           if (fdSize > cursor) {
             const toRead = Math.min(64 * 1024, fdSize - cursor, end - cursor + 1);
             const buf = Buffer.allocUnsafe(toRead);
-            const bytesRead = fs.readSync(fd, buf, 0, toRead, cursor);
+            const bytesRead = fs.readSync(handle.fd, buf, 0, toRead, cursor);
             if (bytesRead > 0) {
               cursor += bytesRead;
               controller.enqueue(new Uint8Array(buf.buffer, buf.byteOffset, bytesRead));
               if (cursor > end) {
-                closed = true;
-                closeFd();
+                handle.close();
                 controller.close();
               }
               return;
             }
             // File reported fdSize > cursor yet read 0 bytes (truncated/reopened concurrently)
-            closed = true;
-            closeFd();
+            handle.close();
             source.cancel?.("Tier 3 staging file truncated during read");
             controller.error(new Error("Tier 3 progressive file truncated mid-stream"));
             return;
@@ -418,11 +386,10 @@ export async function serveProgressive(
 
           if (source.getStatus() === "completed") {
             // Re-check inode size once after status transitioned to completed
-            if (fd !== null && fs.fstatSync(fd).size > cursor) {
+            if (handle.fd !== null && fs.fstatSync(handle.fd).size > cursor) {
               continue;
             }
-            closed = true;
-            closeFd();
+            handle.close();
             controller.error(new Error("Tier 3 progressive stream ended shorter than expected range"));
             return;
           }
@@ -432,8 +399,7 @@ export async function serveProgressive(
           // shorter, waitForBytes(cursor + 1) would resolve synchronously in a tight
           // microtask loop and hang the event loop. Fail immediately instead.
           if (source.getAvailableBytes() >= cursor + 1) {
-            closed = true;
-            closeFd();
+            handle.close();
             source.cancel?.("Tier 3 staging file shorter than advertised bytes");
             controller.error(new Error("Tier 3 progressive file truncated below advertised length"));
             return;
@@ -442,37 +408,23 @@ export async function serveProgressive(
           await source.waitForBytes(cursor + 1, signal, stallTimeoutMs);
         }
 
-        if (!closed) {
-          closed = true;
-          closeFd();
+        if (handle.fd !== null) {
+          handle.close();
           controller.close();
         }
       } catch (err) {
-        closed = true;
-        closeFd();
+        handle.close();
         try {
-          controller.error(signal.aborted ? getAbortError() : err);
+          controller.error(signal.aborted ? abortError(signal) : err);
         } catch {
           // Already closed
         }
       }
     },
     cancel() {
-      closed = true;
-      closeFd();
+      handle.close();
     },
   });
 
-  const outHeaders: Record<string, string> = {
-    ...commonHeaders,
-    "Content-Length": String(contentLength),
-  };
-  if (parsed.isPartial) {
-    outHeaders["Content-Range"] = `bytes ${parsed.start}-${parsed.end}/${totalSize}`;
-  }
-
-  return new Response(body, {
-    status: parsed.isPartial ? 206 : 200,
-    headers: outHeaders,
-  });
+  return rangeResponse(body, head, totalSize);
 }
