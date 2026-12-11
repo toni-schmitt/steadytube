@@ -80,6 +80,7 @@ describe("cold Tier 3 downloads", () => {
   test("concurrent cold Tier 3 resolves share one download pair, a re-resolve under a tight cache budget reuses the cached files, and the cache lock survives stop() while a download is blocked and is released once shutdown completes", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-cold-tier3-"));
     let appCold: ReturnType<typeof createApp> | undefined;
+    let releaseDl: (() => void) | undefined;
     try {
       const vidA = makeGlobalSidxMp4Bytes(400);
       const audA = makeGlobalSidxMp4Bytes(300);
@@ -88,7 +89,6 @@ describe("cold Tier 3 downloads", () => {
       let coldDownloads = 0;
       let holdNextDownload = false;
       let dlStarted!: () => void;
-      let releaseDl!: () => void;
       const dlStartedP = new Promise<void>((r) => { dlStarted = r; });
 
       // Tight maxCacheBytes: vidA (~592B) + audA (~492B) = ~1084B; cap = 1400B so re-charging cached vidA would fail!
@@ -174,11 +174,12 @@ describe("cold Tier 3 downloads", () => {
       appCold.stop();
       expect(appCold.ephemeralStore.isClosed()).toBe(true);
       expect(fs.existsSync(path.join(coldDir, ".steadytube.lock"))).toBe(true);
-      releaseDl();
+      releaseDl!();
       await inflightCold;
       await appCold.awaitShutdown(1000);
       expect(fs.existsSync(path.join(coldDir, ".steadytube.lock"))).toBe(false);
     } finally {
+      releaseDl?.();
       appCold?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -64,8 +64,9 @@ async function until(condition: () => boolean, deadlineMs = 2000): Promise<void>
 describe("EphemeralStore progressive serving", () => {
   test("serveProgressive streams bytes live as file grows and across atomic rename", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-prog-"));
+    let store: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 10 * 1024 * 1024, 60_000);
+      store = new EphemeralStore(tmpDir, 10 * 1024 * 1024, 60_000);
       const finalPath = store.getPathFor("progVid1", "137", "mp4");
       const tmpPath = `${finalPath}.1234.tmp.mp4`;
 
@@ -172,16 +173,17 @@ describe("EphemeralStore progressive serving", () => {
       await rest;
       expect(new Uint8Array(Buffer.concat(chunks))).toEqual(fullData.subarray(100, 300));
       expect(store.isPinned(store.makeKey("progVid1", "137"))).toBe(false);
-      store.close();
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("serveProgressive fails fast without hanging when staging file is truncated mid-stream", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-trunc-"));
+    let store: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 10 * 1024 * 1024, 60_000);
+      store = new EphemeralStore(tmpDir, 10 * 1024 * 1024, 60_000);
       const finalPath = store.getPathFor("truncVid1", "313", "webm");
       const tmpPath = `${finalPath}.1234.tmp.webm`;
 
@@ -275,16 +277,17 @@ describe("EphemeralStore progressive serving", () => {
       expect(readerStarts).toBe(1);
       expect(readerEnds).toBe(1);
       expect(store.isPinned(store.makeKey("truncVid1", "313"))).toBe(false);
-      store.close();
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("serveProgressive rejects seeks >64 MiB ahead of download frontier immediately", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-seek-"));
+    let store: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 200 * 1024 * 1024, 60_000);
+      store = new EphemeralStore(tmpDir, 200 * 1024 * 1024, 60_000);
       const finalPath = store.getPathFor("seekVid1", "313", "webm");
       let waited = false;
       const source: ProgressiveStreamSource = {
@@ -311,16 +314,17 @@ describe("EphemeralStore progressive serving", () => {
       );
       expect(res.status).toBe(503);
       expect(waited).toBe(false);
-      store.close();
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("serveProgressive answers 499 for an aborted request and 503 when the first byte stalls", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-prog-wait-"));
+    let store: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 10 * 1024 * 1024, 60_000);
+      store = new EphemeralStore(tmpDir, 10 * 1024 * 1024, 60_000);
       const filePath = store.getPathFor("waitVid1", "137", "mp4");
       const { source, counts, pendingWaits, stall } = makeStalledSource(filePath, "waitVid1", 400, 50);
       const url = "http://127.0.0.1/videoplayback";
@@ -352,16 +356,17 @@ describe("EphemeralStore progressive serving", () => {
 
       expect(counts.readerEnds).toBe(counts.readerStarts);
       expect(store.isPinned(store.makeKey("waitVid1", "137"))).toBe(false);
-      store.close();
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("serveProgressive releases its pin and reader when the request aborts or the body is cancelled mid-stream", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-prog-abort-"));
+    let store: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 10 * 1024 * 1024, 60_000);
+      store = new EphemeralStore(tmpDir, 10 * 1024 * 1024, 60_000);
       const url = "http://127.0.0.1/videoplayback";
 
       // Abort while the next chunk is already queued and no wait is pending: the abort alone has to
@@ -400,16 +405,17 @@ describe("EphemeralStore progressive serving", () => {
       expect(store.isPinned(cancelKey)).toBe(false);
       expect(partial.counts.readerStarts - partial.counts.readerEnds).toBe(0);
       partial.stall();
-      store.close();
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("serveProgressive ends the stream with the download's error once the download fails", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-prog-fail-"));
+    let store: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 20 * 1024 * 1024, 60_000);
+      store = new EphemeralStore(tmpDir, 20 * 1024 * 1024, 60_000);
       const filePath = store.getPathFor("failVid1", "137", "mp4");
       // 4 MiB on disk, far more than one read, so the stream is still behind the disk when it fails
       const { source, counts, fail } = makeStalledSource(filePath, "failVid1", 8 * 1024 * 1024, 4 * 1024 * 1024);
@@ -438,8 +444,8 @@ describe("EphemeralStore progressive serving", () => {
       expect(received).toBeLessThan(4 * 1024 * 1024);
       expect(store.isPinned(store.makeKey("failVid1", "137"))).toBe(false);
       expect(counts.readerStarts - counts.readerEnds).toBe(0);
-      store.close();
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
