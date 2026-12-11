@@ -40,12 +40,8 @@ import {
   type RemoteRecoveryOutcome,
   runRemotePhase,
 } from "./recovery-remote.ts";
-import {
-  attachVerifiedLocalHashes,
-  createTier3RecoveryState,
-  findAndReuseValidLocal,
-  runTier3Phase,
-} from "./recovery-tier3.ts";
+import { attachVerifiedLocalHashes, findAndReuseValidLocal } from "./recovery-tier3-local.ts";
+import { createTier3RecoveryState, runTier3Phase } from "./recovery-tier3.ts";
 import {
   type CaptionTrackRef,
   type ExpectedTargetIdentity,
