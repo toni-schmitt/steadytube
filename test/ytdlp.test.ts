@@ -1,13 +1,14 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import {
   assertSafeFormatSelector,
   assertValidVideoId,
   buildWatchUrl,
   buildYtDlpBaseArgs,
   classifyYtDlpError,
+  createYtDlpRunner,
   resolveFirefoxProfileFromIni,
   YtDlpError,
 } from "../src/media/ytdlp.ts";
@@ -171,6 +172,67 @@ describe("ytdlp arg builder & error classifier", () => {
     } finally {
       process.chdir(previousCwd);
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("bgutil PO-token provider probe", () => {
+  // Answers /ping with 200 while `healthy` is set, and counts the pings it receives
+  function startPingServer() {
+    const state = { pings: 0, healthy: true };
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        if (new URL(req.url).pathname !== "/ping") return new Response("not found", { status: 404 });
+        state.pings++;
+        return new Response("pong", { status: state.healthy ? 200 : 503 });
+      },
+    });
+    return { server, state };
+  }
+
+  test("isBgutilAvailable pings a loopback provider and caches the answer for 60 seconds", async () => {
+    const { server, state } = startPingServer();
+    try {
+      const config = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
+      config.playback.bgutilPotUrl = `http://127.0.0.1:${server.port}`;
+      const runner = createYtDlpRunner(config);
+      const t0 = Date.now();
+
+      expect(await runner.isBgutilAvailable()).toBe(true);
+      state.healthy = false;
+      expect(await runner.isBgutilAvailable()).toBe(true);
+      expect(state.pings).toBe(1);
+
+      setSystemTime(new Date(t0 + 61_000));
+      expect(await runner.isBgutilAvailable()).toBe(false);
+      expect(state.pings).toBe(2);
+    } finally {
+      setSystemTime();
+      server.stop(true);
+    }
+  });
+
+  test("isBgutilAvailable reports a provider that is not listening as unavailable", async () => {
+    const { server } = startPingServer();
+    const port = server.port;
+    server.stop(true);
+    const config = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
+    config.playback.bgutilPotUrl = `http://127.0.0.1:${port}`;
+    expect(await createYtDlpRunner(config).isBgutilAvailable()).toBe(false);
+  });
+
+  test("isBgutilAvailable does not contact a provider URL outside 127.0.0.1 and localhost", async () => {
+    const { server, state } = startPingServer();
+    try {
+      const config = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
+      // 0.0.0.0 reaches this host's listeners, so a ping that went out would land on this server
+      config.playback.bgutilPotUrl = `http://0.0.0.0:${server.port}`;
+      expect(await createYtDlpRunner(config).isBgutilAvailable()).toBe(false);
+      expect(state.pings).toBe(0);
+    } finally {
+      server.stop(true);
     }
   });
 });

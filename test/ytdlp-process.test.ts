@@ -341,6 +341,155 @@ exec sleep 5`,
     }
   });
 
+  test("downloadFormat moves a finished download into place and removes its staging directory", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-dl-done-"));
+    try {
+      const outDir = path.join(tmpRoot, "vid-done");
+      const outPath = path.join(outDir, "137.mp4");
+      const runner = createYtDlpRunner(makeStubConfig(tmpRoot, `head -c 1000 /dev/zero > "$OUT"`));
+      const result = await runner.downloadFormat("dQw4w9WgXcQ", "137", outPath, {
+        useAuth: false,
+        maxBytes: 10_000,
+        onStagingBytes: () => true,
+      });
+      expect(result).toBe(outPath);
+      expect(fs.statSync(outPath).size).toBe(1000);
+      expect(fs.readdirSync(outDir)).toEqual(["137.mp4"]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("startProgressiveDownload completes: moves the file into place, wakes every waiter and reports completed", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-done-"));
+    try {
+      const runner = createYtDlpRunner(makeStubConfig(tmpRoot, `head -c 1000 /dev/zero > "$OUT"`));
+      const outPath = path.join(tmpRoot, "done.webm");
+      const handle = await runner.startProgressiveDownload!("dQw4w9WgXcQ", "313", outPath, {
+        useAuth: false,
+        mimeType: "video/webm",
+        expectedSize: 1000,
+        maxBytes: 10_000,
+      });
+      // Asks for more bytes than the file will hold, so only the completion can wake it
+      const waited = handle.waitForBytes(5_000, undefined, 5_000);
+      await expect(handle.done).resolves.toEqual({ filePath: outPath, size: 1000 });
+      await expect(waited).resolves.toBeUndefined();
+      expect(handle.getStatus()).toBe("completed");
+      expect(handle.getReadablePath()).toBe(outPath);
+      expect(handle.getAvailableBytes()).toBe(1000);
+      expect(fs.statSync(outPath).size).toBe(1000);
+      expect(fs.readdirSync(tmpRoot).filter((name) => name.startsWith(".stage-"))).toEqual([]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("startProgressiveDownload fails when yt-dlp exits without writing any bytes", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-empty-"));
+    try {
+      const runner = createYtDlpRunner(makeStubConfig(tmpRoot, `: > "$OUT"`));
+      const outPath = path.join(tmpRoot, "empty.webm");
+      const handle = await runner.startProgressiveDownload!("dQw4w9WgXcQ", "313", outPath, {
+        useAuth: false,
+        mimeType: "video/webm",
+        expectedSize: 1000,
+        maxBytes: 10_000,
+      });
+      await expect(handle.done).rejects.toThrow("empty file");
+      expect(handle.getStatus()).toBe("failed");
+      expect(fs.existsSync(outPath)).toBe(false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("startProgressiveDownload fails with YtDlpError('timeout') when the file stops growing for stallTimeoutMs", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-stall-"));
+    try {
+      const runner = createYtDlpRunner(
+        makeStubConfig(tmpRoot, `head -c 100 /dev/zero > "$OUT"\nexec sleep 5`),
+      );
+      const handle = await runner.startProgressiveDownload!(
+        "dQw4w9WgXcQ",
+        "313",
+        path.join(tmpRoot, "stall.webm"),
+        {
+          useAuth: false,
+          mimeType: "video/webm",
+          expectedSize: 1000,
+          maxBytes: 10_000,
+          stallTimeoutMs: 200,
+          idleTimeoutMs: 5_000,
+          maxTotalTimeoutMs: 10_000,
+        },
+      );
+      await expect(handle.done).rejects.toMatchObject({
+        name: "YtDlpError",
+        kind: "timeout",
+        message: expect.stringContaining("stalled"),
+      });
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("startProgressiveDownload fails with YtDlpError('timeout') once it runs longer than maxTotalTimeoutMs", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-max-duration-"));
+    try {
+      const runner = createYtDlpRunner(
+        makeStubConfig(tmpRoot, `head -c 100 /dev/zero > "$OUT"\nexec sleep 5`),
+      );
+      const handle = await runner.startProgressiveDownload!(
+        "dQw4w9WgXcQ",
+        "313",
+        path.join(tmpRoot, "max-duration.webm"),
+        {
+          useAuth: false,
+          mimeType: "video/webm",
+          expectedSize: 1000,
+          maxBytes: 10_000,
+          stallTimeoutMs: 5_000,
+          idleTimeoutMs: 5_000,
+          maxTotalTimeoutMs: 200,
+        },
+      );
+      await expect(handle.done).rejects.toMatchObject({
+        name: "YtDlpError",
+        kind: "timeout",
+        message: expect.stringContaining("max duration"),
+      });
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("waitForBytes rejects with the signal's reason when the reader aborts, and at once for an aborted signal", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-abort-"));
+    let handle: ProgressiveDownloadHandle | undefined;
+    try {
+      const runner = createYtDlpRunner(
+        makeStubConfig(tmpRoot, `head -c 100 /dev/zero > "$OUT"\nexec sleep 5`),
+      );
+      handle = await runner.startProgressiveDownload!(
+        "dQw4w9WgXcQ",
+        "313",
+        path.join(tmpRoot, "abort.webm"),
+        { useAuth: false, mimeType: "video/webm", expectedSize: 1000, maxBytes: 10_000 },
+      );
+      const controller = new AbortController();
+      const waited = handle.waitForBytes(1000, controller.signal, 5_000);
+      const reason = new Error("Reader went away");
+      controller.abort(reason);
+      await expect(waited).rejects.toBe(reason);
+      await expect(handle.waitForBytes(1000, controller.signal, 5_000)).rejects.toBe(reason);
+      expect(handle.getStatus()).toBe("downloading");
+    } finally {
+      handle?.cancel("Test finished");
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   test("downloadFormat rejects an empty output file and leaves no files", async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-dl-empty-"));
     try {
