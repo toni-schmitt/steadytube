@@ -206,7 +206,9 @@ describe("search result parsing", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+});
 
+describe("search request validation", () => {
   test("a search query of 501 characters gets 400", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-search-query-cap-"));
     let app: ReturnType<typeof createApp> | undefined;
