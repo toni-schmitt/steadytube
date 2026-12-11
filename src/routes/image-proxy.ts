@@ -151,7 +151,6 @@ export class ImageProxyRoutes {
   ): Promise<{ value: CachedBinary; ttlMs: number; cache: boolean }> {
     let lastStatus = 404;
     let lastType = "image/jpeg";
-    let lastBytes = new Uint8Array(0);
 
     const maxProxyImageBytes = Math.max(
       this.config.thumbnails.maxEntryBytes,
@@ -181,10 +180,10 @@ export class ImageProxyRoutes {
       lastStatus = res.status;
       lastType = res.headers.get("content-type") || "image/jpeg";
       if (res.ok) {
-        lastBytes = await readBoundedResponseBytes(res, maxProxyImageBytes);
-        const shouldCache = lastBytes.byteLength <= this.config.thumbnails.maxEntryBytes;
+        const bytes = await readBoundedResponseBytes(res, maxProxyImageBytes);
+        const shouldCache = bytes.byteLength <= this.config.thumbnails.maxEntryBytes;
         return {
-          value: { status: 200, contentType: lastType, body: lastBytes },
+          value: { status: 200, contentType: lastType, body: bytes },
           ttlMs: this.config.thumbnails.cacheTtlSec * 1000,
           cache: shouldCache,
         };

@@ -66,7 +66,7 @@ function addCorsHeaders(res: Response, allowedOrigin: string | null): Response {
   }
 }
 
-export function normalizePathname(pathname: string): string {
+function normalizePathname(pathname: string): string {
   if (pathname.length > 1) {
     return pathname.replace(/\/+$/, "") || "/";
   }
@@ -255,7 +255,7 @@ function dispatchVideoRoute(
   if (captionsMatch) {
     const id = safeDecodeParam(captionsMatch[1]!);
     if (id === null) return Response.json({ error: "Malformed path parameter" }, { status: 400 });
-    return deps.videoRoutes.handleCaptions(id, url, origin, req.signal);
+    return deps.videoRoutes.handleCaptions(id, url, req.signal);
   }
 
   const storyboardsMatch = /^\/api\/v1\/storyboards\/([^/]+)$/.exec(pathname);
