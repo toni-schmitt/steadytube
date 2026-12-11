@@ -221,14 +221,22 @@ export async function buildResolvedFromEphemeralBuffer(
         expectedVideoExactClen,
         "video/mp4",
       );
-      const audioSlot = selectColdSlot(
-        audioFid,
-        "m4a",
-        audioSourceRev,
-        audioSourceXtags,
-        expectedAudioExactClen,
-        "audio/mp4",
-      );
+      // The `finally` below releases both claims, but it is not armed yet: release the video
+      // claim here if choosing the audio slot fails.
+      let audioSlot: ReturnType<typeof selectColdSlot>;
+      try {
+        audioSlot = selectColdSlot(
+          audioFid,
+          "m4a",
+          audioSourceRev,
+          audioSourceXtags,
+          expectedAudioExactClen,
+          "audio/mp4",
+        );
+      } catch (err) {
+        videoSlot.releaseClaim();
+        throw err;
+      }
 
       const videoStoreFormatId = videoSlot.storageFormatId;
       const videoPath = videoSlot.outPath;
@@ -269,7 +277,9 @@ export async function buildResolvedFromEphemeralBuffer(
           const videoDl = await downloadWithAuthFallback(deps, videoId, videoSelector, videoPath, {
             preferAuth: ytInfoUsedAuth,
             maxBytes: Math.min(maxCacheBytes, videoBudget),
-            onStagingBytes: (bytes) => deps.ephemeralStore.reserveBytes(videoReserveKey, bytes),
+            // reserveBytes replaces the key's amount: keep the up-front size until the file outgrows it
+            onStagingBytes: (bytes) =>
+              deps.ephemeralStore.reserveBytes(videoReserveKey, Math.max(expectedVideoBytes, bytes)),
           });
           downloadedVideo = true;
           if (deps.diskWork.isStopped()) throw new Error("Server shutting down");
@@ -372,7 +382,8 @@ export async function buildResolvedFromEphemeralBuffer(
           const audioDl = await downloadWithAuthFallback(deps, videoId, audioSelector, audioPath, {
             preferAuth: ytInfoUsedAuth,
             maxBytes: Math.min(maxCacheBytes, audioBudget),
-            onStagingBytes: (bytes) => deps.ephemeralStore.reserveBytes(audioReserveKey, bytes),
+            onStagingBytes: (bytes) =>
+              deps.ephemeralStore.reserveBytes(audioReserveKey, Math.max(expectedAudioBytes, bytes)),
           });
           downloadedAudio = true;
           if (deps.diskWork.isStopped()) throw new Error("Server shutting down");
@@ -596,20 +607,22 @@ export async function buildResolvedFromEphemeralBuffer(
         const payload = assembleInvidiousVideoPayload({
           videoId,
           origin,
-          title: ytInfo?.title || videoId,
-          description: ytInfo?.description || "",
+          title: ytInfo?.title || hints.title || videoId,
+          description: ytInfo?.description || hints.description || "",
           durationSec: resolvedDurationSec,
-          author: ytInfo?.channel || ytInfo?.uploader || "",
-          authorId: ytInfo?.channel_id || "",
-          viewCount: Number(ytInfo?.view_count) || 0,
-          likeCount: Number(ytInfo?.like_count) || 0,
-          published: parseUploadDateToUnixSec(ytInfo?.upload_date, ytInfo?.timestamp),
+          author: ytInfo?.channel || ytInfo?.uploader || hints.author || "",
+          authorId: ytInfo?.channel_id || hints.authorId || "",
+          viewCount: Number(ytInfo?.view_count) || hints.viewCount || 0,
+          likeCount: Number(ytInfo?.like_count) || hints.likeCount || 0,
+          published: ytInfo
+            ? parseUploadDateToUnixSec(ytInfo.upload_date, ytInfo.timestamp)
+            : (hints.published ?? Math.floor(Date.now() / 1000)),
           subCountText:
             hints.subCountText ||
             (ytInfo?.channel_follower_count ? formatCompactCount(ytInfo.channel_follower_count) : ""),
           genre: ytInfo?.categories?.[0] || hints.genre || "",
           isFamilyFriendly: (ytInfo?.age_limit ?? 0) < 18 && hints.isFamilyFriendly,
-          isListed: ytInfo?.availability !== "unlisted",
+          isListed: ytInfo ? ytInfo.availability !== "unlisted" : (hints.isListed ?? true),
           hints,
           adaptiveFormats,
           formatStreams: [],
