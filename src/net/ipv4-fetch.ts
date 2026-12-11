@@ -1,5 +1,6 @@
 import http from "node:http";
 import https from "node:https";
+import { getAbortError } from "./abort.ts";
 import { resolveIpv4, rotateIpv4OnError } from "./ipv4-dns.ts";
 import { createIpv4ResponseStream } from "./ipv4-response-stream.ts";
 
@@ -154,7 +155,6 @@ function raceDnsDeadline(
   lookup: Promise<string>,
   url: URL,
   options: { signal?: AbortSignal | null; timeoutMs: number; deadlineAt: number },
-  getAbortError: () => Error,
 ): { promise: Promise<string>; clear: () => void } {
   let dnsTimer: ReturnType<typeof setTimeout> | null = null;
   let onDnsAbort: (() => void) | null = null;
@@ -170,7 +170,7 @@ function raceDnsDeadline(
       );
       dnsTimer.unref?.();
       if (options.signal) {
-        onDnsAbort = () => reject(getAbortError());
+        onDnsAbort = () => reject(getAbortError(options.signal));
         options.signal.addEventListener("abort", onDnsAbort, { once: true });
       }
     }),
@@ -215,13 +215,8 @@ async function doSingleIpv4Request(
   const defaultPort = isHttps ? 443 : 80;
   const port = url.port ? Number(url.port) : defaultPort;
 
-  const getAbortError = () =>
-    options.signal?.reason instanceof Error
-      ? options.signal.reason
-      : new DOMException("The operation was aborted.", "AbortError");
-
   if (options.signal?.aborted) {
-    throw getAbortError();
+    throw getAbortError(options.signal);
   }
 
   // Enforce deadline and abort signal across DNS resolution as well as socket headers
@@ -232,7 +227,6 @@ async function doSingleIpv4Request(
     }),
     url,
     options,
-    getAbortError,
   );
   let ipv4: string;
   try {
@@ -263,7 +257,7 @@ async function doSingleIpv4Request(
         onBodyAbort();
         return;
       }
-      const abortErr = getAbortError();
+      const abortErr = getAbortError(options.signal);
       req.destroy(abortErr);
       if (!settled) {
         settled = true;
@@ -272,7 +266,7 @@ async function doSingleIpv4Request(
     };
 
     if (options.signal?.aborted) {
-      reject(getAbortError());
+      reject(getAbortError(options.signal));
       return;
     }
 
@@ -318,7 +312,7 @@ async function doSingleIpv4Request(
       }
       if (!settled) {
         settled = true;
-        reject(options.signal?.aborted ? getAbortError() : err);
+        reject(options.signal?.aborted ? getAbortError(options.signal) : err);
       }
     });
 
@@ -362,7 +356,6 @@ async function doSingleIpv4Request(
 
       const webStream = createIpv4ResponseStream(res, req, resHeaders, options, {
         onAbort,
-        getAbortError,
         setBodyAbort: (handler) => {
           onBodyAbort = handler;
         },

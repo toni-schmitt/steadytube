@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { getAbortError } from "../net/abort.ts";
 import type { EphemeralFileEntry } from "./ephemeral-store.ts";
 import { parseHttpRangeHeader, type ParsedByteRange } from "./http-range.ts";
 
@@ -129,12 +130,6 @@ function openBodyHandle(fd: number, signal: AbortSignal, release: () => void): B
   return handle;
 }
 
-function abortError(signal: AbortSignal): unknown {
-  return signal.reason instanceof Error
-    ? signal.reason
-    : new DOMException("The operation was aborted.", "AbortError");
-}
-
 export function serveFile(
   entry: EphemeralFileEntry,
   req: Request,
@@ -186,7 +181,7 @@ export function serveFile(
         handle.close();
         if (signal.aborted) {
           try {
-            controller.error(abortError(signal));
+            controller.error(getAbortError(signal));
           } catch {
             // Already closed
           }
@@ -347,7 +342,7 @@ export async function serveProgressive(
             handle.close();
             if (signal.aborted) {
               try {
-                controller.error(abortError(signal));
+                controller.error(getAbortError(signal));
               } catch {
                 // Already closed
               }
@@ -415,7 +410,7 @@ export async function serveProgressive(
       } catch (err) {
         handle.close();
         try {
-          controller.error(signal.aborted ? abortError(signal) : err);
+          controller.error(signal.aborted ? getAbortError(signal) : err);
         } catch {
           // Already closed
         }

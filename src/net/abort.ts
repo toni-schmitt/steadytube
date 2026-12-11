@@ -1,5 +1,6 @@
-export function getAbortError(signal: AbortSignal): Error {
-  return signal.reason instanceof Error
+/** The error an aborted signal stands for; without a signal or an Error reason, a fresh AbortError. */
+export function getAbortError(signal: AbortSignal | null | undefined): Error {
+  return signal?.reason instanceof Error
     ? signal.reason
     : new DOMException("The operation was aborted.", "AbortError");
 }

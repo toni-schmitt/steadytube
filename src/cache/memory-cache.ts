@@ -1,3 +1,5 @@
+import { getAbortError } from "../net/abort.ts";
+
 interface CacheEntry<V> {
   value: V;
   expiresAt: number;
@@ -236,11 +238,7 @@ export class Semaphore {
 
   private acquire(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) {
-      const reason =
-        signal.reason instanceof Error
-          ? signal.reason
-          : new DOMException("The operation was aborted.", "AbortError");
-      return Promise.reject(reason);
+      return Promise.reject(getAbortError(signal));
     }
     if (this.active < this.maxConcurrency) {
       this.active++;
@@ -268,11 +266,7 @@ export class Semaphore {
         if (idx !== -1) {
           this.queue.splice(idx, 1);
           cleanup();
-          const reason =
-            signal?.reason instanceof Error
-              ? signal.reason
-              : new DOMException("The operation was aborted.", "AbortError");
-          reject(reason);
+          reject(getAbortError(signal));
         }
       };
       this.queue.push(grant);
