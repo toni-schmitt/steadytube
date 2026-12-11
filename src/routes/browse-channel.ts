@@ -62,8 +62,8 @@ export class ChannelRoutes {
   // The identity per channel id or handle from the request path. With it, a channel search finds and
   // pages its session without looking the channel up, so a failing lookup cannot fail a page the
   // session can answer; getChannel() runs only to create or refresh a session. Same size and
-  // lifetime as the search sessions, and rewritten by the lookup before every session is created,
-  // so an entry outlives the sessions built on it.
+  // lifetime as the search sessions, but evicted and expired on its own: without an entry, a request
+  // looks the channel up before it reads its session.
   private readonly searchChannelIdentities = new TtlLruCache<string, ChannelIdentity>(100, 10 * 60 * 1000);
 
   constructor(
