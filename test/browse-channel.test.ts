@@ -132,6 +132,52 @@ describe("empty channel tabs", () => {
   });
 });
 
+describe("channel playlists tab", () => {
+  // A playlist as the channel's playlists tab lists it: a LockupView without a byline, so the
+  // mapped card takes the channel as its author.
+  function playlistLockup(playlistId: string) {
+    return {
+      type: "LockupView",
+      content_type: "PLAYLIST",
+      content_id: playlistId,
+      metadata: { title: { text: `Title of ${playlistId}` } },
+      content_image: { primary_thumbnail: { image: [], overlays: [{ badges: [{ text: "12 videos" }] }] } },
+    };
+  }
+
+  test("lists the channel's playlists with the channel as author and pages through them", async () => {
+    const { routes } = makeRoutes({
+      ...channelMeta,
+      getPlaylists: async () => ({
+        playlists: [playlistLockup("PLfirst")],
+        has_continuation: true,
+        getContinuation: async () => ({
+          playlists: [playlistLockup("PLsecond")],
+          has_continuation: true,
+          getContinuation: async () => ({ playlists: [playlistLockup("PLthird")], has_continuation: false }),
+        }),
+      }),
+    });
+    const tabUrl = `${origin}/api/v1/channels/${channelId}/playlists`;
+    const continueTab = (token: string) =>
+      routes.handleChannelTab(channelId, "playlists", new URL(`${tabUrl}?continuation=${encodeURIComponent(token)}`), origin);
+    const expectedCard = (playlistId: string) =>
+      expect.objectContaining({ type: "playlist", playlistId, title: `Title of ${playlistId}`, author: "Channel", authorId: channelId, videoCount: 12 });
+
+    const first = await routes.handleChannelTab(channelId, "playlists", new URL(tabUrl), origin);
+    const firstBody = (await first.json()) as any;
+    expect(first.status).toBe(200);
+    expect(firstBody).toEqual({ playlists: [expectedCard("PLfirst")], continuation: expect.any(String) });
+
+    const second = await continueTab(firstBody.continuation);
+    const secondBody = (await second.json()) as any;
+    expect([second.status, secondBody]).toEqual([200, { playlists: [expectedCard("PLsecond")], continuation: expect.any(String) }]);
+
+    const third = await continueTab(secondBody.continuation);
+    expect([third.status, await third.json()]).toEqual([200, { playlists: [expectedCard("PLthird")], continuation: null }]);
+  });
+});
+
 describe("GET /api/v1/channels/:id", () => {
   // The About tab arrives as ChannelAboutFullMetadata (Text fields) or, behind the header's
   // "more" link, as AboutChannel wrapping an AboutChannelView (plain strings).
