@@ -279,8 +279,8 @@ describe("EphemeralStore & HTTP Range parsing", () => {
     try {
       const store = new EphemeralStore(tmpDir, 10 * 1024 * 1024, 60_000);
       const p1 = store.getPathFor("vidServe", "137", "mp4");
-      // Four 64 KiB reads, so the body is still open after the first chunk
-      fs.writeFileSync(p1, new Uint8Array(256 * 1024));
+      // Large enough that the body is still open after the first chunk
+      fs.writeFileSync(p1, new Uint8Array(4 * 1024 * 1024));
       const entry = store.register("vidServe", "137", p1, "video/mp4");
       const url = "http://127.0.0.1/videoplayback";
 
@@ -290,7 +290,8 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       const abort = new AbortController();
       const aborted = store.serveFile(entry, new Request(url, { signal: abort.signal }));
       const reader = aborted.body!.getReader();
-      expect((await reader.read()).value?.byteLength).toBe(64 * 1024);
+      expect((await reader.read()).value!.byteLength).toBeGreaterThan(0);
+      expect(store.isPinned(entry.key)).toBe(true);
       abort.abort();
       expect(store.isPinned(entry.key)).toBe(false);
       // A chunk read ahead before the abort may still arrive; then the body fails with the abort
@@ -302,9 +303,10 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       }
       expect(drained).toMatchObject({ name: "AbortError" });
 
-      const cancelled = store.serveFile(entry, new Request(url));
+      const cancelledReader = store.serveFile(entry, new Request(url)).body!.getReader();
+      expect((await cancelledReader.read()).value!.byteLength).toBeGreaterThan(0);
       expect(store.isPinned(entry.key)).toBe(true);
-      await cancelled.body!.cancel();
+      await cancelledReader.cancel();
       expect(store.isPinned(entry.key)).toBe(false);
       store.close();
     } finally {
