@@ -49,6 +49,8 @@ describe("ipv4Fetch redirect deadline", () => {
       await expect(
         ipv4Fetch(`http://127.0.0.1:${port}/slow-1`, { timeoutMs: 300 }),
       ).rejects.toThrow(/timed out/);
+      // The first hop answered in time: the deadline ran out during the second.
+      expect(requested).toEqual(["/slow-1", "/slow-2"]);
 
       clearIpv4DnsCache();
       await expect(
