@@ -124,9 +124,13 @@ describe("EphemeralStore cache directory scan, lock and ownership", () => {
     try {
       expect(() => new EphemeralStore(tmpDir, 10_000, 60_000)).toThrow(refusal(tmpDir));
       const waiting = new EphemeralStore(tmpDir, 10_000, 60_000, undefined, { deferScan: true });
-      const startedAt = Date.now();
-      expect(() => waiting.acquireLock(300)).toThrow(refusal(tmpDir));
-      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(300);
+      try {
+        const startedAt = Date.now();
+        expect(() => waiting.acquireLock(300)).toThrow(refusal(tmpDir));
+        expect(Date.now() - startedAt).toBeGreaterThanOrEqual(300);
+      } finally {
+        waiting.close();
+      }
 
       holder.kill();
       await holder.exited;

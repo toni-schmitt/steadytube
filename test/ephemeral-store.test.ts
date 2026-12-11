@@ -28,14 +28,14 @@ describe("EphemeralStore & HTTP Range parsing", () => {
 
   test("rejects path traversal segments and enforces baseDir containment", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-ephem-path-"));
+    const store = new EphemeralStore(tmpDir, 2500, 60_000);
     try {
-      const store = new EphemeralStore(tmpDir, 2500, 60_000);
       expect(() => store.getPathFor("../../../etc", "137", "mp4")).toThrow();
       expect(() => store.getPathFor("..", "137", "mp4")).toThrow();
       const safe = store.getPathFor("abc123XYZ99", "140-drc", "m4a");
       expect(safe.startsWith(path.resolve(tmpDir) + path.sep)).toBe(true);
-      store.close();
     } finally {
+      store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -420,8 +420,8 @@ describe("EphemeralStore & HTTP Range parsing", () => {
 
   test("unpinned different-path register unlinks previous file and refuses re-registering a retired path", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-replace-"));
+    const store = new EphemeralStore(tmpDir, 50_000, 60_000);
     try {
-      const store = new EphemeralStore(tmpDir, 50_000, 60_000);
       const pMp4 = store.getPathFor("vidSwap", "137", "mp4");
       const pWebm = store.getPathFor("vidSwap", "137", "webm");
       fs.writeFileSync(pMp4, new Uint8Array(500).fill(1));
@@ -445,8 +445,8 @@ describe("EphemeralStore & HTTP Range parsing", () => {
 
       await res.arrayBuffer();
       expect(fs.existsSync(pWebm)).toBe(false);
-      store.close();
     } finally {
+      store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
