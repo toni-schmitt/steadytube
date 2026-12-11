@@ -30,11 +30,14 @@ describe("EphemeralStore & HTTP Range parsing", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-ephem-path-"));
     try {
       const store = new EphemeralStore(tmpDir, 2500, 60_000);
-      expect(() => store.getPathFor("../../../etc", "137", "mp4")).toThrow();
-      expect(() => store.getPathFor("..", "137", "mp4")).toThrow();
-      const safe = store.getPathFor("abc123XYZ99", "140-drc", "m4a");
-      expect(safe.startsWith(path.resolve(tmpDir) + path.sep)).toBe(true);
-      store.close();
+      try {
+        expect(() => store.getPathFor("../../../etc", "137", "mp4")).toThrow();
+        expect(() => store.getPathFor("..", "137", "mp4")).toThrow();
+        const safe = store.getPathFor("abc123XYZ99", "140-drc", "m4a");
+        expect(safe.startsWith(path.resolve(tmpDir) + path.sep)).toBe(true);
+      } finally {
+        store.close();
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -42,8 +45,9 @@ describe("EphemeralStore & HTTP Range parsing", () => {
 
   test("serves GET/HEAD 206 Partial Content and evicts old unpinned files past size cap", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-ephem-"));
+    let store: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 2500, 60_000);
+      store = new EphemeralStore(tmpDir, 2500, 60_000);
       const p1 = store.getPathFor("vid1", "137", "mp4");
       const content = new Uint8Array(1000);
       for (let i = 0; i < 1000; i++) content[i] = i % 256;
@@ -103,16 +107,17 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(fs.existsSync(p1)).toBe(true); // Pinned!
       expect(fs.existsSync(p2)).toBe(false); // Evicted LRU!
       expect(fs.existsSync(p3)).toBe(true);
-      store.close();
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("ref-counts concurrent pin() and unpin() calls safely", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-refpin-"));
+    let store: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 1500, 60_000);
+      store = new EphemeralStore(tmpDir, 1500, 60_000);
       const p1 = store.getPathFor("vid1", "137", "mp4");
       fs.writeFileSync(p1, new Uint8Array(1000));
       store.register("vid1", "137", p1, "video/mp4");
@@ -140,16 +145,17 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(fs.existsSync(p1)).toBe(false);
       expect(fs.existsSync(p2)).toBe(true);
       store.unpin(key2);
-      store.close();
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("reserveBytes accounts for concurrent reservations, evicts unpinned entries, and respects pins", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-resv-"));
+    let store: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 2000, 60_000);
+      store = new EphemeralStore(tmpDir, 2000, 60_000);
       const p1 = store.getPathFor("vid1", "137", "mp4");
       fs.writeFileSync(p1, new Uint8Array(1000));
       store.register("vid1", "137", p1, "video/mp4");
@@ -181,16 +187,17 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(fs.existsSync(p5)).toBe(true);
       store.unpin(store.makeKey("vid4", "137"));
       store.releaseReservation("vid3:137");
-      store.close();
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("reserveBytes runs cleanup only when the reservation does not fit", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-resv-fit-"));
+    let store: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 2000, 60_000);
+      store = new EphemeralStore(tmpDir, 2000, 60_000);
       const p1 = store.getPathFor("vid1", "137", "mp4");
       fs.writeFileSync(p1, new Uint8Array(1000));
       store.register("vid1", "137", p1, "video/mp4");
@@ -207,16 +214,17 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(cleanupSpy).toHaveBeenCalledTimes(1);
       expect(fs.existsSync(p1)).toBe(false);
       expect(store.getReservedBytes()).toBe(1500);
-      store.close();
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("reserveBytes retries a failed unlink even when the reservation fits", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-resv-retry-"));
+    let store: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 2000, 60_000);
+      store = new EphemeralStore(tmpDir, 2000, 60_000);
       const p1 = store.getPathFor("vidStuck", "137", "mp4");
       fs.writeFileSync(p1, new Uint8Array(1200));
       store.register("vidStuck", "137", p1, "video/mp4");
@@ -234,18 +242,20 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(store.reserveBytes("vid2:137", 600)).toBe(true);
       expect(fs.existsSync(p1)).toBe(false);
       expect(store.reserveBytes("vid2:137", 1000)).toBe(true);
-      store.close();
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("a failed metadata sidecar write is logged, keeps the entry and removes the previous sidecar", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-sidecar-fail-"));
+    let store: EphemeralStore | undefined;
+    let restarted: EphemeralStore | undefined;
     try {
       const warnings: string[] = [];
       const logger = { ...noopLogger, warn: (msg: string) => warnings.push(msg) };
-      const store = new EphemeralStore(tmpDir, 10_000, 60_000, logger);
+      store = new EphemeralStore(tmpDir, 10_000, 60_000, logger);
       const p1 = store.getPathFor("vid1", "137", "mp4");
       fs.writeFileSync(p1, new Uint8Array(100));
       store.register("vid1", "137", p1, "video/mp4", { rev: "old" });
@@ -266,18 +276,20 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       store.close();
 
       // After a restart the entry carries no identity instead of the previous file's revision
-      const restarted = new EphemeralStore(tmpDir, 10_000, 60_000);
+      restarted = new EphemeralStore(tmpDir, 10_000, 60_000);
       expect(restarted.get("vid1", "137")?.meta).toBeUndefined();
-      restarted.close();
     } finally {
+      restarted?.close();
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("serveFile answers 499 for an aborted request and releases its pin on abort or cancel mid-stream", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-serve-abort-"));
+    let store: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 10 * 1024 * 1024, 60_000);
+      store = new EphemeralStore(tmpDir, 10 * 1024 * 1024, 60_000);
       const p1 = store.getPathFor("vidServe", "137", "mp4");
       // Large enough that the body is still open after the first chunk
       fs.writeFileSync(p1, new Uint8Array(4 * 1024 * 1024));
@@ -308,16 +320,18 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(store.isPinned(entry.key)).toBe(true);
       await cancelledReader.cancel();
       expect(store.isPinned(entry.key)).toBe(false);
-      store.close();
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("makeKey matches sanitized filenames across restart scan and serveFile pins active streams", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-keynorm-"));
+    let store1: EphemeralStore | undefined;
+    let store2: EphemeralStore | undefined;
     try {
-      const store1 = new EphemeralStore(tmpDir, 1500, 60_000);
+      store1 = new EphemeralStore(tmpDir, 1500, 60_000);
       const p1 = store1.getPathFor("vidA", "251-en.4", "webm");
       fs.writeFileSync(p1, new Uint8Array(1000).fill(7));
       store1.register("vidA", "251-en.4", p1, "audio/webm", {
@@ -330,7 +344,7 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       store1.close();
 
       // Reopen store from disk: scanExistingFiles must recover normalized key and persisted sidecar metadata
-      const store2 = new EphemeralStore(tmpDir, 1500, 60_000);
+      store2 = new EphemeralStore(tmpDir, 1500, 60_000);
       expect(store2.hasExclusiveLock()).toBe(true);
       const recovered = store2.get("vidA", "251-en.4");
       expect(recovered).not.toBeNull();
@@ -361,16 +375,18 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(bytes.byteLength).toBe(500);
       // After stream completes, pin is released
       expect(store2.isPinned(recovered!.key)).toBe(false);
-      store2.close();
     } finally {
+      store2?.close();
+      store1?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("retires pinned entries on delete without dropping disk accounting or breaking active readers", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-retire-pin-"));
+    let store: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 200_000, 60_000);
+      store = new EphemeralStore(tmpDir, 200_000, 60_000);
       const p1 = store.getPathFor("vidRetire", "137", "mp4");
       const data = new Uint8Array(150_000).fill(0x42);
       fs.writeFileSync(p1, data);
@@ -399,8 +415,8 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(fs.existsSync(p1)).toBe(false);
       expect(store.reserveBytes("vidOther:137", 180_000)).toBe(true);
       store.releaseReservation("vidOther:137");
-      store.close();
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -409,30 +425,33 @@ describe("EphemeralStore & HTTP Range parsing", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-replace-"));
     try {
       const store = new EphemeralStore(tmpDir, 50_000, 60_000);
-      const pMp4 = store.getPathFor("vidSwap", "137", "mp4");
-      const pWebm = store.getPathFor("vidSwap", "137", "webm");
-      fs.writeFileSync(pMp4, new Uint8Array(500).fill(1));
-      store.register("vidSwap", "137", pMp4, "video/mp4", { layout: "0-9_10-19" });
-      expect(fs.existsSync(pMp4)).toBe(true);
-      expect(fs.existsSync(`${pMp4}.meta.json`)).toBe(true);
+      try {
+        const pMp4 = store.getPathFor("vidSwap", "137", "mp4");
+        const pWebm = store.getPathFor("vidSwap", "137", "webm");
+        fs.writeFileSync(pMp4, new Uint8Array(500).fill(1));
+        store.register("vidSwap", "137", pMp4, "video/mp4", { layout: "0-9_10-19" });
+        expect(fs.existsSync(pMp4)).toBe(true);
+        expect(fs.existsSync(`${pMp4}.meta.json`)).toBe(true);
 
-      // Replacing unpinned entry with a different path must unlink the previous file & sidecar
-      fs.writeFileSync(pWebm, new Uint8Array(600).fill(2));
-      const next = store.register("vidSwap", "137", pWebm, "video/webm", { layout: "0-19_20-29" });
-      expect(fs.existsSync(pMp4)).toBe(false);
-      expect(fs.existsSync(`${pMp4}.meta.json`)).toBe(false);
-      expect(fs.existsSync(pWebm)).toBe(true);
+        // Replacing unpinned entry with a different path must unlink the previous file & sidecar
+        fs.writeFileSync(pWebm, new Uint8Array(600).fill(2));
+        const next = store.register("vidSwap", "137", pWebm, "video/webm", { layout: "0-19_20-29" });
+        expect(fs.existsSync(pMp4)).toBe(false);
+        expect(fs.existsSync(`${pMp4}.meta.json`)).toBe(false);
+        expect(fs.existsSync(pWebm)).toBe(true);
 
-      // While pinned & retired via delete(), re-registering the retired path MUST throw
-      const res = store.serveFile(next, new Request("http://127.0.0.1/videoplayback"));
-      expect(res.status).toBe(200);
-      store.delete("vidSwap", "137");
-      expect(store.isRetired(next.key, pWebm)).toBe(true);
-      expect(() => store.register("vidSwap", "137", pWebm, "video/webm")).toThrow(/retired/i);
+        // While pinned & retired via delete(), re-registering the retired path MUST throw
+        const res = store.serveFile(next, new Request("http://127.0.0.1/videoplayback"));
+        expect(res.status).toBe(200);
+        store.delete("vidSwap", "137");
+        expect(store.isRetired(next.key, pWebm)).toBe(true);
+        expect(() => store.register("vidSwap", "137", pWebm, "video/webm")).toThrow(/retired/i);
 
-      await res.arrayBuffer();
-      expect(fs.existsSync(pWebm)).toBe(false);
-      store.close();
+        await res.arrayBuffer();
+        expect(fs.existsSync(pWebm)).toBe(false);
+      } finally {
+        store.close();
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -448,8 +467,9 @@ describe("EphemeralStore & HTTP Range parsing", () => {
     expect(parseHttpRangeHeader("bytes=-000000000000000000000", 1000)).toBe("unsatisfiable");
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-416-"));
+    let store: EphemeralStore | undefined;
     try {
-      const store = new EphemeralStore(tmpDir, 10_000, 60_000);
+      store = new EphemeralStore(tmpDir, 10_000, 60_000);
       const p1 = store.getPathFor("vid416", "137", "mp4");
       fs.writeFileSync(p1, new Uint8Array(100).fill(3));
       const entry = store.register("vid416", "137", p1, "video/mp4");
@@ -485,8 +505,8 @@ describe("EphemeralStore & HTTP Range parsing", () => {
       expect(lzRes.status).toBe(206);
       expect(lzRes.headers.get("content-range")).toBe("bytes 99-99/100");
       expect((await lzRes.arrayBuffer()).byteLength).toBe(1);
-      store.close();
     } finally {
+      store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

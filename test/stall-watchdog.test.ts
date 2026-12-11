@@ -90,6 +90,7 @@ describe("withStallWatchdog & client-abort isolation", () => {
 
   test("client abort mid-body in /videoplayback does NOT mark target stale or trigger recovery", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-abort-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const mp4Bytes = makeMp4StreamBytes();
       let extractCalls = 0;
@@ -148,7 +149,7 @@ describe("withStallWatchdog & client-abort isolation", () => {
         });
       };
 
-      const app = createApp(makeTestConfig(tmpDir, { streamStallTimeoutMs: 250 }), {
+      app = createApp(makeTestConfig(tmpDir, { streamStallTimeoutMs: 250 }), {
         logger: noopLogger,
         ytDlp: mockYtDlp,
         innertube: makeMockInnertube(),
@@ -184,9 +185,8 @@ describe("withStallWatchdog & client-abort isolation", () => {
       expect(app.resolver.getMetrics().midPlaybackRecoveries).toBe(0);
       expect(extractCalls).toBe(1);
       expect(downloadCalls).toBe(0);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
