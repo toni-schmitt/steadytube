@@ -62,10 +62,12 @@ describe("RSS feed proxy", () => {
         new Request("http://127.0.0.1:8787/vi/bad_id/evil.exe"),
       );
       expect(badThumb.status).toBe(400);
+      // Encoded, so that URL parsing keeps the traversal and the request reaches the thumbnail route.
       const traversalThumb = await app.fetch(
-        new Request("http://127.0.0.1:8787/vi/../../etc/passwd"),
+        new Request("http://127.0.0.1:8787/vi/dQw4w9WgXcQ/..%2F..%2F..%2Fetc%2Fpasswd.jpg"),
       );
-      expect(traversalThumb.status).toBe(404);
+      expect(traversalThumb.status).toBe(400);
+      expect(await traversalThumb.json()).toEqual({ error: "Invalid thumbnail path" });
 
       app.stop();
     } finally {
