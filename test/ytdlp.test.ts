@@ -150,4 +150,25 @@ describe("ytdlp arg builder & error classifier", () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  test("resolves a bare profile name through profiles.ini when a file of that name is in the working directory", () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-ff-cwd-"));
+    const previousCwd = process.cwd();
+    try {
+      fs.writeFileSync(
+        path.join(tmpRoot, "profiles.ini"),
+        ["[Profile0]", "Name=yt-fallback", "IsRelative=1", "Path=Profiles/abcd1234.yt-fallback"].join(
+          "\n",
+        ),
+      );
+      fs.writeFileSync(path.join(tmpRoot, "yt-fallback"), "");
+      process.chdir(tmpRoot);
+      expect(resolveFirefoxProfileFromIni("yt-fallback", [tmpRoot])).toBe(
+        path.join(tmpRoot, "Profiles/abcd1234.yt-fallback"),
+      );
+    } finally {
+      process.chdir(previousCwd);
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

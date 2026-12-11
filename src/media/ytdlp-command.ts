@@ -204,9 +204,10 @@ export function resolveFirefoxProfileFromIni(
   const trimmed = profileSpec.trim();
   if (!trimmed) return trimmed;
 
-  // Already an explicit path
+  // Already an explicit path. A bare name is not checked against the working directory: yt-dlp
+  // reads a name without a slash as a profile directory under its own Firefox root.
   const expanded = trimmed.startsWith("~/") ? path.join(os.homedir(), trimmed.slice(2)) : trimmed;
-  if (expanded.includes("/") || fs.existsSync(expanded)) {
+  if (expanded.includes("/")) {
     return expanded;
   }
 
