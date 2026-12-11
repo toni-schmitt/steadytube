@@ -55,6 +55,38 @@ describe("startServer", () => {
     ]);
   });
 
+  test("lifts the idle timeout before the video route starts its upstream work", async () => {
+    const events: string[] = [];
+    const innertube = makeMockInnertube(ROUTER_INNERTUBE_OPTIONS);
+    const running = startServer(serverConfig(0), {
+      ...overrides,
+      innertube: {
+        ...innertube,
+        getClient: () => {
+          events.push("innertube");
+          return innertube.getClient();
+        },
+      } as typeof innertube,
+      ytDlp: {
+        ...overrides.ytDlp,
+        async extractVideoInfo(): Promise<never> {
+          events.push("yt-dlp");
+          throw new Error("unavailable in this test");
+        },
+      },
+    });
+    cleanup.push(() => running.stop());
+    spyOn(running.server, "timeout").mockImplementation(() => {
+      events.push("timeout");
+    });
+
+    await (await fetch(`http://127.0.0.1:${running.server.port}/api/v1/videos/dQw4w9WgXcQ`)).arrayBuffer();
+
+    // Lifted after the handler, the timeout would come too late for a silent cold download.
+    expect(events[0]).toBe("timeout");
+    expect(events.length).toBeGreaterThan(1);
+  });
+
   test("initialises the cache only after the port is bound", () => {
     const occupant = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("busy") });
     cleanup.push(() => occupant.stop(true));
