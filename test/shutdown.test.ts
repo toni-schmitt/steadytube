@@ -11,15 +11,22 @@ describe("shutdown", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-stop-startup-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
-      const { state, deps } = makeFakeVideoSource();
+      const { state, webmFixture, deps } = makeFakeVideoSource();
       app = createApp(makeTestConfig(tmpDir, { authEnabled: false }), deps);
 
       const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/abc123XYZ99"));
       const vidJson = (await vidRes.json()) as any;
       const playUrl137 = vidJson.adaptiveFormats.find((f: any) => f.itag === "137").url as string;
+      const playUrl251 = vidJson.adaptiveFormats.find((f: any) => f.itag === "251").url as string;
 
-      // An upstream 403 sends the request to a progressive Tier 3 download.
+      // An upstream 403 sends the request to a progressive Tier 3 download. The cache already
+      // holds a buffered copy of another format, the WebM audio, which recovery has to pass over;
+      // it is registered as video/webm and served once, as a restart scan and a first play leave it.
       state.failUpstream = true;
+      const audioPath = app.ephemeralStore.getPathFor("abc123XYZ99", "251", "webm");
+      fs.writeFileSync(audioPath, webmFixture.bytes);
+      app.ephemeralStore.register("abc123XYZ99", "251", audioPath, "video/webm");
+      await app.fetch(new Request(playUrl251, { headers: { Range: "bytes=0-99" } }));
 
       const startupDone = new Promise<void>((resolve) => {
         state.releaseStartup = resolve;
