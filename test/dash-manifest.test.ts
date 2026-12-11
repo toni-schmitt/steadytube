@@ -242,4 +242,33 @@ describe("DASH manifest and playback URL builders", () => {
     expect(sets[1]![2]).toContain('<Role schemeIdUri="urn:mpeg:dash:role:2011" value="dub"/>');
     expect(sets[1]![2]).toContain("fid=140-fr");
   });
+
+  test("buildStaticDashMpdXml escapes BaseURL, gives each video MIME type its own AdaptationSet and omits missing codec and size", () => {
+    const video = (itag: string, type: string, size?: string) => ({
+      index: "741-1500",
+      init: "0-740",
+      bitrate: "1000000",
+      url: `http://127.0.0.1:8787/videoplayback?v=abc&itag=${itag}`,
+      itag,
+      type,
+      clen: "5000000",
+      lmt: "0",
+      projectionType: "RECTANGULAR",
+      container: type.includes("webm") ? "webm" : "mp4",
+      encoding: "",
+      ...(size ? { size } : {}),
+    });
+    const xml = buildStaticDashMpdXml(60, [
+      video("137", 'video/mp4; codecs="avc1.640028"', "1920x1080"),
+      video("248", 'video/webm; codecs="vp9"', "1920x1080"),
+      video("136", "video/mp4"),
+    ]);
+
+    expect(xml).toContain("<BaseURL>http://127.0.0.1:8787/videoplayback?v=abc&amp;itag=137</BaseURL>");
+    expect([...xml.matchAll(/<AdaptationSet [^>]*mimeType="([^"]+)"/g)].map((m) => m[1])).toEqual([
+      "video/mp4",
+      "video/webm",
+    ]);
+    expect(xml).toContain('<Representation id="136-1" codecs="" bandwidth="1000000"><BaseURL>');
+  });
 });
