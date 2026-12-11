@@ -181,9 +181,4 @@ export class AnonymousInnertubeProvider {
 
     return this.creating;
   }
-
-  reset(): void {
-    this.instance = null;
-    this.createdAt = 0;
-  }
 }
