@@ -64,6 +64,8 @@ describe("yt-dlp download subprocesses", () => {
     }
   });
 
+  // maxBytes equals the expected size when the shared budget has no room beyond it, so these
+  // oversizes exceed both limits
   test("startProgressiveDownload fails with SizeMismatchError when a poll sees more bytes than expected", async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-over-expected-"));
     try {
@@ -74,10 +76,26 @@ describe("yt-dlp download subprocesses", () => {
         "dQw4w9WgXcQ",
         "313",
         path.join(tmpRoot, "over-expected.webm"),
-        { useAuth: false, mimeType: "video/webm", expectedSize: 1000, maxBytes: 10_000 },
+        { useAuth: false, mimeType: "video/webm", expectedSize: 1000, maxBytes: 1000 },
       );
       await expect(handle.done).rejects.toMatchObject({ name: "SizeMismatchError" });
       expect(handle.getStatus()).toBe("failed");
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("startProgressiveDownload fails with SizeMismatchError when yt-dlp exits with more bytes than expected", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-long-exit-"));
+    try {
+      const runner = createYtDlpRunner(makeStubConfig(tmpRoot, `head -c 1500 /dev/zero > "$OUT"`));
+      const handle = await runner.startProgressiveDownload!(
+        "dQw4w9WgXcQ",
+        "313",
+        path.join(tmpRoot, "long-exit.webm"),
+        { useAuth: false, mimeType: "video/webm", expectedSize: 1000, maxBytes: 1000 },
+      );
+      await expect(handle.done).rejects.toMatchObject({ name: "SizeMismatchError" });
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

@@ -164,8 +164,8 @@ export async function startProgressiveDownload(
   pollTimer = setInterval(() => {
     if (status !== "downloading") return;
     const now = Date.now();
-    // Readers see the new size only after every check below passed, so a tick that fails the
-    // download never wakes a waiter or exposes bytes past a limit
+    // The new size is published only after every check below passed, so a tick that fails the
+    // download never wakes a waiter or advertises bytes past a limit
     let fileSize = availableBytes;
     try {
       fileSize = fs.statSync(stagingFile).size;
@@ -183,6 +183,18 @@ export async function startProgressiveDownload(
         return;
       }
       // File not yet created
+    }
+
+    // Ahead of the budget checks: the resolver drops the cached record only for a
+    // SizeMismatchError, and an oversize also exceeds maxBytes when the shared budget had no room
+    // beyond the expected size
+    if (opts.expectedSize > 0 && fileSize > opts.expectedSize) {
+      const mismatchErr = new Error(
+        `Tier 3 progressive download exceeded expected size (${fileSize} > ${opts.expectedSize})`,
+      );
+      mismatchErr.name = "SizeMismatchError";
+      terminateProc(mismatchErr);
+      return;
     }
 
     const dirBytes = getDirectoryBytes(stagingDir);
@@ -205,14 +217,6 @@ export async function startProgressiveDownload(
         terminateProc(budgetErr);
         return;
       }
-    }
-    if (opts.expectedSize > 0 && fileSize > opts.expectedSize) {
-      const mismatchErr = new Error(
-        `Tier 3 progressive download exceeded expected size (${fileSize} > ${opts.expectedSize})`,
-      );
-      mismatchErr.name = "SizeMismatchError";
-      terminateProc(mismatchErr);
-      return;
     }
     const grew = fileSize > availableBytes;
     if (grew) lastProgressAt = now;
@@ -283,6 +287,14 @@ export async function startProgressiveDownload(
       if (finalSize <= 0) {
         throw new Error("Tier 3 progressive download produced empty file");
       }
+      // Ahead of the budget checks, for the same reason as in the poll
+      if (opts.expectedSize > 0 && finalSize !== opts.expectedSize) {
+        const mismatchErr = new Error(
+          `Tier 3 progressive download size mismatch (expected ${opts.expectedSize}, got ${finalSize})`,
+        );
+        mismatchErr.name = "SizeMismatchError";
+        throw mismatchErr;
+      }
       if (opts.maxBytes > 0 && totalStagedBytes > opts.maxBytes) {
         const budgetErr = new Error(
           `Tier 3 progressive download exceeded maxCacheBytes (${totalStagedBytes} > ${opts.maxBytes})`,
@@ -296,13 +308,6 @@ export async function startProgressiveDownload(
         );
         budgetErr.name = "BudgetExceededError";
         throw budgetErr;
-      }
-      if (opts.expectedSize > 0 && finalSize !== opts.expectedSize) {
-        const mismatchErr = new Error(
-          `Tier 3 progressive download size mismatch (expected ${opts.expectedSize}, got ${finalSize})`,
-        );
-        mismatchErr.name = "SizeMismatchError";
-        throw mismatchErr;
       }
 
       fs.renameSync(stagingFile, outputPath);
