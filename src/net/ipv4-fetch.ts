@@ -366,6 +366,40 @@ async function doSingleIpv4Request(
   });
 }
 
+interface HopRequest {
+  url: URL;
+  method: string;
+  headers: Headers;
+  bodyBuf: Buffer | null;
+}
+
+/**
+ * The request for the next hop of a followed redirect (`response.location` must be set).
+ * It works on a copy of the headers and leaves `current` unchanged.
+ */
+function nextRedirectHop(
+  response: { status: number; location: string | null },
+  current: HopRequest,
+  policy: { httpsOnly?: boolean; allowedHost?: (hostname: string) => boolean },
+): HopRequest {
+  const nextUrl = new URL(response.location!, current.url);
+  validateUrlPolicy(nextUrl, policy);
+  const headers = new Headers(current.headers);
+  if (nextUrl.origin !== current.url.origin) {
+    headers.delete("authorization");
+    headers.delete("cookie");
+  }
+  if (
+    (response.status === 303 && current.method !== "HEAD") ||
+    ((response.status === 301 || response.status === 302) && current.method === "POST")
+  ) {
+    headers.delete("content-length");
+    headers.delete("content-type");
+    return { url: nextUrl, method: "GET", headers, bodyBuf: null };
+  }
+  return { url: nextUrl, method: current.method, headers, bodyBuf: current.bodyBuf };
+}
+
 export async function ipv4Fetch(
   input: string | URL | Request,
   init: Ipv4FetchOptions = {},
@@ -386,7 +420,7 @@ export async function ipv4Fetch(
 
   // Per Fetch spec, explicit `init.headers` replaces `input.headers` rather than merging on top
   // (preventing deleted headers such as stripped `Cookie` from resurfacing via `input.headers`).
-  const headers = new Headers(
+  let headers = new Headers(
     init.headers !== undefined ? init.headers : isRequest ? input.headers : undefined,
   );
 
@@ -425,22 +459,11 @@ export async function ipv4Fetch(
       if (redirects === MAX_REDIRECTS) {
         throw new Error(`Too many redirects (>${MAX_REDIRECTS}) fetching ${currentUrl.toString()}`);
       }
-      const nextUrl = new URL(result.location!, currentUrl);
-      validateUrlPolicy(nextUrl, { httpsOnly, allowedHost });
-      if (nextUrl.origin !== currentUrl.origin) {
-        headers.delete("authorization");
-        headers.delete("cookie");
-      }
-      if (
-        (result.status === 303 && method !== "HEAD") ||
-        ((result.status === 301 || result.status === 302) && method === "POST")
-      ) {
-        method = "GET";
-        bodyBuf = null;
-        headers.delete("content-length");
-        headers.delete("content-type");
-      }
-      currentUrl = nextUrl;
+      ({ url: currentUrl, method, headers, bodyBuf } = nextRedirectHop(
+        result,
+        { url: currentUrl, method, headers, bodyBuf },
+        { httpsOnly, allowedHost },
+      ));
       continue;
     }
 
