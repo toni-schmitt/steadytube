@@ -143,8 +143,9 @@ export class SizeMismatchError extends Error {
 }
 
 /**
- * Thrown when a progressive download is cancelled because no reader touched it for the idle
- * timeout. The resolver restores the remote target without a Tier 3 cooldown: nothing failed.
+ * Thrown when a progressive download is cancelled because it had no active reader and no touch
+ * for the idle timeout. The resolver restores the remote target without a Tier 3 cooldown:
+ * nothing failed.
  */
 export class IdleCancelledError extends Error {
   constructor(message: string) {
