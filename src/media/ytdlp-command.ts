@@ -117,16 +117,31 @@ export class YtDlpError extends Error {
     super(message);
     this.name = "YtDlpError";
   }
+}
 
-  get shouldEscalateToAuth(): boolean {
-    return (
-      this.kind === "bot_check" ||
-      this.kind === "members_only" ||
-      this.kind === "auth_required" ||
-      this.kind === "age_restricted" ||
-      this.kind === "rate_limited"
-    );
+/**
+ * Thrown when a download or remux outgrows its byte limit or the shared disk budget. Callers do
+ * not retry on it: another attempt writes the same bytes.
+ */
+export class BudgetExceededError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BudgetExceededError";
   }
+}
+
+export function createRunnerStoppedError(): YtDlpError {
+  return new YtDlpError("yt-dlp runner stopped", "unknown", "", null);
+}
+
+/** Maps a failed yt-dlp run to an error named after the last stderr line and classified by stderr. */
+export function createYtDlpExitError(stderr: string, exitCode: number, fallbackMessage: string): YtDlpError {
+  return new YtDlpError(
+    stderr.trim().split("\n").pop() || fallbackMessage,
+    classifyYtDlpError(stderr),
+    stderr,
+    exitCode,
+  );
 }
 
 export function isMembersOnlyOrPaywalledMessage(text: string): boolean {
@@ -299,4 +314,28 @@ export function buildYtDlpBaseArgs(config: AppConfig, opts: YtDlpArgOptions): st
   }
 
   return args;
+}
+
+/** Arguments for downloading one format of a video to `outputFile`. */
+export function buildYtDlpDownloadArgs(
+  config: AppConfig,
+  opts: { useAuth: boolean; bgutilAvailable: boolean; selector: string; outputFile: string; watchUrl: string },
+): string[] {
+  return buildYtDlpBaseArgs(config, {
+    useAuth: opts.useAuth,
+    bgutilAvailable: opts.bgutilAvailable,
+    extraArgs: [
+      "-f",
+      opts.selector,
+      "--fixup",
+      "never", // Keep exact untouched DASH bytes so Shaka sidx/Cues byte offsets match 1:1
+      "--no-part",
+      "--no-continue",
+      "--force-overwrites",
+      "-o",
+      opts.outputFile,
+      "--",
+      opts.watchUrl,
+    ],
+  });
 }

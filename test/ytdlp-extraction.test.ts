@@ -195,7 +195,6 @@ printf '{"id":"dQw4w9WgXcQ","formats":[{"format_id":"137"'
         expect(waitErr).toBeInstanceOf(YtDlpError);
         expect((waitErr as YtDlpError).kind).toBe("timeout");
         expect((waitErr as YtDlpError).message).toContain("Semaphore acquire timed out");
-        expect((waitErr as YtDlpError).shouldEscalateToAuth).toBe(false);
       } finally {
         runner.stop?.();
         await runner.awaitShutdown?.(1000);
@@ -234,7 +233,6 @@ printf '{"id":"dQw4w9WgXcQ","formats":[{"format_id":"137"'
         expect(fullErr).toBeInstanceOf(YtDlpError);
         expect((fullErr as YtDlpError).kind).toBe("timeout");
         expect((fullErr as YtDlpError).message).toContain("Semaphore queue full");
-        expect((fullErr as YtDlpError).shouldEscalateToAuth).toBe(false);
 
         runner.stop?.();
         await runner.awaitShutdown?.(1000);

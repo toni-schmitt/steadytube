@@ -24,7 +24,12 @@ import {
   type Tier3Write,
 } from "./recovery-tier3-writes.ts";
 import { parseRangeBounds, type StreamTarget, type StreamTargetRemote } from "./stream-target.ts";
-import { type ProgressiveDownloadHandle, YtDlpError, type YtDlpRunner } from "./ytdlp.ts";
+import {
+  BudgetExceededError,
+  type ProgressiveDownloadHandle,
+  YtDlpError,
+  type YtDlpRunner,
+} from "./ytdlp.ts";
 
 export function createTier3RecoveryState(): Tier3RecoveryState {
   return {
@@ -221,8 +226,7 @@ export async function runTier3Phase(
         } catch (firstErr) {
           const isLayoutErr =
             firstErr instanceof Error && firstErr.name === "LayoutMismatchError";
-          const isBudgetErr =
-            firstErr instanceof Error && firstErr.name === "BudgetExceededError";
+          const isBudgetErr = firstErr instanceof BudgetExceededError;
           const isTimeoutErr = firstErr instanceof YtDlpError && firstErr.kind === "timeout";
           if (
             deps.diskWork.isStopped() ||
@@ -331,8 +335,7 @@ export async function runTier3Phase(
             onStagingBytes,
           });
         } catch (firstErr) {
-          const isBudgetErr =
-            firstErr instanceof Error && firstErr.name === "BudgetExceededError";
+          const isBudgetErr = firstErr instanceof BudgetExceededError;
           const isTimeoutErr = firstErr instanceof YtDlpError && firstErr.kind === "timeout";
           if (deps.diskWork.isStopped() || isBudgetErr || isTimeoutErr || !fallbackAttempt) {
             throw firstErr;

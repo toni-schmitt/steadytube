@@ -7,9 +7,12 @@ import { ipv4Fetch } from "../net/ipv4-fetch.ts";
 import { spawnProcessGroup } from "./process-group.ts";
 import {
   assertSafeFormatSelector,
+  BudgetExceededError,
   buildWatchUrl,
   buildYtDlpBaseArgs,
-  classifyYtDlpError,
+  buildYtDlpDownloadArgs,
+  createRunnerStoppedError,
+  createYtDlpExitError,
   YtDlpError,
   type YtDlpVideoInfo,
 } from "./ytdlp-command.ts";
@@ -34,6 +37,7 @@ export {
 export {
   assertSafeFormatSelector,
   assertValidVideoId,
+  BudgetExceededError,
   buildWatchUrl,
   buildYtDlpBaseArgs,
   classifyYtDlpError,
@@ -172,7 +176,7 @@ async function spawnYtDlp(
   },
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   if (ctx.stopped) {
-    throw new YtDlpError("yt-dlp runner stopped", "unknown", "", null);
+    throw createRunnerStoppedError();
   }
 
   const cmd = [ctx.config.binaries.ytDlp, ...args];
@@ -213,21 +217,17 @@ async function spawnYtDlp(
     sizePollTimer = setInterval(() => {
       const dirBytes = getDirectoryBytes(monitor.stagingDir);
       if (monitor.maxBytes && monitor.maxBytes > 0 && dirBytes > monitor.maxBytes) {
-        const budgetErr = new Error(
-          `Tier 3 download exceeded maxCacheBytes (${dirBytes} > ${monitor.maxBytes})`,
+        killProc(
+          new BudgetExceededError(`Tier 3 download exceeded maxCacheBytes (${dirBytes} > ${monitor.maxBytes})`),
         );
-        budgetErr.name = "BudgetExceededError";
-        killProc(budgetErr);
         return;
       }
       if (dirBytes > highWater && monitor.onStagingBytes) {
         highWater = dirBytes;
         if (!monitor.onStagingBytes(dirBytes)) {
-          const budgetErr = new Error(
-            `Tier 3 download exceeded shared ephemeral disk budget (${dirBytes} bytes)`,
+          killProc(
+            new BudgetExceededError(`Tier 3 download exceeded shared ephemeral disk budget (${dirBytes} bytes)`),
           );
-          budgetErr.name = "BudgetExceededError";
-          killProc(budgetErr);
         }
       }
     }, 100);
@@ -263,8 +263,6 @@ async function spawnYtDlp(
 
     return { stdout, stderr, exitCode };
   } catch (err) {
-    clearTimeout(timer);
-    if (sizePollTimer) clearInterval(sizePollTimer);
     proc.killGroupSync();
     if (err instanceof YtDlpError) throw err;
     if (abortedReason && err === abortedReason) throw err;
@@ -306,7 +304,7 @@ export function createYtDlpRunner(
     stop(): void {
       ctx.stopped = true;
       if (!ctx.stopController.signal.aborted) {
-        ctx.stopController.abort(new YtDlpError("yt-dlp runner stopped", "unknown", "", null));
+        ctx.stopController.abort(createRunnerStoppedError());
       }
       for (const job of [...ctx.activeJobs]) {
         job.killSync();
@@ -321,7 +319,7 @@ export function createYtDlpRunner(
 
     async extractVideoInfo(videoId: string, opts: { useAuth: boolean }): Promise<YtDlpVideoInfo> {
       if (ctx.stopped) {
-        throw new YtDlpError("yt-dlp runner stopped", "unknown", "", null);
+        throw createRunnerStoppedError();
       }
       const watchUrl = buildWatchUrl(videoId);
       let release: () => void;
@@ -333,7 +331,7 @@ export function createYtDlpRunner(
       } catch (err) {
         if (err instanceof YtDlpError) throw err;
         if (ctx.stopped || ctx.stopController.signal.aborted) {
-          throw new YtDlpError("yt-dlp runner stopped", "unknown", "", null);
+          throw createRunnerStoppedError();
         }
         throw new YtDlpError(
           `yt-dlp extraction queue busy: ${err instanceof Error ? err.message : String(err)}`,
@@ -344,11 +342,11 @@ export function createYtDlpRunner(
       }
       try {
         if (ctx.stopped) {
-          throw new YtDlpError("yt-dlp runner stopped", "unknown", "", null);
+          throw createRunnerStoppedError();
         }
         const bgutilAvailable = await isBgutilAvailable(ctx);
         if (ctx.stopped) {
-          throw new YtDlpError("yt-dlp runner stopped", "unknown", "", null);
+          throw createRunnerStoppedError();
         }
         const args = buildYtDlpBaseArgs(ctx.config, {
           useAuth: opts.useAuth,
@@ -365,21 +363,16 @@ export function createYtDlpRunner(
         const elapsedMs = Date.now() - startMs;
 
         if (exitCode !== 0 || !stdout.trim()) {
-          const kind = classifyYtDlpError(stderr);
+          const exitErr = createYtDlpExitError(stderr, exitCode, `yt-dlp exited with code ${exitCode}`);
           ctx.logger.warn("yt-dlp extraction failed", {
             videoId,
             useAuth: opts.useAuth,
             exitCode,
-            kind,
+            kind: exitErr.kind,
             elapsedMs,
             stderr: stderr.slice(0, 400),
           });
-          throw new YtDlpError(
-            stderr.trim().split("\n").pop() || `yt-dlp exited with code ${exitCode}`,
-            kind,
-            stderr,
-            exitCode,
-          );
+          throw exitErr;
         }
 
         let parsed: YtDlpVideoInfo;
@@ -421,33 +414,23 @@ export function createYtDlpRunner(
       opts: DownloadFormatOptions,
     ): Promise<string> {
       if (ctx.stopped) {
-        throw new YtDlpError("yt-dlp runner stopped", "unknown", "", null);
+        throw createRunnerStoppedError();
       }
       const watchUrl = buildWatchUrl(videoId);
       const safeSelector = assertSafeFormatSelector(formatSelector);
       const bgutilAvailable = await isBgutilAvailable(ctx);
       if (ctx.stopped) {
-        throw new YtDlpError("yt-dlp runner stopped", "unknown", "", null);
+        throw createRunnerStoppedError();
       }
       const { stagingDir, stagingFile } = createStagingLocation(ctx, outputPath);
 
       try {
-        const args = buildYtDlpBaseArgs(ctx.config, {
+        const args = buildYtDlpDownloadArgs(ctx.config, {
           useAuth: opts.useAuth,
           bgutilAvailable,
-          extraArgs: [
-            "-f",
-            safeSelector,
-            "--fixup",
-            "never", // Keep exact untouched DASH bytes so Shaka sidx/Cues byte offsets match 1:1
-            "--no-part",
-            "--no-continue",
-            "--force-overwrites",
-            "-o",
-            stagingFile,
-            "--",
-            watchUrl,
-          ],
+          selector: safeSelector,
+          outputFile: stagingFile,
+          watchUrl,
         });
 
         const timeoutMs = opts.timeoutMs ?? 180_000;
@@ -461,31 +444,21 @@ export function createYtDlpRunner(
         const elapsedMs = Date.now() - startMs;
 
         if (exitCode !== 0 || !fs.existsSync(stagingFile)) {
-          const kind = classifyYtDlpError(stderr);
-          throw new YtDlpError(
-            stderr.trim().split("\n").pop() || `yt-dlp download exited with code ${exitCode}`,
-            kind,
-            stderr,
-            exitCode,
-          );
+          throw createYtDlpExitError(stderr, exitCode, `yt-dlp download exited with code ${exitCode}`);
         }
 
         const finalSize = fs.statSync(stagingFile).size;
         const totalStagedBytes = Math.max(finalSize, getDirectoryBytes(stagingDir));
         if (opts.maxBytes && opts.maxBytes > 0 && totalStagedBytes > opts.maxBytes) {
-          const budgetErr = new Error(
+          throw new BudgetExceededError(
             `Tier 3 download exceeded maxCacheBytes (${totalStagedBytes} > ${opts.maxBytes})`,
           );
-          budgetErr.name = "BudgetExceededError";
-          throw budgetErr;
         }
         // Final shared accounting check against full staging dir (media + any sidecars) before rename
         if (opts.onStagingBytes && !opts.onStagingBytes(totalStagedBytes)) {
-          const budgetErr = new Error(
+          throw new BudgetExceededError(
             `Tier 3 download exceeded shared ephemeral disk budget (${totalStagedBytes} bytes)`,
           );
-          budgetErr.name = "BudgetExceededError";
-          throw budgetErr;
         }
         // After the budget checks, so a budget overrun still reports BudgetExceededError, on which
         // callers do not retry

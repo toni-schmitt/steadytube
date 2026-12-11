@@ -6,9 +6,11 @@ import { getAbortError } from "../net/abort.ts";
 import { spawnProcessGroup, type ProcessGroupHandle } from "./process-group.ts";
 import {
   assertSafeFormatSelector,
+  BudgetExceededError,
   buildWatchUrl,
-  buildYtDlpBaseArgs,
-  classifyYtDlpError,
+  buildYtDlpDownloadArgs,
+  createRunnerStoppedError,
+  createYtDlpExitError,
   YtDlpError,
 } from "./ytdlp-command.ts";
 import {
@@ -59,38 +61,28 @@ export async function startProgressiveDownload(
   opts: ProgressiveDownloadOptions,
 ): Promise<ProgressiveDownloadHandle> {
   if (ctx.stopped) {
-    throw new YtDlpError("yt-dlp runner stopped", "unknown", "", null);
+    throw createRunnerStoppedError();
   }
   const watchUrl = buildWatchUrl(videoId);
   const safeSelector = assertSafeFormatSelector(formatSelector);
   const bgutilAvailable = await deps.isBgutilAvailable();
   // Recheck stopped immediately after async bgutil probe so stop() never races startup
   if (ctx.stopped) {
-    throw new YtDlpError("yt-dlp runner stopped", "unknown", "", null);
+    throw createRunnerStoppedError();
   }
 
   const { stagingDir, stagingFile } = createStagingLocation(ctx, outputPath);
   let proc: ProcessGroupHandle;
   try {
-    const args = buildYtDlpBaseArgs(ctx.config, {
+    const args = buildYtDlpDownloadArgs(ctx.config, {
       useAuth: opts.useAuth,
       bgutilAvailable,
-      extraArgs: [
-        "-f",
-        safeSelector,
-        "--fixup",
-        "never",
-        "--no-part",
-        "--no-continue",
-        "--force-overwrites",
-        "-o",
-        stagingFile,
-        "--",
-        watchUrl,
-      ],
+      selector: safeSelector,
+      outputFile: stagingFile,
+      watchUrl,
     });
     if (ctx.stopped) {
-      throw new YtDlpError("yt-dlp runner stopped", "unknown", "", null);
+      throw createRunnerStoppedError();
     }
     const cmd = [ctx.config.binaries.ytDlp, ...args];
     proc = spawnProcessGroup(cmd, {
@@ -204,21 +196,19 @@ export async function startProgressiveDownload(
 
     const totalBytes = Math.max(fileSize, dirBytes);
     if (opts.maxBytes > 0 && totalBytes > opts.maxBytes) {
-      const budgetErr = new Error(
-        `Tier 3 progressive download exceeded maxCacheBytes (${totalBytes} > ${opts.maxBytes})`,
+      terminateProc(
+        new BudgetExceededError(
+          `Tier 3 progressive download exceeded maxCacheBytes (${totalBytes} > ${opts.maxBytes})`,
+        ),
       );
-      budgetErr.name = "BudgetExceededError";
-      terminateProc(budgetErr);
       return;
     }
     if (totalBytes > stagingHighWater && opts.onStagingBytes) {
       stagingHighWater = totalBytes;
       if (!opts.onStagingBytes(totalBytes)) {
-        const budgetErr = new Error(
-          `Tier 3 progressive download exceeded shared cache budget (${totalBytes} bytes)`,
+        terminateProc(
+          new BudgetExceededError(`Tier 3 progressive download exceeded shared cache budget (${totalBytes} bytes)`),
         );
-        budgetErr.name = "BudgetExceededError";
-        terminateProc(budgetErr);
         return;
       }
     }
@@ -277,13 +267,7 @@ export async function startProgressiveDownload(
       }
 
       if (exitCode !== 0 || !fs.existsSync(stagingFile)) {
-        const kind = classifyYtDlpError(stderr);
-        throw new YtDlpError(
-          stderr.trim().split("\n").pop() || `yt-dlp download exited with code ${exitCode}`,
-          kind,
-          stderr,
-          exitCode,
-        );
+        throw createYtDlpExitError(stderr, exitCode, `yt-dlp download exited with code ${exitCode}`);
       }
 
       const finalSize = fs.statSync(stagingFile).size;
@@ -300,18 +284,14 @@ export async function startProgressiveDownload(
         throw mismatchErr;
       }
       if (opts.maxBytes > 0 && totalStagedBytes > opts.maxBytes) {
-        const budgetErr = new Error(
+        throw new BudgetExceededError(
           `Tier 3 progressive download exceeded maxCacheBytes (${totalStagedBytes} > ${opts.maxBytes})`,
         );
-        budgetErr.name = "BudgetExceededError";
-        throw budgetErr;
       }
       if (opts.onStagingBytes && !opts.onStagingBytes(totalStagedBytes)) {
-        const budgetErr = new Error(
+        throw new BudgetExceededError(
           `Tier 3 progressive download exceeded shared cache budget (${totalStagedBytes} bytes)`,
         );
-        budgetErr.name = "BudgetExceededError";
-        throw budgetErr;
       }
 
       fs.renameSync(stagingFile, outputPath);

@@ -35,7 +35,13 @@ import {
   resolveAudioTrackMeta,
   selectColdTier3Formats,
 } from "./ytdlp-formats.ts";
-import { YtDlpError, type YtDlpFormat, type YtDlpRunner, type YtDlpVideoInfo } from "./ytdlp.ts";
+import {
+  BudgetExceededError,
+  YtDlpError,
+  type YtDlpFormat,
+  type YtDlpRunner,
+  type YtDlpVideoInfo,
+} from "./ytdlp.ts";
 
 export interface ColdTier3State {
   coldTier3Inflight: Map<string, Promise<ResolvedVideoRecord>>;
@@ -680,7 +686,7 @@ export async function downloadWithAuthFallback(
     });
     return { usedAuth: firstAuth };
   } catch (err) {
-    const isBudgetErr = err instanceof Error && err.name === "BudgetExceededError";
+    const isBudgetErr = err instanceof BudgetExceededError;
     const isNonRetryableYtDlpErr =
       err instanceof YtDlpError &&
       (err.kind === "unavailable" ||
