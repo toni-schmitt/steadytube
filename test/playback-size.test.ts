@@ -1,0 +1,403 @@
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { noopLogger } from "../src/logger.ts";
+import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
+import type { ProgressiveDownloadHandle, YtDlpRunner, YtDlpVideoInfo } from "../src/media/ytdlp.ts";
+import { MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES } from "../src/media/video-resolver.ts";
+import { createApp } from "../src/server.ts";
+import { makeMockInnertube, makeTestConfig } from "./helpers/app.ts";
+import { makeMp4StreamBytes, makeWebmStreamBytes } from "./helpers/media-bytes.ts";
+
+describe("Mid-playback recovery state machine", () => {
+  test("does not treat filesize_approx as authoritative clen for HEAD or progressive streaming, and isolates far-seek from concurrent byte-0 recovery", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-approx-far-"));
+    try {
+      const mp4Bytes = makeMp4StreamBytes(600);
+      let headUpstreamCalls = 0;
+      let progressiveCalls = 0;
+      let downloadFormatCalls = 0;
+
+      // Part A: filesize_approx only -> HEAD must NOT fast-path with approx size, and Tier 3 must NOT use progressive
+      const approxYtDlp: YtDlpRunner = {
+        async isBgutilAvailable() { return false; },
+        async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+          return {
+            id: videoId,
+            title: "Approx Only",
+            duration: 60,
+            formats: [
+              {
+                format_id: "137",
+                ext: "mp4",
+                protocol: "https",
+                container: "mp4_dash",
+                vcodec: "avc1.640028",
+                acodec: "none",
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                tbr: 2000,
+                filesize: null,
+                filesize_approx: 999_999,
+                url: "https://rr1---approx.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999",
+              },
+            ],
+          };
+        },
+        async downloadFormat(_id, _sel, outPath) {
+          downloadFormatCalls++;
+          fs.writeFileSync(outPath, mp4Bytes);
+          return outPath;
+        },
+        async startProgressiveDownload() {
+          progressiveCalls++;
+          throw new Error("must not use progressive when only filesize_approx is known");
+        },
+      };
+
+      const appA = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+        logger: noopLogger,
+        ytDlp: approxYtDlp,
+        innertube: makeMockInnertube(),
+        fetchRawFn: async (_u, init) => {
+          if (init?.method === "HEAD") {
+            headUpstreamCalls++;
+            return new Response(null, {
+              status: 200,
+              headers: { "Content-Type": "video/mp4", "Content-Length": String(mp4Bytes.byteLength) },
+            });
+          }
+          return new Response("Forbidden", { status: 403 });
+        },
+      });
+
+      const vidResA = await appA.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/abc123XYZ99"));
+      const urlA = ((await vidResA.json()) as any).adaptiveFormats[0].url as string;
+      const targetA = appA.resolver.getStreamTarget("abc123XYZ99", "137", 137);
+      expect(targetA?.kind === "remote" && targetA.clen).toBe(0);
+
+      // HEAD must query upstream and return authoritative exact length (NOT 999_999!)
+      const headRes = await appA.fetch(new Request(urlA, { method: "HEAD" }));
+      expect(headRes.status).toBe(200);
+      expect(headUpstreamCalls).toBe(1);
+      expect(headRes.headers.get("content-length")).toBe(String(mp4Bytes.byteLength));
+
+      // GET 403 escalates via non-progressive downloadFormat (NOT startProgressiveDownload!)
+      const getRes = await appA.fetch(new Request(urlA, { headers: { Range: "bytes=0-99" } }));
+      expect(getRes.status).toBe(206);
+      expect(progressiveCalls).toBe(0);
+      expect(downloadFormatCalls).toBe(1);
+      expect(getRes.headers.get("content-range")).toBe(`bytes 0-99/${mp4Bytes.byteLength}`);
+      appA.stop();
+
+      // Part B: Concurrent far-seek recovery MUST NOT block concurrent byte-0 recovery
+      const totalClen = MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES + 10 * 1024 * 1024;
+      let releaseTier2Fail!: () => void;
+      let tier2WaitStarted!: () => void;
+      const tier2WaitPromise = new Promise<void>((r) => { tier2WaitStarted = r; });
+      let progStartsB = 0;
+
+      const concYtDlp: YtDlpRunner = {
+        async isBgutilAvailable() { return false; },
+        async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
+          if (useAuth) {
+            tier2WaitStarted();
+            await new Promise<void>((r) => { releaseTier2Fail = r; });
+            throw new Error("tier2 failed");
+          }
+          return {
+            id: videoId,
+            title: "Concurrent Far + Near",
+            duration: 600,
+            formats: [
+              {
+                format_id: "137",
+                ext: "mp4",
+                protocol: "https",
+                container: "mp4_dash",
+                vcodec: "avc1.640028",
+                acodec: "none",
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                tbr: 2000,
+                filesize: totalClen,
+                url: `https://rr1---sn-test.googlevideo.com/videoplayback?itag=137&dur=600&expire=1999999999&clen=${totalClen}`,
+              },
+            ],
+          };
+        },
+        async downloadFormat() { throw new Error("unused"); },
+        async startProgressiveDownload(videoId, formatSelector, outputPath, opts): Promise<ProgressiveDownloadHandle> {
+          progStartsB++;
+          const tmpPath = `${outputPath}.conc.tmp.mp4`;
+          fs.writeFileSync(tmpPath, mp4Bytes);
+          return {
+            videoId,
+            formatId: opts.cacheFormatId || formatSelector,
+            mimeType: opts.mimeType,
+            expectedSize: opts.expectedSize,
+            done: new Promise(() => {}),
+            getReadablePath: () => tmpPath,
+            getAvailableBytes: () => mp4Bytes.byteLength,
+            getStatus: () => "downloading",
+            getError: () => null,
+            touch: () => {},
+            cancel: () => {},
+            waitForBytes: () => Promise.resolve(),
+          };
+        },
+      };
+
+      const fakeItB = {
+        async getClient() {
+          return {
+            async getInfo() {
+              return {
+                streaming_data: {
+                  adaptive_formats: [
+                    { itag: 137, content_length: totalClen, init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
+                  ],
+                },
+                basic_info: {},
+                watch_next_feed: [],
+              };
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
+
+      const appB = createApp(
+        makeTestConfig(tmpDir, { authEnabled: true, maxCacheBytes: 200 * 1024 * 1024 }),
+        {
+          logger: noopLogger,
+          ytDlp: concYtDlp,
+          innertube: fakeItB,
+          fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
+        },
+      );
+
+      const vidResB = await appB.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/abc123XYZ99"));
+      const urlB = ((await vidResB.json()) as any).adaptiveFormats[0].url as string;
+
+      // Start far-seek request FIRST (holds Tier 2 open), then start byte-0 request concurrently
+      const farStart = MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES + 4096;
+      const farReq = appB.fetch(new Request(urlB, { headers: { Range: `bytes=${farStart}-${farStart + 99}` } }));
+      await tier2WaitPromise;
+      const nearReq = appB.fetch(new Request(urlB, { headers: { Range: "bytes=0-99" } }));
+      await new Promise((r) => setTimeout(r, 15));
+      releaseTier2Fail();
+
+      const [farRes, nearRes] = await Promise.all([farReq, nearReq]);
+      expect(farRes.status).toBe(503);
+      expect(nearRes.status).toBe(206);
+      expect(nearRes.headers.get("x-steadytube-tier")).toBe("3-stream");
+      expect(progStartsB).toBe(1);
+      appB.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("enforces exact clen against clen=0 targets and upstream Content-Range totals, and rejects mismatched WebM Cues/index hashes before serving", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-r3-c3-c4-"));
+    try {
+      const mp4Bytes = makeMp4StreamBytes(600);
+      // Part A (C3): URL with clen=912 must reject clen=0 target (410) and reject upstream 206 total=916 (410)
+      let omitClen = false;
+      let upstreamWrongTotal = false;
+      const ytDlpC3: YtDlpRunner = {
+        async isBgutilAvailable() { return false; },
+        async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+          return {
+            id: videoId,
+            title: "Exact Clen Check",
+            duration: 60,
+            formats: [
+              {
+                format_id: "137",
+                ext: "mp4",
+                protocol: "https",
+                container: "mp4_dash",
+                vcodec: "avc1.640028",
+                acodec: "none",
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                tbr: 2000,
+                filesize: omitClen ? null : mp4Bytes.byteLength,
+                filesize_approx: omitClen ? 123_456 : null,
+                url: omitClen
+                  ? "https://rr1---nocl.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999"
+                  : `https://rr1---exact.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+              },
+            ],
+          };
+        },
+        async downloadFormat() { throw new Error("unused"); },
+      };
+
+      const appC3 = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+        logger: noopLogger,
+        ytDlp: ytDlpC3,
+        innertube: makeMockInnertube(),
+        fetchRawFn: async () =>
+          new Response(mp4Bytes.slice(0, 50), {
+            status: 206,
+            headers: {
+              "Content-Range": `bytes 0-49/${upstreamWrongTotal ? mp4Bytes.byteLength + 4 : mp4Bytes.byteLength}`,
+              "Content-Length": "50",
+            },
+          }),
+      });
+
+      const v1Json = (await (await appC3.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/abc123XYZ99"))).json()) as any;
+      const exactUrl = v1Json.adaptiveFormats[0].url as string;
+
+      // Upstream total mismatch (916 !== 912) -> 410 Gone!
+      upstreamWrongTotal = true;
+      const wrongTotalRes = await appC3.fetch(new Request(exactUrl, { headers: { Range: "bytes=0-49" } }));
+      expect(wrongTotalRes.status).toBe(410);
+      upstreamWrongTotal = false;
+
+      // Cache refreshes to clen=0 (only filesize_approx=123456) -> JSON clen must be "0" (not approx),
+      // and old URL with exact clen=912 MUST be rejected with 410!
+      omitClen = true;
+      appC3.resolver.invalidateVideo("abc123XYZ99");
+      const v2Json = (await (await appC3.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/abc123XYZ99"))).json()) as any;
+      expect(v2Json.adaptiveFormats[0].clen).toBe("0");
+      const oldExactAgainstZero = await appC3.fetch(new Request(exactUrl, { headers: { Range: "bytes=0-49" } }));
+      expect(oldExactAgainstZero.status).toBe(410);
+      appC3.stop();
+
+      // Part B (C4): Progressive WebM with tampered index bytes (same bounds, different Cues payload)
+      // MUST be rejected via captured SHA-256 indexHash BEFORE serving a single 206 byte!
+      const webmOrig = makeWebmStreamBytes(400);
+      const webmTampered = new Uint8Array(webmOrig.bytes);
+      // Flip one byte INSIDE the Cues element payload (keeping exact init/index bounds & file length identical!)
+      webmTampered[webmOrig.indexEnd] = (webmTampered[webmOrig.indexEnd] ?? 0) ^ 0xff;
+
+      let failUpstreamWebm = false;
+      const ytDlpC4: YtDlpRunner = {
+        async isBgutilAvailable() { return false; },
+        async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
+          return {
+            id: videoId,
+            title: "WebM Hash Verify",
+            duration: 60,
+            formats: [
+              {
+                format_id: "251",
+                ext: "webm",
+                protocol: "https",
+                container: "webm_dash",
+                vcodec: "none",
+                acodec: "opus",
+                tbr: 128,
+                filesize: webmOrig.bytes.byteLength,
+                url: `https://rr1---webm.googlevideo.com/videoplayback?itag=251&dur=60&expire=1999999999&clen=${webmOrig.bytes.byteLength}`,
+              },
+              {
+                format_id: "137",
+                ext: "mp4",
+                protocol: "https",
+                container: "mp4_dash",
+                vcodec: "avc1.640028",
+                acodec: "none",
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                tbr: 2000,
+                filesize: mp4Bytes.byteLength,
+                url: `https://rr1---mp4.googlevideo.com/videoplayback?itag=137&dur=60&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+              },
+            ],
+          };
+        },
+        async downloadFormat() { throw new Error("unused"); },
+        async startProgressiveDownload(videoId, formatSelector, outputPath, opts): Promise<ProgressiveDownloadHandle> {
+          const tmpPath = `${outputPath}.tampered.tmp.webm`;
+          fs.writeFileSync(tmpPath, webmTampered);
+          return {
+            videoId,
+            formatId: opts.cacheFormatId || formatSelector,
+            mimeType: opts.mimeType,
+            expectedSize: opts.expectedSize,
+            done: new Promise(() => {}),
+            getReadablePath: () => tmpPath,
+            getAvailableBytes: () => webmTampered.byteLength,
+            getStatus: () => "downloading",
+            getError: () => null,
+            touch: () => {},
+            cancel: () => {},
+            waitForBytes: () => Promise.resolve(),
+          };
+        },
+      };
+
+      const webmInnertube = {
+        async getClient() {
+          return {
+            async getInfo() {
+              return {
+                streaming_data: {
+                  adaptive_formats: [
+                    { itag: 137, init_range: { start: 0, end: 231 }, index_range: { start: 232, end: 303 } },
+                    {
+                      itag: 251,
+                      init_range: { start: webmOrig.initStart, end: webmOrig.initEnd },
+                      index_range: { start: webmOrig.indexStart, end: webmOrig.indexEnd },
+                    },
+                  ],
+                },
+                basic_info: {},
+                watch_next_feed: [],
+              };
+            },
+          };
+        },
+        reset() {},
+      } as unknown as AnonymousInnertubeProvider;
+
+      const appC4 = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+        logger: noopLogger,
+        ytDlp: ytDlpC4,
+        innertube: webmInnertube,
+        fetchRawFn: async () => {
+          if (failUpstreamWebm) return new Response("Forbidden", { status: 403 });
+          const slice = webmOrig.bytes.subarray(webmOrig.indexStart, webmOrig.indexEnd + 1);
+          return new Response(slice, {
+            status: 206,
+            headers: {
+              "Content-Range": `bytes ${webmOrig.indexStart}-${webmOrig.indexEnd}/${webmOrig.bytes.byteLength}`,
+              "Content-Length": String(slice.byteLength),
+            },
+          });
+        },
+      });
+
+      const vidWebm = (await (await appC4.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/abc123XYZ99"))).json()) as any;
+      const webmUrl = vidWebm.adaptiveFormats.find((f: any) => f.itag === "251").url as string;
+
+      // Shaka fetches the original Cues indexRange first -> daemon captures indexHash!
+      const idxRes = await appC4.fetch(
+        new Request(webmUrl, { headers: { Range: `bytes=${webmOrig.indexStart}-${webmOrig.indexEnd}` } }),
+      );
+      expect(idxRes.status).toBe(206);
+      await idxRes.arrayBuffer();
+
+      // Now upstream returns 403 -> progressive Tier 3 yields tampered Cues bytes with same bounds -> MUST be rejected (503)!
+      failUpstreamWebm = true;
+      const segRes = await appC4.fetch(
+        new Request(webmUrl, { headers: { Range: `bytes=${webmOrig.indexEnd + 1}-${webmOrig.indexEnd + 50}` } }),
+      );
+      expect(segRes.status).toBe(503);
+      appC4.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
