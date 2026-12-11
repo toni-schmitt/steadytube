@@ -240,6 +240,9 @@ async function doSingleIpv4Request(
   } finally {
     dnsLookup.clear();
   }
+  // A lookup can settle after the deadline before its timer runs. Dialling then would let the
+  // header timer rotate an address that had no time to answer.
+  if (Date.now() >= options.deadlineAt) throw requestTimeoutError(url, options.timeoutMs);
 
   const remainingMs = Math.max(100, options.deadlineAt - Date.now());
 

@@ -17,9 +17,10 @@ async function listenLocal(server: http.Server): Promise<number> {
 }
 
 /** Answers `hostname` with 127.0.0.1 first and a second address, so a rotation is visible. */
-function spyOnTwoAddressDns(hostname: string) {
+function spyOnTwoAddressDns(hostname: string, onLookup?: () => void) {
   return spyOn(dns, "resolve4").mockImplementation((async (name: string) => {
     if (name !== hostname) throw new Error(`Unexpected DNS lookup for ${name}`);
+    onLookup?.();
     return ["127.0.0.1", "93.184.216.35"];
   }) as typeof dns.resolve4);
 }
@@ -315,12 +316,19 @@ describe("ipv4-fetch", () => {
         // Moves the clock past the deadline while the first hop is in flight.
         setSystemTime(new Date(Date.now() + 5_000));
         res.writeHead(302, { Location: "/after-deadline" }).end();
+      } else if (req.url === "/to-named-host") {
+        res.writeHead(302, {
+          Location: `http://redirect-deadline.example:${req.socket.localPort}/after-deadline`,
+        }).end();
       } else {
         res.writeHead(200).end("ok");
       }
     });
     const port = await listenLocal(redirectServer);
-    const resolveSpy = spyOnTwoAddressDns("redirect-deadline.example");
+    let jumpClockOnLookup = false;
+    const resolveSpy = spyOnTwoAddressDns("redirect-deadline.example", () => {
+      if (jumpClockOnLookup) setSystemTime(new Date(Date.now() + 5_000));
+    });
     try {
       // Each hop answers within timeoutMs, but the two together take longer.
       await expect(
@@ -331,6 +339,17 @@ describe("ipv4-fetch", () => {
       await expect(
         ipv4Fetch(`http://redirect-deadline.example:${port}/jump`, { timeoutMs: 1_000 }),
       ).rejects.toThrow(/timed out/);
+      setSystemTime();
+      expect(requested).not.toContain("/after-deadline");
+      expect(await resolveIpv4("redirect-deadline.example")).toBe("127.0.0.1");
+
+      // The deadline passes during the next hop's DNS lookup: that hop must not dial either.
+      clearIpv4DnsCache();
+      jumpClockOnLookup = true;
+      await expect(
+        ipv4Fetch(`http://127.0.0.1:${port}/to-named-host`, { timeoutMs: 1_000 }),
+      ).rejects.toThrow(/timed out/);
+      jumpClockOnLookup = false;
       setSystemTime();
       expect(requested).not.toContain("/after-deadline");
       expect(await resolveIpv4("redirect-deadline.example")).toBe("127.0.0.1");
