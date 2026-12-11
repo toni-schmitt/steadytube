@@ -143,7 +143,7 @@ export class ImageProxyRoutes {
 
   /**
    * Fetches the candidate URLs in order until one succeeds, moving to the next one only after a
-   * 404. Runs while holding a thumbnail semaphore permit.
+   * 404 or a 400. Runs while holding a thumbnail semaphore permit.
    */
   private async fetchImageCandidates(
     candidateUrls: string[],
