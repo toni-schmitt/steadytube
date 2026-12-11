@@ -116,7 +116,8 @@ function createShutdown(
 
   return {
     stop() {
-      // Flushes feed families first: the write is only allowed while the store holds the cache lock.
+      // Flushes feed families first: the default persistence check fails once the store begins
+      // shutting down or closes.
       mediaProxy.stop();
       resolver.stop();
       if (resolver.hasActiveDiskWork()) {
