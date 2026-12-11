@@ -98,8 +98,11 @@ export class FeedFamilyHistory {
   }
 
   private getFeedFamilyKey(kind: FeedKind, id: string): string {
-    // UULF/UUSH/UULV are a channel's videos/shorts/live playlists, each refreshed by its own FreeTube tab.
-    return kind === "playlist" && id.startsWith("UU") ? id.slice(0, 4) : kind;
+    if (kind !== "playlist" || !id.startsWith("UU")) return kind;
+    // "UU" plus the 22 characters after "UC" in a channel id is the channel's plain uploads playlist.
+    // UULF/UUSH/UULV put a type before those 22 characters: a channel's videos/shorts/live playlists,
+    // each refreshed by its own FreeTube tab.
+    return id.length === 24 ? "UU" : id.slice(0, 4);
   }
 
   private readFeedFamiliesFile(): Map<string, Map<string, RememberedFeed>> {
