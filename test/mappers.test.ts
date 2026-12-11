@@ -251,6 +251,100 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
     expect(kept.publishedText).toBe("2 days ago");
   });
 
+  test("legacy video cards are live only with a LIVE badge or overlay", () => {
+    const origin = "http://127.0.0.1:8787";
+    const title = { runs: [{ text: "Clip" }] };
+    const plain = Parser.parseItem({ videoRenderer: { videoId: "plainvid001", title, thumbnailOverlays: [] } });
+    const gridLive = Parser.parseItem({
+      gridVideoRenderer: {
+        videoId: "gridlive001",
+        title,
+        thumbnailOverlays: [{ thumbnailOverlayTimeStatusRenderer: { style: "LIVE", text: { simpleText: "LIVE" } } }],
+      },
+    });
+    expect(mapYoutubeiVideoNode(plain, origin)!.liveNow).toBe(false);
+    expect(mapYoutubeiVideoNode(gridLive, origin)!.liveNow).toBe(true);
+  });
+
+  test("legacy video cards without a byline take the fallback author, not youtubei.js's N/A placeholder", () => {
+    const node = Parser.parseItem({ videoRenderer: { videoId: "nobyline001", title: { runs: [{ text: "Clip" }] } } });
+    const mapped = mapYoutubeiVideoNode(node, "http://127.0.0.1:8787", {
+      author: "Channel Owner",
+      authorId: "UCowner00000000000000001",
+    });
+    expect(mapped!.author).toBe("Channel Owner");
+  });
+
+  test("maps legacy Playlist, CompactPlaylist and GridPlaylist cards with their video count and previews", () => {
+    const origin = "http://127.0.0.1:8787";
+    const playlist = mapSearchResultNode(
+      Parser.parseItem({
+        playlistRenderer: {
+          playlistId: "PLlegacy000000000001",
+          title: { simpleText: "Legacy Playlist" },
+          videoCountShortText: { simpleText: "12" },
+          thumbnails: [{ thumbnails: [{ url: "https://i.ytimg.com/vi/child000001/hqdefault.jpg" }] }],
+          videos: [
+            {
+              childVideoRenderer: {
+                videoId: "child000001",
+                title: { simpleText: "First Child" },
+                lengthText: { simpleText: "1:05" },
+              },
+            },
+          ],
+        },
+      }),
+      origin,
+    );
+    if (!playlist || playlist.type !== "playlist") throw new Error("expected playlist");
+    expect(playlist.playlistId).toBe("PLlegacy000000000001");
+    expect(playlist.videoCount).toBe(12);
+    expect(playlist.videos).toEqual([
+      expect.objectContaining({ title: "First Child", videoId: "child000001", lengthSeconds: 65 }),
+    ]);
+
+    const compact = mapSearchResultNode(
+      Parser.parseItem({
+        compactPlaylistRenderer: {
+          playlistId: "PLcompact00000000001",
+          title: { simpleText: "Compact Playlist" },
+          thumbnailText: { runs: [{ text: "34" }, { text: " videos" }] },
+          thumbnail: { thumbnails: [{ url: "https://i.ytimg.com/vi/x/hqdefault.jpg" }] },
+        },
+      }),
+      origin,
+    );
+    if (!compact || compact.type !== "playlist") throw new Error("expected playlist");
+    expect(compact.videoCount).toBe(34);
+
+    const grid = mapSearchResultNode(
+      Parser.parseItem({
+        gridPlaylistRenderer: {
+          playlistId: "PLgrid00000000000001",
+          title: { simpleText: "Grid Playlist" },
+          videoCountShortText: { simpleText: "7" },
+          thumbnail: { thumbnails: [{ url: "https://i.ytimg.com/vi/x/hqdefault.jpg" }] },
+        },
+      }),
+      origin,
+    );
+    if (!grid || grid.type !== "playlist") throw new Error("expected playlist");
+    expect(grid.videoCount).toBe(7);
+  });
+
+  test("watch-next playlists and mixes are not mapped as video cards", () => {
+    const thumbnail = { thumbnails: [{ url: "https://i.ytimg.com/vi/x/hqdefault.jpg" }] };
+    const compactPlaylist = Parser.parseItem({
+      compactPlaylistRenderer: { playlistId: "PLwatchnext000000001", title: { simpleText: "Playlist" }, thumbnail },
+    });
+    const compactMix = Parser.parseItem({
+      compactRadioRenderer: { playlistId: "RDwatchnext000000001", title: { simpleText: "Mix" }, thumbnail },
+    });
+    expect(mapYoutubeiVideoNode(compactPlaylist, "http://127.0.0.1:8787")).toBeNull();
+    expect(mapYoutubeiVideoNode(compactMix, "http://127.0.0.1:8787")).toBeNull();
+  });
+
   test("maps raw youtubei.js GridChannel, CompactChannel, GridShow, and duration-less Movie", () => {
     const rawGridChannel = Parser.parseItem({
       gridChannelRenderer: {
