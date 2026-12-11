@@ -137,6 +137,42 @@ export function makeMockInnertube(options?: MockInnertubeOptions): AnonymousInne
   } as unknown as AnonymousInnertubeProvider;
 }
 
+export interface MembersOnlyInnertubeOptions {
+  // The playability reason getBasicInfo gives. getInfo always gives MEMBERS_ONLY_REASON.
+  basicInfoReason?: string;
+  // Called with the client each getBasicInfo call names, or "default" when it names none.
+  onBasicInfo?: (client: string) => void;
+  // Fields getInfo returns next to its playability status, which they cannot replace.
+  infoFields?: Record<string, unknown>;
+}
+
+const MEMBERS_ONLY_REASON = "Join this channel to get access to members-only content.";
+
+// Both player calls answer UNPLAYABLE with a members-only reason, as YouTube does for a video only
+// channel members may watch. Every getInfo call returns fresh copies of infoFields, so a caller
+// that mutates the response cannot affect the next call.
+export function makeMembersOnlyInnertube(options?: MembersOnlyInnertubeOptions): AnonymousInnertubeProvider {
+  return {
+    async getClient() {
+      return {
+        async getBasicInfo(_videoId: string, opts?: { client?: string }) {
+          options?.onBasicInfo?.(opts?.client ?? "default");
+          return {
+            playability_status: { status: "UNPLAYABLE", reason: options?.basicInfoReason ?? MEMBERS_ONLY_REASON },
+          };
+        },
+        async getInfo() {
+          return {
+            ...structuredClone(options?.infoFields ?? {}),
+            playability_status: { status: "UNPLAYABLE", reason: MEMBERS_ONLY_REASON },
+          };
+        },
+      };
+    },
+    reset() {},
+  } as unknown as AnonymousInnertubeProvider;
+}
+
 // The getInfo response the router tests were written against: an audio format (itag 140) next to
 // the video one, and a channel owner.
 export const ROUTER_INNERTUBE_OPTIONS: MockInnertubeOptions = {
