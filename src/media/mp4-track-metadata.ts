@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import {
-  MAX_SIDX_BOX_BYTES,
   decodeMp4BoxHeader,
   findChildBox,
   readMp4BoxHeader,
+  readMp4Sidx,
 } from "./mp4-dash-index.ts";
 
 export interface ProbedMp4TrackMetadata {
@@ -249,27 +249,12 @@ export function probeMp4TrackMetadata(filePath: string): ProbedMp4TrackMetadata 
     }
 
     // 3. sidx subsegment duration sum if still 0 (common with +empty_moov+global_sidx)
-    if (!meta.durationSec && sidxOffset >= 0 && sidxSize > sidxHeaderSize + 24 && sidxSize <= MAX_SIDX_BOX_BYTES) {
-      const sidxBuf = new Uint8Array(sidxSize);
-      if (fs.readSync(fd, sidxBuf, 0, sidxSize, sidxOffset) === sidxSize) {
-        const sv = new DataView(sidxBuf.buffer);
-        const sb = sidxHeaderSize;
-        const ver = sidxBuf[sb]!;
-        const ts = sv.getUint32(sb + 8, false);
-        const refCountPos = ver === 0 ? sb + 22 : sb + 30;
-        if (ts > 0 && refCountPos + 2 <= sidxSize) {
-          const refCount = sv.getUint16(refCountPos, false);
-          const entriesStart = refCountPos + 2;
-          if (entriesStart + refCount * 12 <= sidxSize) {
-            let totalSubDur = 0;
-            for (let i = 0; i < refCount; i++) {
-              totalSubDur += sv.getUint32(entriesStart + i * 12 + 4, false);
-            }
-            if (totalSubDur > 0) {
-              meta.durationSec = totalSubDur / ts;
-            }
-          }
-        }
+    // A sidx of header + 24 bytes or less holds no reference, so it is not read at all.
+    if (!meta.durationSec && sidxOffset >= 0 && sidxSize > sidxHeaderSize + 24) {
+      const sidx = readMp4Sidx(fd, sidxOffset, sidxSize, sidxHeaderSize, { unknownVersionAsV1: true });
+      const totalSubDur = sidx?.references.reduce((sum, ref) => sum + ref.subsegmentDuration, 0) ?? 0;
+      if (sidx && totalSubDur > 0) {
+        meta.durationSec = totalSubDur / sidx.timescale;
       }
     }
 

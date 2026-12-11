@@ -1088,6 +1088,26 @@ describe("MP4 box headers and sidx on edge-case input", () => {
     expect(probeMp4TrackMetadata(writeFile(ftyp, makeContainerBox("moov", largesizeZero(mvhd))))).toBeNull();
   });
 
+  test("both sidx readers ignore a sidx box over 2 MiB", () => {
+    // The sidx with zero padding after its reference table, declared at `total` bytes.
+    const padded = (sidx: Uint8Array, total: number) => {
+      const out = new Uint8Array(total);
+      out.set(sidx);
+      new DataView(out.buffer).setUint32(0, total, false);
+      return out;
+    };
+    const maxSidxBytes = 2 * 1024 * 1024;
+    const moovBox = makeContainerBox("moov", makeMvhd(1000, 0));
+    for (const [total, accepted] of [
+      [maxSidxBytes, true],
+      [maxSidxBytes + 1, false],
+    ] as const) {
+      const filePath = writeFile(ftyp, moovBox, padded(makeSidxBox(refs), total), frag1, moof, mdat2);
+      expect(hasValidGlobalMp4Sidx(filePath)).toBe(accepted);
+      expect(probeMp4TrackMetadata(filePath)).toEqual(accepted ? { durationSec: 2 } : null);
+    }
+  });
+
   test("hasValidGlobalMp4Sidx stops after 250,000 top-level boxes; probeMp4TrackMetadata has no such cap", () => {
     expect(isGlobalSidx(valid, manyFreeBoxes(250_000 - 7))).toBe(true);
     expect(isGlobalSidx(valid, manyFreeBoxes(250_000 - 6))).toBe(false);
