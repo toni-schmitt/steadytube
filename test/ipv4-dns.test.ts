@@ -40,7 +40,7 @@ describe("IPv4 address selection and rotation", () => {
     await expect(resolveIpv4("2001:4860:4860::8888")).rejects.toThrow(/IPv6/);
   });
 
-  test("resolveIpv4 selects alternate A records, rotates on primary failure/timeout, and does not rotate on alternate or non-timeout abort", async () => {
+  test("resolveIpv4 returns the first A record, or the second for an alternate lookup, and rejects a private alternate when only public addresses are allowed", async () => {
     const hangServer = http.createServer((_req, _res) => {
       // Intentionally never respond so timeout/abort paths are exercised deterministically.
     });
@@ -69,21 +69,93 @@ describe("IPv4 address selection and rotation", () => {
     try {
       clearIpv4DnsCache();
 
-      // 1) Multi-record alternate selection + publicIpv4Only enforcement on alternate
+      // Multi-record alternate selection + publicIpv4Only enforcement on alternate
       expect(await resolveIpv4("dual-ok.example", { publicIpv4Only: true })).toBe("93.184.216.34");
       expect(await resolveIpv4("dual-ok.example", { publicIpv4Only: true, alternate: true })).toBe("93.184.216.35");
       expect(await resolveIpv4("dual-private-alt.example", { publicIpv4Only: true })).toBe("93.184.216.34");
       await expect(
         resolveIpv4("dual-private-alt.example", { publicIpv4Only: true, alternate: true }),
       ).rejects.toThrow(/private\/reserved IPv4/);
+    } finally {
+      resolveSpy.mockRestore();
+      clearIpv4DnsCache();
+      hangServer.closeAllConnections();
+      hangServer.close();
+    }
+  });
 
-      // 2) Primary socket error rotates sticky IP A -> B so non-alternate retry dials B (not A)
+  test("a connection error on the primary address rotates the host to its second address", async () => {
+    const hangServer = http.createServer((_req, _res) => {
+      // Intentionally never respond so timeout/abort paths are exercised deterministically.
+    });
+    await new Promise<void>((resolve) => hangServer.listen(0, "127.0.0.1", resolve));
+
+    const closedProbe = net.createServer();
+    await new Promise<void>((resolve) => closedProbe.listen(0, "127.0.0.1", resolve));
+    const closedPort = (closedProbe.address() as net.AddressInfo).port;
+    await new Promise<void>((resolve) => closedProbe.close(() => resolve()));
+
+    const hangPort = (hangServer.address() as net.AddressInfo).port;
+    const records = new Map<string, string[]>([
+      ["dual-ok.example", ["93.184.216.34", "93.184.216.35"]],
+      ["dual-private-alt.example", ["93.184.216.34", "127.0.0.1"]],
+      ["dual-refused.example", ["127.0.0.1", "93.184.216.35"]],
+      ["dual-timeout.example", ["127.0.0.1", "93.184.216.35"]],
+      ["dual-abort.example", ["127.0.0.1", "93.184.216.35"]],
+      ["triple-alt.example", ["93.184.216.34", "127.0.0.1", "93.184.216.36"]],
+    ]);
+    const resolveSpy = spyOn(dns, "resolve4").mockImplementation((async (hostname: string) => {
+      const ips = records.get(hostname);
+      if (!ips) throw new Error(`Unexpected DNS lookup for ${hostname}`);
+      return [...ips];
+    }) as typeof dns.resolve4);
+
+    try {
+      clearIpv4DnsCache();
+
+      // Primary socket error rotates sticky IP A -> B so non-alternate retry dials B (not A)
       await expect(
         ipv4Fetch(`http://dual-refused.example:${closedPort}/`, { timeoutMs: 2000 }),
       ).rejects.toThrow();
       expect(await resolveIpv4("dual-refused.example")).toBe("93.184.216.35");
+    } finally {
+      resolveSpy.mockRestore();
+      clearIpv4DnsCache();
+      hangServer.closeAllConnections();
+      hangServer.close();
+    }
+  });
 
-      // 3) Primary TimeoutError abort rotates sticky IP A -> B
+  test("a timeout abort on the primary address rotates the host to its second address", async () => {
+    const hangServer = http.createServer((_req, _res) => {
+      // Intentionally never respond so timeout/abort paths are exercised deterministically.
+    });
+    await new Promise<void>((resolve) => hangServer.listen(0, "127.0.0.1", resolve));
+
+    const closedProbe = net.createServer();
+    await new Promise<void>((resolve) => closedProbe.listen(0, "127.0.0.1", resolve));
+    const closedPort = (closedProbe.address() as net.AddressInfo).port;
+    await new Promise<void>((resolve) => closedProbe.close(() => resolve()));
+
+    const hangPort = (hangServer.address() as net.AddressInfo).port;
+    const records = new Map<string, string[]>([
+      ["dual-ok.example", ["93.184.216.34", "93.184.216.35"]],
+      ["dual-private-alt.example", ["93.184.216.34", "127.0.0.1"]],
+      ["dual-refused.example", ["127.0.0.1", "93.184.216.35"]],
+      ["dual-timeout.example", ["127.0.0.1", "93.184.216.35"]],
+      ["dual-abort.example", ["127.0.0.1", "93.184.216.35"]],
+      ["triple-alt.example", ["93.184.216.34", "127.0.0.1", "93.184.216.36"]],
+    ]);
+    const resolveSpy = spyOn(dns, "resolve4").mockImplementation((async (hostname: string) => {
+      const ips = records.get(hostname);
+      if (!ips) throw new Error(`Unexpected DNS lookup for ${hostname}`);
+      return [...ips];
+    }) as typeof dns.resolve4);
+
+    try {
+      clearIpv4DnsCache();
+
+      // Primary TimeoutError abort rotates sticky IP A -> B
       await expect(
         ipv4Fetch(`http://dual-timeout.example:${hangPort}/`, {
           timeoutMs: 2000,
@@ -91,8 +163,44 @@ describe("IPv4 address selection and rotation", () => {
         }),
       ).rejects.toThrow();
       expect(await resolveIpv4("dual-timeout.example")).toBe("93.184.216.35");
+    } finally {
+      resolveSpy.mockRestore();
+      clearIpv4DnsCache();
+      hangServer.closeAllConnections();
+      hangServer.close();
+    }
+  });
 
-      // 4) Non-timeout AbortError does NOT rotate sticky IP
+  test("a non-timeout abort does not rotate the host's address", async () => {
+    const hangServer = http.createServer((_req, _res) => {
+      // Intentionally never respond so timeout/abort paths are exercised deterministically.
+    });
+    await new Promise<void>((resolve) => hangServer.listen(0, "127.0.0.1", resolve));
+
+    const closedProbe = net.createServer();
+    await new Promise<void>((resolve) => closedProbe.listen(0, "127.0.0.1", resolve));
+    const closedPort = (closedProbe.address() as net.AddressInfo).port;
+    await new Promise<void>((resolve) => closedProbe.close(() => resolve()));
+
+    const hangPort = (hangServer.address() as net.AddressInfo).port;
+    const records = new Map<string, string[]>([
+      ["dual-ok.example", ["93.184.216.34", "93.184.216.35"]],
+      ["dual-private-alt.example", ["93.184.216.34", "127.0.0.1"]],
+      ["dual-refused.example", ["127.0.0.1", "93.184.216.35"]],
+      ["dual-timeout.example", ["127.0.0.1", "93.184.216.35"]],
+      ["dual-abort.example", ["127.0.0.1", "93.184.216.35"]],
+      ["triple-alt.example", ["93.184.216.34", "127.0.0.1", "93.184.216.36"]],
+    ]);
+    const resolveSpy = spyOn(dns, "resolve4").mockImplementation((async (hostname: string) => {
+      const ips = records.get(hostname);
+      if (!ips) throw new Error(`Unexpected DNS lookup for ${hostname}`);
+      return [...ips];
+    }) as typeof dns.resolve4);
+
+    try {
+      clearIpv4DnsCache();
+
+      // Non-timeout AbortError does NOT rotate sticky IP
       const abortCtrl = new AbortController();
       const abortTimer = setTimeout(() => abortCtrl.abort(new DOMException("Canceled", "AbortError")), 30);
       try {
@@ -106,8 +214,44 @@ describe("IPv4 address selection and rotation", () => {
         clearTimeout(abortTimer);
       }
       expect(await resolveIpv4("dual-abort.example")).toBe("127.0.0.1");
+    } finally {
+      resolveSpy.mockRestore();
+      clearIpv4DnsCache();
+      hangServer.closeAllConnections();
+      hangServer.close();
+    }
+  });
 
-      // 5) Alternate-IP timeout does NOT rotate the sticky IP (prevents double rotation)
+  test("a timeout on the alternate address does not rotate the host's address", async () => {
+    const hangServer = http.createServer((_req, _res) => {
+      // Intentionally never respond so timeout/abort paths are exercised deterministically.
+    });
+    await new Promise<void>((resolve) => hangServer.listen(0, "127.0.0.1", resolve));
+
+    const closedProbe = net.createServer();
+    await new Promise<void>((resolve) => closedProbe.listen(0, "127.0.0.1", resolve));
+    const closedPort = (closedProbe.address() as net.AddressInfo).port;
+    await new Promise<void>((resolve) => closedProbe.close(() => resolve()));
+
+    const hangPort = (hangServer.address() as net.AddressInfo).port;
+    const records = new Map<string, string[]>([
+      ["dual-ok.example", ["93.184.216.34", "93.184.216.35"]],
+      ["dual-private-alt.example", ["93.184.216.34", "127.0.0.1"]],
+      ["dual-refused.example", ["127.0.0.1", "93.184.216.35"]],
+      ["dual-timeout.example", ["127.0.0.1", "93.184.216.35"]],
+      ["dual-abort.example", ["127.0.0.1", "93.184.216.35"]],
+      ["triple-alt.example", ["93.184.216.34", "127.0.0.1", "93.184.216.36"]],
+    ]);
+    const resolveSpy = spyOn(dns, "resolve4").mockImplementation((async (hostname: string) => {
+      const ips = records.get(hostname);
+      if (!ips) throw new Error(`Unexpected DNS lookup for ${hostname}`);
+      return [...ips];
+    }) as typeof dns.resolve4);
+
+    try {
+      clearIpv4DnsCache();
+
+      // Alternate-IP timeout does NOT rotate the sticky IP (prevents double rotation)
       expect(await resolveIpv4("triple-alt.example")).toBe("93.184.216.34");
       await expect(
         ipv4Fetch(`http://triple-alt.example:${hangPort}/`, {
