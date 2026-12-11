@@ -84,12 +84,14 @@ describe("probeMp4TrackMetadata codec strings, duration fallbacks and tkhd versi
     expect(codecOf(audioEntry("mp4a", makeMpeg4AudioEsds([0xf9, 0x40])), "soun")).toBe("mp4a.40.42");
     // The optional fields each flag announces are skipped to reach the DecoderConfigDescriptor:
     // a URL (flag 0x40, length byte and URL), and the dependsOn_ES_ID (0x80) and OCR_ES_Id (0x20)
-    // of ISO/IEC 14496-1, which MP4 files leave out, of 2 bytes each.
+    // of ISO/IEC 14496-1, which MP4 files leave out, of 2 bytes each. With all three, they come
+    // in the order dependsOn_ES_ID, URL, OCR_ES_Id.
     const aacLc = [0x10, 0x00]; // audio object type 2
     const flagCases: Array<[number, number[]]> = [
       [0x40, [3, 0x61, 0x62, 0x63]],
       [0x80, [0x00, 0x07]],
       [0x20, [0x00, 0x09]],
+      [0xe0, [0x00, 0x07, 3, 0x61, 0x62, 0x63, 0x00, 0x09]],
     ];
     for (const [esFlags, optionalFields] of flagCases) {
       const esds = makeMpeg4AudioEsds(aacLc, esFlags, optionalFields);
