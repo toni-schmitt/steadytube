@@ -69,6 +69,36 @@ echo '{"id":"dQw4w9WgXcQ","formats":[]}'
     }
   });
 
+  test("extractVideoInfo rejects invalid JSON, such as output cut off at the size cap, with a YtDlpError that carries stderr", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-extract-bad-json-"));
+    try {
+      const stub = path.join(tmpRoot, "stub-bad-json.sh");
+      fs.writeFileSync(
+        stub,
+        `#!/bin/sh
+echo "WARNING: [youtube] dQw4w9WgXcQ: some formats are missing" >&2
+printf '{"id":"dQw4w9WgXcQ","formats":[{"format_id":"137"'
+`,
+        { mode: 0o755 },
+      );
+      const config = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
+      config.binaries.ytDlp = stub;
+      config.playback.enableBgutilPot = false;
+      const runner = createYtDlpRunner(config);
+      let caught: unknown;
+      try {
+        await runner.extractVideoInfo("dQw4w9WgXcQ", { useAuth: false });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(YtDlpError);
+      expect((caught as YtDlpError).kind).toBe("unknown");
+      expect((caught as YtDlpError).stderr).toContain("some formats are missing");
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   test("extractVideoInfo maps a semaphore wait timeout to YtDlpError('timeout')", async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-extract-wait-"));
     try {

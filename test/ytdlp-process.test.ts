@@ -334,6 +334,21 @@ exec sleep 5`,
     }
   });
 
+  test("downloadFormat rejects an empty output file and leaves no files", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-dl-empty-"));
+    try {
+      const outDir = path.join(tmpRoot, "vid-empty");
+      const outPath = path.join(outDir, "137.mp4");
+      const runner = createYtDlpRunner(makeStubConfig(tmpRoot, `: > "$OUT"`));
+      await expect(
+        runner.downloadFormat("dQw4w9WgXcQ", "137", outPath, { useAuth: false }),
+      ).rejects.toThrow("empty file");
+      expect(fs.readdirSync(outDir)).toEqual([]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   test("downloadFormat kills the writer and leaves no files when maxBytes is exceeded mid-download", async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-dl-cap-"));
     try {

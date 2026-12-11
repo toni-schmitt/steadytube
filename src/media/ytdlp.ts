@@ -381,7 +381,26 @@ export function createYtDlpRunner(
           );
         }
 
-        const parsed = JSON.parse(stdout) as YtDlpVideoInfo;
+        let parsed: YtDlpVideoInfo;
+        try {
+          parsed = JSON.parse(stdout) as YtDlpVideoInfo;
+        } catch (err) {
+          // Classifying stderr here could turn a warning into a 403 or 404 for a video that
+          // resolved but whose output was cut off at the stdout cap
+          ctx.logger.warn("yt-dlp extraction returned invalid JSON", {
+            videoId,
+            useAuth: opts.useAuth,
+            stdoutBytes: Buffer.byteLength(stdout),
+            elapsedMs,
+            stderr: stderr.slice(0, 400),
+          });
+          throw new YtDlpError(
+            `yt-dlp returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+            "unknown",
+            stderr,
+            exitCode,
+          );
+        }
         ctx.logger.info("yt-dlp extracted video info", {
           videoId,
           tier: opts.useAuth ? 2 : 1,
@@ -452,6 +471,9 @@ export function createYtDlpRunner(
 
         const finalSize = fs.statSync(stagingFile).size;
         const totalStagedBytes = Math.max(finalSize, getDirectoryBytes(stagingDir));
+        if (finalSize <= 0) {
+          throw new Error("Tier 3 download produced empty file");
+        }
         if (opts.maxBytes && opts.maxBytes > 0 && totalStagedBytes > opts.maxBytes) {
           const budgetErr = new Error(
             `Tier 3 download exceeded maxCacheBytes (${totalStagedBytes} > ${opts.maxBytes})`,
