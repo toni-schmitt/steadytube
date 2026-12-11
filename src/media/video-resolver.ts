@@ -336,8 +336,8 @@ export class VideoResolver {
       : `${videoId}:t${minTier}-${maxTier}:${requireDashPair ? "dash" : "any"}`;
     const callerForceRefresh = Boolean(options.forceRefresh || forceBecauseStaleOrIncomplete);
 
-    // Always pass `cache: false` to `getOrCompute` (single-flight coalescing only) so ALL primary
-    // cache writes flow through `publishPrimaryRecord`. Assign `startedSeq`/`startedAt`/`producerForceRefresh`
+    // `getOrCompute` only coalesces concurrent resolutions; ALL primary cache writes flow through
+    // `publishPrimaryRecord`. Assign `startedSeq`/`startedAt`/`producerForceRefresh`
     // inside the producer callback so late waiters joining an older in-flight resolution cannot
     // elevate its sequence past a newer record.
     const candidate = await this.cache.getOrCompute(inflightKey, async () => {
@@ -353,14 +353,13 @@ export class VideoResolver {
       resolved.startedAt = producerStartedAt;
       resolved.startedSeq = producerStartSeq;
       resolved.producerForceRefresh = callerForceRefresh;
-      return { value: resolved, ttlMs: 60_000, cache: false };
+      return resolved;
     });
 
     const published = this.publishPrimaryRecord(videoId, candidate, {
       startedAt: candidate.startedAt ?? candidate.resolvedAt,
       startSeq: candidate.startedSeq ?? 0,
       forceRefresh: Boolean(candidate.producerForceRefresh),
-      requireDashPair,
     });
     return rebindRecordOrigin(published, origin);
   }
@@ -377,7 +376,7 @@ export class VideoResolver {
   private publishPrimaryRecord(
     videoId: string,
     candidate: ResolvedVideoRecord,
-    opts: { startedAt: number; startSeq: number; forceRefresh: boolean; requireDashPair: boolean },
+    opts: { startedAt: number; startSeq: number; forceRefresh: boolean },
   ): ResolvedVideoRecord {
     const now = Date.now();
     const existing = this.cache.get(videoId);
@@ -406,25 +405,21 @@ export class VideoResolver {
       this.storePrimaryRecord(videoId, candidate, opts.startSeq);
       return candidate;
     }
+    // From here both records are equally complete. If neither has a DASH pair, the caller did not
+    // require one: every ladder tier checks for the pair before returning to a caller that does.
     // Never allow a slower older resolve to overwrite a fresh, equally-complete record
     // produced by a newer resolve (even if the slower call escalated to a higher tier).
     if (
       opts.startSeq < (existing!.startedSeq ?? 0) ||
       (!opts.forceRefresh && existing!.resolvedAt > opts.startedAt)
     ) {
-      if (!opts.requireDashPair || existingComplete) {
-        return existing!;
-      }
+      return existing!;
     }
     if (opts.forceRefresh || candidate.tier >= existing!.tier || candidate.resolvedAt >= existing!.resolvedAt) {
       this.storePrimaryRecord(videoId, candidate, opts.startSeq);
       return candidate;
     }
-    if (!opts.requireDashPair || existingComplete) {
-      return existing!;
-    }
-    this.storePrimaryRecord(videoId, candidate, opts.startSeq);
-    return candidate;
+    return existing!;
   }
 
   /**
@@ -441,11 +436,7 @@ export class VideoResolver {
     itag: number,
     origin: string,
     failedTarget: StreamTargetRemote,
-    options: {
-      requestedRange?: RequestedRangeInfo;
-      requestedRangeStart?: number;
-      maxSequentialOffsetBytes?: number;
-    } = {},
+    options: { requestedRange?: RequestedRangeInfo } = {},
   ): Promise<StreamTarget | null> {
     assertValidVideoId(videoId);
     const ctx = createRecoveryContext(
@@ -485,18 +476,12 @@ export class VideoResolver {
       }
 
       // Evaluate seek-offset / suffix / unsatisfiable range guardrail per caller BEFORE Tier 3
-      const maxOffsetBytes =
-        options.maxSequentialOffsetBytes ?? MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES;
-      const reqRange: RequestedRangeInfo =
-        options.requestedRange ??
-        (options.requestedRangeStart !== undefined
-          ? { kind: "offset", start: options.requestedRangeStart }
-          : { kind: "offset", start: 0 });
+      const reqRange: RequestedRangeInfo = options.requestedRange ?? { kind: "offset", start: 0 };
       const skipForRange =
         reqRange.kind === "unsatisfiable" ||
         (reqRange.kind === "indeterminate_suffix" &&
-          !(ctx.failedTarget.clen > 0 && ctx.failedTarget.clen <= maxOffsetBytes)) ||
-        (reqRange.kind === "offset" && reqRange.start > maxOffsetBytes);
+          !(ctx.failedTarget.clen > 0 && ctx.failedTarget.clen <= MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES)) ||
+        (reqRange.kind === "offset" && reqRange.start > MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES);
       if (skipForRange) {
         this.logger.warn(
           "Skipping Tier 3 mid-playback buffer: requested byte range is disallowed or too far ahead for sequential download",
@@ -504,7 +489,7 @@ export class VideoResolver {
             videoId: ctx.videoId,
             formatId: ctx.cacheFormatId,
             requestedRange: reqRange,
-            maxOffsetBytes,
+            maxOffsetBytes: MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES,
           },
         );
         if (remoteOutcome.sawIncompatibleRefresh) {
