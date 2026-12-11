@@ -283,9 +283,10 @@ describe("channel tabs and playlists", () => {
       });
 
       const plJson = (await (await appBrowse.fetch(new Request("http://127.0.0.1:8787/api/v1/playlists/PLxss123"))).json()) as any;
-      expect(plJson.descriptionHtml).toContain("&lt;script&gt;");
-      expect(plJson.descriptionHtml).not.toContain("<script>");
-      expect(plJson.descriptionHtml).toContain('<a href="https://example.com"');
+      expect(plJson.descriptionHtml).toBe(
+        '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; ' +
+          '<a href="https://example.com" target="_blank" rel="noopener noreferrer">https://example.com</a>',
+      );
     } finally {
       appBrowse?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });

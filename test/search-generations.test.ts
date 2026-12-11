@@ -116,7 +116,9 @@ describe("search session generations", () => {
       await appR5Browse.fetch(new Request("http://127.0.0.1:8787/api/v1/search?q=errhop&page=1"));
       const p2ErrHop = appR5Browse.fetch(new Request("http://127.0.0.1:8787/api/v1/search?q=errhop&page=2"));
       await browse.gen1ContinuationStarted;
-      await appR5Browse.fetch(new Request("http://127.0.0.1:8787/api/v1/search?q=errhop&page=1"));
+      // The second generation is in place before the first one's continuation fails.
+      const p1Refresh = await appR5Browse.fetch(new Request("http://127.0.0.1:8787/api/v1/search?q=errhop&page=1"));
+      expect(((await p1Refresh.json()) as any[]).map((v) => v.videoId)).toEqual(["gen2_page1"]);
       browse.rejectGen1Continuation(new Error("expired gen1 token"));
       const p2ErrHopRes = await p2ErrHop;
       expect(p2ErrHopRes.status).toBe(200);
@@ -153,17 +155,18 @@ describe("search session generations", () => {
           async getClient() {
             return {
               async search() {
-                searchCalls15++;
-                if (searchCalls15 === 2) {
+                // Each search's pages are named after its call, so a page from another search shows.
+                const call = ++searchCalls15;
+                if (call === 2) {
                   failRefreshStarted();
                   await new Promise<void>((_, reject) => { rejectRefreshNow = reject; });
                 }
                 return {
-                  results: [makeVid("warm_gen1_p1", "Warm G1 P1")],
+                  results: [makeVid(`warm_gen${call}_p1`, `Warm G${call} P1`)],
                   has_continuation: true,
                   async getContinuation() {
                     return {
-                      results: [makeVid("warm_gen1_p2", "Warm G1 P2")],
+                      results: [makeVid(`warm_gen${call}_p2`, `Warm G${call} P2`)],
                       has_continuation: false,
                     };
                   },

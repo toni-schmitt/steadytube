@@ -101,7 +101,7 @@ describe("search and playlist pagination", () => {
       const pl2bJson = (await pl2b.json()) as any;
       expect(pl2aJson.videos.length).toBe(100);
       expect(pl2aJson.videos[0].videoId).toBe("pl_2_0");
-      expect(pl2bJson.videos[0].videoId).toBe("pl_2_0");
+      expect(pl2bJson.videos).toEqual(pl2aJson.videos);
       expect(playlistContCalls).toEqual([2]);
 
       app.stop();
@@ -224,6 +224,7 @@ describe("search and playlist pagination", () => {
     try {
       let searchInitCalls = 0;
       let searchContCalls = 0;
+      let getClientCalls = 0;
       let captionSignalSeen = false;
       let captionMaxBytesSeen = 0;
 
@@ -239,6 +240,7 @@ describe("search and playlist pagination", () => {
 
       const fakeInnertube = {
         async getClient() {
+          getClientCalls++;
           return {
             async getInfo() {
               return {
@@ -343,12 +345,17 @@ describe("search and playlist pagination", () => {
       expect(searchInitCalls).toBe(1);
       expect(searchContCalls).toBe(1);
 
-      // 4) Extreme page clamp returns [] immediately without looping
+      // 4) Extreme page clamp returns [] immediately without looping. A query with no session yet,
+      //    so that only the clamp, not an exhausted session, keeps it from calling upstream
+      const getClientCallsBeforeClamp = getClientCalls;
       const clampedSearch = await app.fetch(
-        new Request("http://127.0.0.1:8787/api/v1/search?q=coldtest&page=999999"),
+        new Request("http://127.0.0.1:8787/api/v1/search?q=clamptest&page=999999"),
       );
       expect(clampedSearch.status).toBe(200);
       expect((await clampedSearch.json()) as any[]).toEqual([]);
+      expect(searchInitCalls).toBe(1);
+      expect(searchContCalls).toBe(1);
+      expect(getClientCalls).toBe(getClientCallsBeforeClamp);
 
       // 5) Unmappable middle playlist continuation page advances to page 3 instead of stopping early
       const plRes = await app.fetch(
