@@ -28,11 +28,12 @@ function adaptiveFormat(itag: number, mimeType: string, extra: Record<string, un
 }
 
 // An InnerTube client whose every getBasicInfo call answers with the given streaming data.
-function makeDeps(streamingData: Record<string, unknown>) {
+function makeDeps(streamingData: Record<string, unknown>, infoExtra: Record<string, unknown> = {}) {
   const info = {
     playability_status: { status: "OK" },
     basic_info: { duration: 10, title: "Test video" },
     streaming_data: streamingData,
+    ...infoExtra,
   };
   return {
     innertubeProvider: {
@@ -77,5 +78,18 @@ describe("tryFastInnertubeDirect", () => {
     expect([...record!.targetsByFid.keys()]).toEqual(["137", "140", "140-2"]);
     expect(record!.targetsByFid.get("140")).toMatchObject({ url: AUDIO_140.url });
     expect(record!.targetsByFid.get("140-2")).toMatchObject({ url: secondAudio140.url });
+  });
+
+  test("maps the player response's storyboards, with defaults for missing fields, when the hints carry none", async () => {
+    const fullBoard = { template_url: "https://i.ytimg.com/sb/abc123XYZ99/storyboard3_L1/M$M.jpg", thumbnail_width: 80, thumbnail_height: 45, thumbnail_count: 100, interval: 1000, columns: 10, rows: 10 };
+    const bareBoard = { template_url: "https://i.ytimg.com/sb/abc123XYZ99/storyboard3_L2/M$M.jpg" };
+    const deps = makeDeps({ adaptive_formats: [VIDEO_137, AUDIO_140] }, { storyboards: { boards: [fullBoard, bareBoard] } });
+
+    const record = await tryFastInnertubeDirect(VIDEO_ID, "http://127.0.0.1:8787", Promise.resolve(makeEmptyHints()), deps);
+
+    expect(record!.storyboards).toEqual([
+      fullBoard,
+      { template_url: bareBoard.template_url, thumbnail_width: 160, thumbnail_height: 90, thumbnail_count: 0, interval: 0, columns: 5, rows: 5 },
+    ]);
   });
 });

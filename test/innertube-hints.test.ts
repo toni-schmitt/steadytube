@@ -46,6 +46,21 @@ describe("InnerTube hints", () => {
     expect(hints.rangesByItag.get(137)).toMatchObject({ init: "0-739", index: "740-1983", clen: 52000 });
   });
 
+  test("hints map the storyboards of the getInfo response", async () => {
+    const board = { template_url: "https://i.ytimg.com/sb/abc123XYZ99/storyboard3_L1/M$M.jpg", thumbnail_count: "100", interval: "1000" };
+    const client = {
+      async getInfo() {
+        return { ...INFO_WITHOUT_FORMATS, storyboards: { boards: [board] } };
+      },
+    };
+
+    const hints = await fetchInnertubeHints("abc123XYZ99", ORIGIN, hintsDeps(client));
+
+    expect(hints.storyboards).toEqual([
+      { template_url: board.template_url, thumbnail_width: 160, thumbnail_height: 90, thumbnail_count: 100, interval: 1000, columns: 5, rows: 5 },
+    ]);
+  });
+
   test.each(["getInfo", "getBasicInfo"] as const)(
     "a %s request that times out keeps the hints permit until it settles",
     async (slowCall) => {
