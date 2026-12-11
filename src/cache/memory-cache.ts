@@ -62,19 +62,6 @@ export class TtlLruCache<K, V> {
     return this.removeKey(key);
   }
 
-  clear(): void {
-    this.store.clear();
-    this.totalBytes = 0;
-  }
-
-  get size(): number {
-    return this.store.size;
-  }
-
-  get bytes(): number {
-    return this.totalBytes;
-  }
-
   pruneExpired(): number {
     const now = Date.now();
     let removed = 0;
@@ -88,13 +75,11 @@ export class TtlLruCache<K, V> {
   }
 
   /**
-   * Single-flight cache lookup/populate: concurrent callers for the same key
-   * share a single in-flight promise.
+   * Single-flight lookup: returns the stored value, or runs `compute` with concurrent callers for
+   * the same key sharing one in-flight promise. The computed value is not stored; the caller
+   * decides where it goes.
    */
-  async getOrCompute(
-    key: K,
-    compute: () => Promise<{ value: V; ttlMs?: number; cache?: boolean }>,
-  ): Promise<V> {
+  async getOrCompute(key: K, compute: () => Promise<V>): Promise<V> {
     const cached = this.get(key);
     if (cached !== undefined) return cached;
 
@@ -103,11 +88,7 @@ export class TtlLruCache<K, V> {
 
     const promise = (async () => {
       try {
-        const result = await compute();
-        if (result.cache !== false) {
-          this.set(key, result.value, result.ttlMs ?? this.defaultTtlMs);
-        }
-        return result.value;
+        return await compute();
       } finally {
         this.inflight.delete(key);
       }

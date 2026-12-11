@@ -138,7 +138,7 @@ describe("TtlLruCache", () => {
 
   test("getOrCompute runs one computation for concurrent callers and a new one once it settled", async () => {
     const cache = new TtlLruCache<string, string>(10, 1_000);
-    const work = deferred<{ value: string; cache: false }>();
+    const work = deferred<string>();
     let calls = 0;
     const compute = () => {
       calls++;
@@ -147,7 +147,7 @@ describe("TtlLruCache", () => {
 
     const first = cache.getOrCompute("k", compute);
     const second = cache.getOrCompute("k", compute);
-    work.resolve({ value: "v", cache: false });
+    work.resolve("v");
     expect(await first).toBe("v");
     expect(await second).toBe("v");
     expect(calls).toBe(1);
@@ -155,7 +155,7 @@ describe("TtlLruCache", () => {
     expect(
       await cache.getOrCompute("k", async () => {
         calls++;
-        return { value: "fresh", cache: false };
+        return "fresh";
       }),
     ).toBe("fresh");
     expect(calls).toBe(2);
@@ -163,7 +163,7 @@ describe("TtlLruCache", () => {
 
   test("getOrCompute shares a failure with concurrent callers and computes again on the next call", async () => {
     const cache = new TtlLruCache<string, string>(10, 1_000);
-    const work = deferred<{ value: string; cache: false }>();
+    const work = deferred<string>();
     let calls = 0;
     const compute = () => {
       calls++;
@@ -182,7 +182,7 @@ describe("TtlLruCache", () => {
     expect(
       await cache.getOrCompute("k", async () => {
         calls++;
-        return { value: "retried", cache: false };
+        return "retried";
       }),
     ).toBe("retried");
     expect(calls).toBe(2);

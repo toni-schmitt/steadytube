@@ -18,6 +18,7 @@ export interface EnsureDashIndexedFileDeps {
   logger: Logger;
 }
 
+/** Ensures an MP4 or M4A file has one global sidx, remuxing it with ffmpeg when it has not. */
 export async function ensureDashIndexedFile(
   deps: EnsureDashIndexedFileDeps,
   filePath: string,
@@ -25,10 +26,7 @@ export async function ensureDashIndexedFile(
   reserveKey?: string,
   alreadyRegisteredSize = 0,
 ): Promise<string> {
-  if (mimeType.includes("webm")) {
-    return filePath;
-  }
-  // For MP4/M4A, require a SINGLE global sidx covering all fragments (not per-fragment sidx)
+  // Require a SINGLE global sidx covering all fragments (not per-fragment sidx)
   if (hasValidGlobalMp4Sidx(filePath) && probeLocalFileDashRanges(filePath, mimeType)) {
     return filePath;
   }
