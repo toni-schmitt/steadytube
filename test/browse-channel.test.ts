@@ -69,6 +69,69 @@ describe("channel search", () => {
   });
 });
 
+describe("empty channel tabs", () => {
+  const videosShape = { videos: [], continuation: null };
+  const playlistsShape = { playlists: [], continuation: null };
+  const commentsShape = { comments: [], continuation: null };
+
+  test.each([
+    ["videos", videosShape],
+    ["shorts", videosShape],
+    ["playlists", playlistsShape],
+    ["courses", playlistsShape],
+    ["community", commentsShape],
+    ["posts", commentsShape],
+    ["search", []],
+  ])("an unknown %s continuation answers the tab's empty shape", async (tab, expected) => {
+    const { routes, calls } = makeRoutes(channelMeta);
+    const url = new URL(`${origin}/api/v1/channels/${channelId}/${tab}?q=cats&continuation=unknown`);
+
+    const res = await routes.handleChannelTab(channelId, tab, url, origin);
+
+    expect([res.status, await res.json()]).toEqual([200, expected]);
+    expect(calls.getChannel).toBe(0);
+  });
+
+  test.each([
+    ["videos", videosShape],
+    ["streams", videosShape],
+    ["playlists", playlistsShape],
+    ["releases", playlistsShape],
+  ])("a channel YouTube reports as not found answers the %s tab's empty shape", async (tab, expected) => {
+    const innertube = {
+      getClient: async () => ({
+        getChannel: async () => {
+          throw new Error("This channel does not exist or was not found");
+        },
+      }),
+    };
+    const routes = new ChannelRoutes(innertube as any, noopLogger, new TtlLruCache(100, 60_000), new Map());
+
+    const res = await routes.handleChannelTab(
+      channelId,
+      tab,
+      new URL(`${origin}/api/v1/channels/${channelId}/${tab}`),
+      origin,
+    );
+
+    expect([res.status, await res.json()]).toEqual([200, expected]);
+  });
+
+  test("the community tab answers an empty comment list without an upstream call", async () => {
+    const { routes, calls } = makeRoutes(channelMeta);
+
+    const res = await routes.handleChannelTab(
+      channelId,
+      "community",
+      new URL(`${origin}/api/v1/channels/${channelId}/community`),
+      origin,
+    );
+
+    expect([res.status, await res.json()]).toEqual([200, commentsShape]);
+    expect(calls).toEqual({ getClient: 0, getChannel: 0 });
+  });
+});
+
 describe("GET /api/v1/channels/:id", () => {
   // The About tab arrives as ChannelAboutFullMetadata (Text fields) or, behind the header's
   // "more" link, as AboutChannel wrapping an AboutChannelView (plain strings).

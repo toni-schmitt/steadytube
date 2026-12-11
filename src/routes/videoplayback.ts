@@ -153,7 +153,7 @@ export class VideoPlaybackRoute {
           upstream.searchParams.append(key, value);
         }
       });
-      return await proxyDirectUpstream(this.upstreamDeps(), req, upstream.toString(), {}, "video/mp4", 1);
+      return await proxyDirectUpstream(this.upstreamDeps(), req, upstream.toString());
     }
 
     return Response.json({ error: "Missing video stream parameters" }, { status: 400 });
