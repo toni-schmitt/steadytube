@@ -274,7 +274,8 @@ export class ChannelRoutes {
         // request path now names another channel, fail this initialisation; the map already points
         // to the new channel, so the next request uses that channel's own session.
         if (lookup.identity.channelId !== channelId) {
-          throw new Error(`${channelIdOrHandle} now names channel ${lookup.identity.channelId}`);
+          // A constant message: the request path could match the catch's not-found patterns.
+          throw new Error("Channel search identity changed");
         }
         channel = lookup.channel;
       }
