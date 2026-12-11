@@ -33,6 +33,11 @@ export interface DiskScanResult {
   completed: boolean;
 }
 
+// The itag is the whole leading number of the format id, as in "251" or "251-drc"
+function isWebmAudioFormatId(formatId: string): boolean {
+  return KNOWN_WEBM_AUDIO_ITAGS.has(Number(/^[1-9]\d*/.exec(formatId)?.[0])) || formatId.startsWith("tier3-a-");
+}
+
 // A file the scan could not unlink stays charged against the budget until cleanup retries it
 function failedUnlinkEntry(key: string, filePath: string, stat: fs.Stats): EphemeralFileEntry {
   return {
@@ -141,10 +146,8 @@ export function performDiskScan(options: DiskScanOptions): DiskScanResult {
           }
           const meta = readMetaSidecar(filePath);
           const logicalFid = meta?.formatId || formatId;
-          // The itag is the whole leading number of the format id, as in "251" or "251-drc"
-          const leadingItag = Number(/^[1-9]\d*/.exec(logicalFid)?.[0]);
           const inferredMime = f.name.endsWith(".webm")
-            ? KNOWN_WEBM_AUDIO_ITAGS.has(leadingItag) || logicalFid.startsWith("tier3-a-")
+            ? isWebmAudioFormatId(logicalFid)
               ? "audio/webm"
               : "video/webm"
             : f.name.endsWith(".m4a")
