@@ -355,7 +355,9 @@ export function readMp4BoxHeader(
   const { type, headerSize } = box;
   // Only a 32-bit size of 0 means "to the end of the parent"; a largesize of 0 is invalid.
   const size = box.size === 0 && headerSize === 8 ? limit - offset : box.size;
-  if (size < headerSize || offset + size > limit) return null;
+  // Unlike the box walkers, this check does not follow from the decoder: a size of 0 takes
+  // `limit - offset`, which is finite only if the caller's bounds are.
+  if (!Number.isFinite(size) || size < headerSize || offset + size > limit) return null;
   return { type, size, headerSize, end: offset + size };
 }
 
