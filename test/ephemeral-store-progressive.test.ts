@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -420,6 +420,7 @@ describe("EphemeralStore progressive serving", () => {
       expect(received).toBeGreaterThan(0);
 
       const failure = new Error("Tier 3 progressive download exceeded expected size");
+      const readSpy = spyOn(fs, "readSync");
       fail(failure);
       let caught: unknown = null;
       try {
@@ -427,7 +428,12 @@ describe("EphemeralStore progressive serving", () => {
       } catch (err) {
         caught = err;
       }
+      // Counted before mockRestore, which also clears the recorded calls
+      const readsAfterFailure = readSpy.mock.calls.length;
+      readSpy.mockRestore();
       expect(caught).toBe(failure);
+      // The stream reads nothing from disk after the failure
+      expect(readsAfterFailure).toBe(0);
       // Only what the stream had read before the failure arrives, not the rest of the file on disk
       expect(received).toBeLessThan(4 * 1024 * 1024);
       expect(store.isPinned(store.makeKey("failVid1", "137"))).toBe(false);
