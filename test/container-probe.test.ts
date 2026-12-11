@@ -116,6 +116,20 @@ describe("container-probe", () => {
     }
   });
 
+  test("probeLocalFileDashRanges returns null for a file it cannot open or read", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-probe-unreadable-"));
+    try {
+      expect(probeLocalFileDashRanges(path.join(tmpDir, "missing.mp4"), "video/mp4")).toBeNull();
+      // A directory opens, but reading it fails with EISDIR.
+      const dirPath = path.join(tmpDir, "dir.webm");
+      fs.mkdirSync(dirPath);
+      fs.writeFileSync(path.join(dirPath, "padding"), "");
+      expect(probeLocalFileDashRanges(dirPath, "video/webm")).toBeNull();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   test("hasValidGlobalMp4Sidx accepts single global sidx and rejects per-fragment or partial sidx", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-sidx-"));
     try {

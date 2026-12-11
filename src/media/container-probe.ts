@@ -42,7 +42,15 @@ export function probeLocalFileDashRanges(
   maxHeaderReadBytes = 65536,
   knownCuesOffset?: number,
 ): DashByteRanges | null {
-  const fd = fs.openSync(filePath, "r");
+  // Cleanup can delete a cache entry between its lookup and this probe; callers treat null as
+  // "no usable ranges", where a throw would fail the playback request.
+  let fd: number;
+  try {
+    fd = fs.openSync(filePath, "r");
+  } catch {
+    return null;
+  }
+
   try {
     const stat = fs.fstatSync(fd);
     const cap = Math.max(65536, Math.min(maxHeaderReadBytes, MAX_DASH_HEADER_PROBE_BYTES));
@@ -70,6 +78,8 @@ export function probeLocalFileDashRanges(
 
     const mp4 = parseMp4DashRanges(buf);
     return mp4 && mp4.indexEnd < stat.size ? mp4 : null;
+  } catch {
+    return null;
   } finally {
     fs.closeSync(fd);
   }
