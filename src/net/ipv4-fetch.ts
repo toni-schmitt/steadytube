@@ -81,6 +81,8 @@ function buildOutboundHeaders(
   if (!reqHeaders["accept-encoding"]) {
     reqHeaders["accept-encoding"] = raw ? "identity" : "gzip, deflate, br";
   }
+  // Bun's node:http client replaces this with the real length of a body it writes. An empty body
+  // is never written, and for some methods (OPTIONS) this is then the only Content-Length sent.
   if (bodyBuf && !reqHeaders["content-length"]) {
     reqHeaders["content-length"] = String(bodyBuf.byteLength);
   }
