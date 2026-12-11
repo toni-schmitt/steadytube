@@ -11,11 +11,11 @@ import {
   resolveFirefoxProfileFromIni,
   YtDlpError,
 } from "../src/media/ytdlp.ts";
-import { makeTestConfig } from "./helpers/app.ts";
+import { makeTestConfig, YTDLP_CONFIG_OVERRIDES } from "./helpers/app.ts";
 
 describe("ytdlp arg builder & error classifier", () => {
   test("Tier 1 enforces --ignore-config, -4, --no-mark-watched, Deno runtime, visionos client, and explicitly disables browser cookies", () => {
-    const config = makeTestConfig();
+    const config = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
     const args = buildYtDlpBaseArgs(config, { useAuth: false, bgutilAvailable: false });
 
     expect(args).toContain("--ignore-config");
@@ -30,7 +30,7 @@ describe("ytdlp arg builder & error classifier", () => {
   });
 
   test("Tier 1 includes bgutil POT extractor arg only when server is reachable", () => {
-    const config = makeTestConfig();
+    const config = makeTestConfig("/tmp/cache", YTDLP_CONFIG_OVERRIDES);
     const withBgutil = buildYtDlpBaseArgs(config, { useAuth: false, bgutilAvailable: true });
     expect(withBgutil).toContain("youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416");
 
@@ -39,7 +39,7 @@ describe("ytdlp arg builder & error classifier", () => {
   });
 
   test("Tier 2 passes Firefox profile cookies while still enforcing -4 and --no-mark-watched", () => {
-    const config = makeTestConfig({ enabled: true, firefoxProfile: "yt-side-account" });
+    const config = makeTestConfig("/tmp/cache", { ...YTDLP_CONFIG_OVERRIDES, authEnabled: true, firefoxProfile: "yt-side-account" });
     const args = buildYtDlpBaseArgs(config, { useAuth: true, bgutilAvailable: false });
 
     expect(args).toContain("-4");
@@ -51,7 +51,7 @@ describe("ytdlp arg builder & error classifier", () => {
   });
 
   test("Tier 2 throws if auth fallback is not configured", () => {
-    const config = makeTestConfig({ enabled: false, firefoxProfile: "" });
+    const config = makeTestConfig("/tmp/cache", { ...YTDLP_CONFIG_OVERRIDES, authEnabled: false, firefoxProfile: "" });
     expect(() =>
       buildYtDlpBaseArgs(config, { useAuth: true, bgutilAvailable: false }),
     ).toThrow();

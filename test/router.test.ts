@@ -13,111 +13,13 @@ import { extractInnertubeMembersOnlyReason } from "../src/media/video-resolver.t
 import { createYtDlpRunner, YtDlpError, type YtDlpRunner, type YtDlpVideoInfo } from "../src/media/ytdlp.ts";
 import { FeedFamilyHistory } from "../src/routes/feed-families.ts";
 import { createApp } from "../src/server.ts";
+import {
+  makeMockInnertube,
+  makeTestConfig,
+  ROUTER_CONFIG_OVERRIDES,
+  ROUTER_INNERTUBE_OPTIONS,
+} from "./helpers/app.ts";
 import { makeGlobalSidxMp4Bytes, makeMp4StreamBytes } from "./helpers/media-bytes.ts";
-
-function makeTestConfig(cacheDir: string, authEnabled = true): AppConfig {
-  return {
-    host: "127.0.0.1",
-    port: 8787,
-    allowRemoteBind: false,
-    logLevel: "error",
-    configPath: "/tmp/test-config.json",
-    cacheDir,
-    logDir: "/tmp/test-logs",
-    binaries: { ytDlp: "yt-dlp", deno: "deno", ffmpeg: null },
-    playback: {
-      videoCacheTtlSec: 1800,
-      ytDlpTimeoutMs: 10_000,
-      streamStallTimeoutMs: 5_000,
-      bgutilPotUrl: "http://127.0.0.1:4416",
-      enableBgutilPot: false,
-      authFallback: {
-        enabled: authEnabled,
-        cookiesFromBrowser: "firefox",
-        firefoxProfile: authEnabled ? "yt-fallback" : "",
-      },
-      ephemeralBuffer: {
-        enabled: true,
-        maxCacheBytes: 50 * 1024 * 1024,
-        ttlSeconds: 3600,
-        maxFormatHeight: 1080,
-      },
-    },
-    rss: {
-      cacheTtlSec: 300,
-      negativeCacheTtlSec: 60,
-      maxConcurrentUpstream: 4,
-    },
-    thumbnails: {
-      cacheTtlSec: 1800,
-      maxEntries: 100,
-      maxEntryBytes: 1024 * 1024,
-    },
-  };
-}
-
-function makeMockInnertube(): AnonymousInnertubeProvider {
-  const fakeClient = {
-    async getInfo() {
-      return {
-        streaming_data: {
-          adaptive_formats: [
-            {
-              itag: 137,
-              init_range: { start: 0, end: 231 },
-              index_range: { start: 232, end: 303 },
-            },
-            {
-              itag: 140,
-              init_range: { start: 0, end: 231 },
-              index_range: { start: 232, end: 303 },
-            },
-          ],
-        },
-        secondary_info: {
-          owner: {
-            author: {
-              thumbnails: [{ url: "https://yt3.ggpht.com/chan=s88", width: 88, height: 88 }],
-            },
-            subscriber_count: { text: "1.5M subscribers" },
-          },
-        },
-        basic_info: { category: "Education", is_family_safe: true },
-        watch_next_feed: [],
-        storyboards: null,
-        captions: null,
-      };
-    },
-    async getSearchSuggestions(q: string) {
-      return [`${q} tutorial`, `${q} live`];
-    },
-    async search(q: string) {
-      return {
-        results: [
-          {
-            type: "Video",
-            id: "dQw4w9WgXcQ",
-            title: { text: `Result for ${q}` },
-            author: { name: "Test Channel", id: "UC1234567890123456789012" },
-            duration: { seconds: 212 },
-            view_count: { text: "10K views" },
-            published: { text: "2 days ago" },
-          },
-        ],
-        has_continuation: false,
-      };
-    },
-    async resolveURL() {
-      return { payload: { browseId: "UC1234567890123456789012" } };
-    },
-  };
-  return {
-    async getClient() {
-      return fakeClient as any;
-    },
-    reset() {},
-  } as unknown as AnonymousInnertubeProvider;
-}
 
 describe("Router, 3-Tier Escalation, and Media Proxies", () => {
   test("handles trailing slashes across stats, search, suggestions, and resolveurl", async () => {
@@ -128,10 +30,10 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         async extractVideoInfo() { throw new Error("unused"); },
         async downloadFormat() { throw new Error("unused"); },
       };
-      const app = createApp(makeTestConfig(tmpDir), {
+      const app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
         logger: noopLogger,
         ytDlp: dummyYtDlp,
-        innertube: makeMockInnertube(),
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
       });
 
       const statsRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/stats/"));
@@ -188,11 +90,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         });
       };
 
-      const app = createApp(makeTestConfig(tmpDir), {
+      const app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
         logger: noopLogger,
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
-        innertube: makeMockInnertube(),
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
           async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
@@ -241,11 +143,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         await new Promise((r) => setTimeout(r, 15));
         return new Response("<feed/>", { status: 200 });
       };
-      const app = createApp(makeTestConfig(tmpDir), {
+      const app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
         logger: noopLogger,
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
-        innertube: makeMockInnertube(),
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
           async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
@@ -287,11 +189,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         await new Promise((r) => setTimeout(r, 1));
         return new Response("<feed/>", { status: 200 });
       };
-      const app = createApp(makeTestConfig(tmpDir), {
+      const app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
         logger: noopLogger,
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
-        innertube: makeMockInnertube(),
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
           async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
@@ -332,11 +234,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
           ? new Response("Not Found", { status: 404 })
           : new Response("<feed/>", { status: 200 });
       };
-      const app = createApp(makeTestConfig(tmpDir), {
+      const app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
         logger: noopLogger,
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
-        innertube: makeMockInnertube(),
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
           async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
@@ -458,14 +360,14 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         }
       };
 
-      const cfg = makeTestConfig(tmpDir, false);
+      const cfg = makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
       // Concurrency 2 gives 1 primary permit + 1 spare permit for hedging without exceeding the cap.
       cfg.rss.maxConcurrentUpstream = 2;
       const app = createApp(cfg, {
         logger: noopLogger,
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
-        innertube: makeMockInnertube(),
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
           async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
@@ -567,7 +469,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         let active = 0;
         let peak = 0;
         let attempt = 0;
-        const cap1Cfg = makeTestConfig(tmpDir, false);
+        const cap1Cfg = makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
         cap1Cfg.rss.maxConcurrentUpstream = 1;
         const app = createApp(cap1Cfg, {
           logger: noopLogger,
@@ -591,7 +493,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
             }
           },
           fetchRawFn: async () => new Response("", { status: 404 }),
-          innertube: makeMockInnertube(),
+          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: {
             async isBgutilAvailable() { return false; },
             async extractVideoInfo() { throw new Error("unused"); },
@@ -620,7 +522,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         let totalCalls = 0;
         const releaseBatch1: Array<() => void> = [];
         const releaseBatch2: Array<() => void> = [];
-        const cap4Cfg = makeTestConfig(tmpDir, false);
+        const cap4Cfg = makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
         cap4Cfg.rss.maxConcurrentUpstream = 4;
         const app = createApp(cap4Cfg, {
           logger: noopLogger,
@@ -639,7 +541,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
             }
           },
           fetchRawFn: async () => new Response("", { status: 404 }),
-          innertube: makeMockInnertube(),
+          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: {
             async isBgutilAvailable() { return false; },
             async extractVideoInfo() { throw new Error("unused"); },
@@ -680,7 +582,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         let active = 0;
         let peak = 0;
         const counts = new Map<string, number>();
-        const cap2Cfg = makeTestConfig(tmpDir, false);
+        const cap2Cfg = makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
         cap2Cfg.rss.maxConcurrentUpstream = 2;
         const app = createApp(cap2Cfg, {
           logger: noopLogger,
@@ -710,7 +612,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
             }
           },
           fetchRawFn: async () => new Response("", { status: 404 }),
-          innertube: makeMockInnertube(),
+          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: {
             async isBgutilAvailable() { return false; },
             async extractVideoInfo() { throw new Error("unused"); },
@@ -745,7 +647,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         const counts = new Map<string, number>();
         const rotDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-rot-"));
         try {
-          const cfg = makeTestConfig(rotDir, false);
+          const cfg = makeTestConfig(rotDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
           cfg.rss.maxConcurrentUpstream = 4;
           const app = createApp(cfg, {
             logger: noopLogger,
@@ -769,7 +671,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
               return new Response("<feed>fast-hedge</feed>", { status: 200 });
             },
             fetchRawFn: async () => new Response("", { status: 404 }),
-            innertube: makeMockInnertube(),
+            innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
             ytDlp: {
               async isBgutilAvailable() { return false; },
               async extractVideoInfo() { throw new Error("unused"); },
@@ -809,11 +711,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-rss-lock-"));
     try {
       const makeApp = () =>
-        createApp(makeTestConfig(tmpDir, false), {
+        createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
           logger: noopLogger,
           fetchFn: async () => new Response("<feed/>", { status: 200 }),
           fetchRawFn: async () => new Response("", { status: 404 }),
-          innertube: makeMockInnertube(),
+          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: {
             async isBgutilAvailable() { return false; },
             async extractVideoInfo() { throw new Error("unused"); },
@@ -875,7 +777,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     try {
       const debugMessages: string[] = [];
       const logger = { ...noopLogger, debug: (msg: string) => { debugMessages.push(msg); } };
-      const history = new FeedFamilyHistory(makeTestConfig(tmpDir, false), logger, true, () => true);
+      const history = new FeedFamilyHistory(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), logger, true, () => true);
       history.prefetchFeedFamily("playlist", "UULFretry0001");
 
       // A directory at the target path makes the rename fail, so the debounced flush cannot write.
@@ -926,13 +828,13 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       };
 
       const makeApp = () => {
-        const cfg = makeTestConfig(tmpDir, false);
+        const cfg = makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
         cfg.rss.maxConcurrentUpstream = 4; // maxPromotedSlow = 1
         return createApp(cfg, {
           logger: noopLogger,
           fetchFn: makeMockFetch(),
           fetchRawFn: makeMockFetch(),
-          innertube: makeMockInnertube(),
+          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: {
             async isBgutilAvailable() { return false; },
             async extractVideoInfo() { throw new Error("unused"); },
@@ -1053,10 +955,10 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         return new Response(mp4Bytes, { status: 200 });
       };
 
-      const app = createApp(makeTestConfig(tmpDir, true), {
+      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
         logger: noopLogger,
         ytDlp: mockYtDlp,
-        innertube: makeMockInnertube(),
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         fetchRawFn: mockFetchRaw,
       });
 
@@ -1132,10 +1034,10 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       // Simulate upstream returning 403 on BOTH tier1 and tier2 direct URLs -> must escalate transparently to Tier 3 disk!
       const mockFetchRaw = async () => new Response("Forbidden", { status: 403 });
 
-      const app = createApp(makeTestConfig(tmpDir, true), {
+      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
         logger: noopLogger,
         ytDlp: mockYtDlp,
-        innertube: makeMockInnertube(),
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         fetchRawFn: mockFetchRaw,
       });
 
@@ -1166,9 +1068,9 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-sec-"));
     try {
       let ytDlpExtractCalls = 0;
-      const app = createApp(makeTestConfig(tmpDir, true), {
+      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
         logger: noopLogger,
-        innertube: makeMockInnertube(),
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
           async isBgutilAvailable() { return false; },
           async extractVideoInfo() {
@@ -1311,7 +1213,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         reset() {},
       } as unknown as AnonymousInnertubeProvider;
 
-      const app = createApp(makeTestConfig(tmpDir, false), {
+      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: fakeInnertube,
         ytDlp: {
@@ -1448,7 +1350,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         reset() {},
       } as unknown as AnonymousInnertubeProvider;
 
-      app = createApp(makeTestConfig(tmpDir, false), {
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: fakeInnertube,
         ytDlp: {
@@ -1674,7 +1576,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         return makeFeed(q, gen, 1);
       };
 
-      app = createApp(makeTestConfig(tmpDir, false), {
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: {
           async getClient() {
@@ -1774,7 +1676,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         },
       });
 
-      app = createApp(makeTestConfig(tmpDir, false), {
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: {
           async getClient() {
@@ -1878,7 +1780,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         },
       });
 
-      app = createApp(makeTestConfig(tmpDir, false), {
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: {
           async getClient() {
@@ -1970,11 +1872,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         });
       };
 
-      const app = createApp(makeTestConfig(tmpDir, false), {
+      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
-        innertube: makeMockInnertube(),
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
           async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
@@ -2092,7 +1994,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         });
       };
 
-      const app = createApp(makeTestConfig(tmpDir, false), {
+      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
@@ -2205,7 +2107,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         reset() {},
       } as unknown as AnonymousInnertubeProvider;
 
-      const app = createApp(makeTestConfig(tmpDir, false), {
+      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: fakeInnertube,
         ytDlp: {
@@ -2294,11 +2196,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       let liveFeedCalls = 0;
       let abortedUpstreamSignals = 0;
       let releaseHolder!: () => void;
-      const cfgM15 = makeTestConfig(path.join(tmpDir, "m15"), false);
+      const cfgM15 = makeTestConfig(path.join(tmpDir, "m15"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
       cfgM15.rss.maxConcurrentUpstream = 1; // 1 slot so we deterministically test semaphore queuing
       const appM15 = createApp(cfgM15, {
         logger: noopLogger,
-        innertube: makeMockInnertube(),
+        innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
           async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
@@ -2372,7 +2274,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         published: { text: "1 day ago" },
       });
 
-      const appBrowse = createApp(makeTestConfig(path.join(tmpDir, "browse"), false), {
+      const appBrowse = createApp(makeTestConfig(path.join(tmpDir, "browse"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         ytDlp: {
           async isBgutilAvailable() { return false; },
@@ -2494,7 +2396,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       appBrowse.stop();
 
       // Round 5 #22: Caption selection requires BOTH label and lang to match when both are provided (no cross-track fallback)
-      const appCap = createApp(makeTestConfig(path.join(tmpDir, "cap-match"), false), {
+      const appCap = createApp(makeTestConfig(path.join(tmpDir, "cap-match"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: {
           async getClient() {
@@ -2554,7 +2456,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       let errGen1ContStarted!: () => void;
       const errGen1ContStartedP = new Promise<void>((r) => { errGen1ContStarted = r; });
       let rejectGen1Cont!: (err: Error) => void;
-      const appR5Browse = createApp(makeTestConfig(path.join(tmpDir, "r5-browse"), false), {
+      const appR5Browse = createApp(makeTestConfig(path.join(tmpDir, "r5-browse"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         fetchFn: async () => new Response("<feed>héllo</feed>", { status: 200, headers: { "Content-Type": "application/atom+xml" } }),
         innertube: {
@@ -2685,7 +2587,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       const failRefreshStartedP = new Promise<void>((r) => { failRefreshStarted = r; });
       let rejectRefreshNow!: (err: Error) => void;
       let searchCalls15 = 0;
-      const appR6Browse = createApp(makeTestConfig(path.join(tmpDir, "r6-browse"), false), {
+      const appR6Browse = createApp(makeTestConfig(path.join(tmpDir, "r6-browse"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: {
           async getClient() {
@@ -2753,7 +2655,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         });
 
       const seenFilters: any[] = [];
-      const app = createApp(makeTestConfig(tmpDir, false), {
+      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: {
           async getClient() {
@@ -2893,7 +2795,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         },
       };
 
-      const app = createApp(makeTestConfig(tmpDir, false), {
+      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: {
           async getClient() {
@@ -3082,7 +2984,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         },
       };
 
-      const app = createApp(makeTestConfig(tmpDir, true), {
+      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
         logger: noopLogger,
         ytDlp: mockYtDlp,
         innertube: membersOnlyInnertube,
@@ -3185,7 +3087,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         },
       };
 
-      const app = createApp(makeTestConfig(tmpDir, true), {
+      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
         logger: noopLogger,
         ytDlp: mockYtDlp,
         innertube: membersOnlyInnertube,
@@ -3235,7 +3137,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
           reset() {},
         } as unknown as AnonymousInnertubeProvider;
 
-        const app = createApp(makeTestConfig(tmpDir, false), {
+        const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
           logger: noopLogger,
           innertube: membersOnlyInnertube,
           ytDlp: {
@@ -3266,9 +3168,9 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         const extractCalls: boolean[] = [];
         let downloadCalls = 0;
 
-        const app = createApp(makeTestConfig(tmpDir, false), {
+        const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
           logger: noopLogger,
-          innertube: makeMockInnertube(),
+          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: {
             async isBgutilAvailable() { return false; },
             async extractVideoInfo(_id, { useAuth }) {
@@ -3335,7 +3237,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
           reset() {},
         } as unknown as AnonymousInnertubeProvider;
 
-        const app = createApp(makeTestConfig(tmpDir, true), {
+        const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
           logger: noopLogger,
           innertube: membersOnlyInnertube,
           ytDlp: {
@@ -3371,9 +3273,9 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         const extractCalls: boolean[] = [];
         let downloadCalls = 0;
 
-        const app = createApp(makeTestConfig(tmpDir, true), {
+        const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
           logger: noopLogger,
-          innertube: makeMockInnertube(),
+          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: {
             async isBgutilAvailable() { return false; },
             async extractVideoInfo(_id, { useAuth }) {
@@ -3413,9 +3315,9 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         const extractCalls: boolean[] = [];
         let downloadCalls = 0;
 
-        const app = createApp(makeTestConfig(tmpDir, true), {
+        const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
           logger: noopLogger,
-          innertube: makeMockInnertube(),
+          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: {
             async isBgutilAvailable() { return false; },
             async extractVideoInfo(_id, { useAuth }) {
@@ -3482,7 +3384,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
           reset() {},
         } as unknown as AnonymousInnertubeProvider;
 
-        const app = createApp(makeTestConfig(tmpDir, true), {
+        const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
           logger: noopLogger,
           innertube: membersOnlyInnertube,
           ytDlp: {
@@ -3524,9 +3426,9 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       fs.utimesSync(userFile, oldTime, oldTime);
 
       expect(() =>
-        createApp({ ...makeTestConfig(explicitDir, false), cacheDirIsDefault: false }, {
+        createApp({ ...makeTestConfig(explicitDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), cacheDirIsDefault: false }, {
           logger: noopLogger,
-          innertube: makeMockInnertube(),
+          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         }),
       ).toThrow(/STEADYTUBE_CACHE_DIR.*empty directory/);
       expect(fs.readFileSync(userFile, "utf8")).toBe("keep me");
@@ -3545,11 +3447,11 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       );
 
       const app = createApp(
-        { ...makeTestConfig(legacyDefaultDir, false), cacheDirIsDefault: true },
+        { ...makeTestConfig(legacyDefaultDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), cacheDirIsDefault: true },
         {
           logger: noopLogger,
           fetchFn: async () => new Response("<feed/>", { status: 200 }),
-          innertube: makeMockInnertube(),
+          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         },
       );
       expect(app.config.cacheDir).toBe(legacyDefaultDir);
@@ -3570,9 +3472,9 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         const extractCalls: boolean[] = [];
         let downloadCalls = 0;
 
-        const app = createApp(makeTestConfig(tmpDir, true), {
+        const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
           logger: noopLogger,
-          innertube: makeMockInnertube(),
+          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: {
             async isBgutilAvailable() { return false; },
             async extractVideoInfo(_id, { useAuth }) {
@@ -3608,9 +3510,9 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         const extractCalls: boolean[] = [];
         let downloadCalls = 0;
 
-        const app = createApp(makeTestConfig(tmpDir, true), {
+        const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
           logger: noopLogger,
-          innertube: makeMockInnertube(),
+          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: {
             async isBgutilAvailable() { return false; },
             async extractVideoInfo(_id, { useAuth }) {
@@ -3658,7 +3560,7 @@ exec sleep 10
 
       // Subcase A: Queue wait timeout on real createYtDlpRunner stays at Tier 1 (no Tier 2 / Tier 3 escalation)
       {
-        const cfg = makeTestConfig(path.join(tmpDir, "wait-timeout"), true);
+        const cfg = makeTestConfig(path.join(tmpDir, "wait-timeout"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true });
         cfg.binaries.ytDlp = stubPath;
         cfg.playback.ytDlpTimeoutMs = 10_000;
         const realRunner = createYtDlpRunner(cfg, noopLogger);
@@ -3681,7 +3583,7 @@ exec sleep 10
 
         const app = createApp(cfg, {
           logger: noopLogger,
-          innertube: makeMockInnertube(),
+          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: spyRunner,
         });
 
@@ -3713,7 +3615,7 @@ exec sleep 10
 
       // Subcase B: Full extraction queue (4 active + 256 queued) fails fast as timeout without Tier 2 / Tier 3
       {
-        const cfg = makeTestConfig(path.join(tmpDir, "queue-full"), true);
+        const cfg = makeTestConfig(path.join(tmpDir, "queue-full"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true });
         cfg.binaries.ytDlp = stubPath;
         cfg.playback.ytDlpTimeoutMs = 10_000;
         const realRunner = createYtDlpRunner(cfg, noopLogger);
@@ -3736,7 +3638,7 @@ exec sleep 10
 
         const app = createApp(cfg, {
           logger: noopLogger,
-          innertube: makeMockInnertube(),
+          innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: spyRunner,
         });
 
@@ -3825,7 +3727,7 @@ exec sleep 10
         reset() {},
       } as unknown as AnonymousInnertubeProvider;
 
-      app = createApp(makeTestConfig(tmpDir, false), {
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: innertubeWithRecs,
         ytDlp: {
@@ -4078,7 +3980,7 @@ exec sleep 10
       } as unknown as AnonymousInnertubeProvider;
 
       const remoteConfig: AppConfig = {
-        ...makeTestConfig(tmpDir, false),
+        ...makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }),
         host: "0.0.0.0",
         allowRemoteBind: true,
       };
