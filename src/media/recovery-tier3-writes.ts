@@ -235,9 +235,6 @@ function settleFailedProgressiveDownload(
     const cur = rec?.targetsByFid.get(binding.formatId);
     if (rec && cur === binding.progressiveTarget) {
       rec.targetsByFid.set(binding.formatId, binding.fallbackTarget);
-      if (binding.itag > 0 && rec.targetsByItag.get(binding.itag) === cur) {
-        rec.targetsByItag.set(binding.itag, binding.fallbackTarget);
-      }
     }
   }
 }

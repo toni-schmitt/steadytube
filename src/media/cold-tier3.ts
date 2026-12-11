@@ -466,7 +466,6 @@ export async function buildResolvedFromEphemeralBuffer(
 
         const recordGen = deps.nextRecordGen();
         const targetsByFid = new Map<string, StreamTarget>();
-        const targetsByItag = new Map<number, StreamTarget>();
         const adaptiveFormats: AdaptiveFormatOutput[] = [];
 
         const vItag = matchedVideoFmt
@@ -500,7 +499,6 @@ export async function buildResolvedFromEphemeralBuffer(
           tier: 3,
         };
         targetsByFid.set(videoFid, videoTarget);
-        targetsByItag.set(vItag, videoTarget);
 
         adaptiveFormats.push({
           index: videoDashRanges.index,
@@ -546,7 +544,6 @@ export async function buildResolvedFromEphemeralBuffer(
           tier: 3,
         };
         targetsByFid.set(audioFid, audioTarget);
-        targetsByItag.set(aItag, audioTarget);
 
         const audioMetadataVerified = audioSlot.wasCached
           ? Boolean(audioSlot.existingEntry?.meta?.sourceRev || audioSlot.existingEntry?.meta?.xtags)
@@ -634,7 +631,6 @@ export async function buildResolvedFromEphemeralBuffer(
           adaptiveFormats,
           durationSec: resolvedDurationSec,
           targetsByFid,
-          targetsByItag,
           captions,
           storyboards: hints.storyboards,
         };

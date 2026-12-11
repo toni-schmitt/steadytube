@@ -64,7 +64,6 @@ describe("tryFastInnertubeDirect", () => {
     expect(record!.expiresAt).toBe(MUXED_EXPIRE_SEC * 1000);
     const muxed = record!.targetsByFid.get("18");
     expect(muxed).toMatchObject({ kind: "remote", itag: 18, url: MUXED_18.url, mimeType: "video/mp4" });
-    expect(record!.targetsByItag.get(18)).toBe(muxed);
   });
 
   test("gives a repeated format id a numeric suffix instead of replacing the first format", async () => {

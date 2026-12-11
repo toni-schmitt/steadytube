@@ -53,7 +53,6 @@ export async function buildResolvedFromYtDlp(
   const directMuxed = deduplicateYtDlpFormats(allFormats.filter(isDirectMuxedFormat));
 
   const targetsByFid = new Map<string, StreamTarget>();
-  const targetsByItag = new Map<number, StreamTarget>();
   const adaptiveFormats: AdaptiveFormatOutput[] = [];
   const recordGen = deps.nextRecordGen();
   let earliestExpireSec = Math.floor(Date.now() / 1000) + 6 * 3600;
@@ -236,9 +235,6 @@ export async function buildResolvedFromYtDlp(
       resolvedAt: Date.now(),
     };
     targetsByFid.set(fmt.format_id, target);
-    if (itag > 0 && (!targetsByItag.has(itag) || !fmt.format_id.includes("drc"))) {
-      targetsByItag.set(itag, target);
-    }
   }
 
   applyDefaultAudioSelection(ytdlpAudioEntries);
@@ -304,7 +300,6 @@ export async function buildResolvedFromYtDlp(
       resolvedAt: Date.now(),
     };
     targetsByFid.set(fmt.format_id, target);
-    if (itag > 0) targetsByItag.set(itag, target);
   }
 
   // Captions: merge yt-dlp subtitles with InnerTube captions
@@ -345,7 +340,6 @@ export async function buildResolvedFromYtDlp(
     adaptiveFormats,
     durationSec,
     targetsByFid,
-    targetsByItag,
     captions,
     storyboards: hints.storyboards,
   };

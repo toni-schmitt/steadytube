@@ -122,7 +122,6 @@ export interface ResolvedVideoRecord {
   adaptiveFormats: AdaptiveFormatOutput[];
   durationSec: number;
   targetsByFid: Map<string, StreamTarget>;
-  targetsByItag: Map<number, StreamTarget>;
   captions: CaptionTrackRef[];
   storyboards: Array<{
     template_url: string;
@@ -245,9 +244,9 @@ export function doesTargetMatchRequestIdentity(
 }
 
 /**
- * Puts `target` into the cached record of its video, under its format id and, by the rule below,
- * its itag. With `expectedCurrent`, only while the record still holds that target for the format,
- * so a target from a newer resolution is never overwritten.
+ * Puts `target` into the cached record of its video, under its format id. With `expectedCurrent`,
+ * only while the record still holds that target for the format, so a target from a newer
+ * resolution is never overwritten.
  */
 export function replaceStreamTargetInRecord(
   cache: TtlLruCache<string, ResolvedVideoRecord>,
@@ -258,15 +257,6 @@ export function replaceStreamTargetInRecord(
   if (!rec) return;
   if (expectedCurrent && rec.targetsByFid.get(target.formatId) !== expectedCurrent) return;
   rec.targetsByFid.set(target.formatId, target);
-  // Not `itag <= 0`: a NaN itag must not get an entry either.
-  if (!(target.itag > 0)) return;
-  // The itag serves requests without a format id. A DRC variant takes it only when it is free,
-  // held by the replaced target or by the same format, so it never displaces another format there.
-  const holder = rec.targetsByItag.get(target.itag);
-  const isDrc = target.formatId.includes("drc");
-  if (!holder || holder === expectedCurrent || holder.formatId === target.formatId || !isDrc) {
-    rec.targetsByItag.set(target.itag, target);
-  }
 }
 
 /**
@@ -277,52 +267,40 @@ export function replaceStreamTargetInRecord(
  */
 export function findStreamTargetInRecord(
   rec: ResolvedVideoRecord,
-  formatId: string | null,
+  formatId: string,
   itag: number | null,
   expected?: ExpectedTargetIdentity,
 ): StreamTarget | null {
-  if (formatId) {
-    const exact = rec.targetsByFid.get(formatId);
-    if (exact) {
-      return doesTargetMatchRequestIdentity(exact, expected) ? exact : null;
-    }
-    if (formatId.startsWith("tier3-")) {
-      return null;
-    }
-    if (itag && itag > 0 && (expected?.layout || (expected?.clen && expected.clen > 0))) {
-      const wantDrc = formatId.includes("drc");
-      const matches: StreamTarget[] = [];
-      for (const candidate of rec.targetsByFid.values()) {
-        if (candidate.itag !== itag) continue;
-        if (candidate.formatId.startsWith("tier3-")) continue;
-        const candDrc =
-          candidate.kind === "remote"
-            ? Boolean(candidate.isDrc || candidate.formatId.includes("drc"))
-            : candidate.formatId.includes("drc");
-        if (candDrc !== wantDrc) continue;
-        if (!doesTargetMatchRequestIdentity(candidate, expected)) continue;
-        // If layout wasn't provided, require authoritative exact size equality for itag fallback
-        if (!expected.layout) {
-          const exactSize = candidate.kind === "remote" ? candidate.clen : candidate.size;
-          if (!expected.clen || exactSize !== expected.clen) continue;
-        }
-        matches.push(candidate);
-      }
-      // Require unambiguous match (prevents colliding same-itag/same-layout multi-audio languages)
-      if (matches.length === 1) {
-        return matches[0]!;
-      }
-    }
+  const exact = rec.targetsByFid.get(formatId);
+  if (exact) {
+    return doesTargetMatchRequestIdentity(exact, expected) ? exact : null;
+  }
+  if (formatId.startsWith("tier3-")) {
     return null;
   }
-
-  if (itag && itag > 0) {
-    const byItag = rec.targetsByItag.get(itag);
-    if (byItag && doesTargetMatchRequestIdentity(byItag, expected)) {
-      return byItag;
-    }
+  if (!itag || itag <= 0 || !expected || !(expected.layout || (expected.clen && expected.clen > 0))) {
+    return null;
   }
-  return null;
+  const wantDrc = formatId.includes("drc");
+  const matches: StreamTarget[] = [];
+  for (const candidate of rec.targetsByFid.values()) {
+    if (candidate.itag !== itag) continue;
+    if (candidate.formatId.startsWith("tier3-")) continue;
+    const candDrc =
+      candidate.kind === "remote"
+        ? Boolean(candidate.isDrc || candidate.formatId.includes("drc"))
+        : candidate.formatId.includes("drc");
+    if (candDrc !== wantDrc) continue;
+    if (!doesTargetMatchRequestIdentity(candidate, expected)) continue;
+    // If layout wasn't provided, require authoritative exact size equality for itag fallback
+    if (!expected.layout) {
+      const exactSize = candidate.kind === "remote" ? candidate.clen : candidate.size;
+      if (!expected.clen || exactSize !== expected.clen) continue;
+    }
+    matches.push(candidate);
+  }
+  // Require unambiguous match (prevents colliding same-itag/same-layout multi-audio languages)
+  return matches.length === 1 ? matches[0]! : null;
 }
 
 export function parseRangeBounds(rangeStr: string): { start: number; end: number } | null {

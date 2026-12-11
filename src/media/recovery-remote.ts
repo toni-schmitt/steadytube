@@ -259,14 +259,6 @@ function publishVerifiedCandidate(
   const liveRec = deps.cache.get(ctx.videoId);
   if (liveRec && liveRec.targetsByFid.get(ctx.cacheFormatId) === ctx.failedTarget) {
     liveRec.targetsByFid.set(ctx.cacheFormatId, merged);
-    if (
-      ctx.itag > 0 &&
-      (!liveRec.targetsByItag.has(ctx.itag) ||
-        liveRec.targetsByItag.get(ctx.itag) === ctx.failedTarget ||
-        (!merged.isDrc && liveRec.targetsByItag.get(ctx.itag)?.formatId === ctx.cacheFormatId))
-    ) {
-      liveRec.targetsByItag.set(ctx.itag, merged);
-    }
     if (freshRec.expiresAt > liveRec.expiresAt) {
       liveRec.expiresAt = freshRec.expiresAt;
     }

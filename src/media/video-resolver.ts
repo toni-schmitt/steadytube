@@ -288,7 +288,7 @@ export class VideoResolver {
 
   getStreamTarget(
     videoId: string,
-    formatId: string | null,
+    formatId: string,
     itag: number | null,
     expected?: ExpectedTargetIdentity,
   ): StreamTarget | null {
