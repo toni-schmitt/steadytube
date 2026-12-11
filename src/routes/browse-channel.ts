@@ -4,6 +4,7 @@ import type { AnonymousInnertubeProvider } from "../innertube/client.ts";
 import { ContinuationStore } from "../innertube/continuation-store.ts";
 import {
   CACHE_ORIGIN,
+  descriptionToHtml,
   mapChannelHeaderAndMeta,
   mapYoutubeiPlaylistCard,
   mapYoutubeiVideoNode,
@@ -87,10 +88,11 @@ export class ChannelRoutes {
       try {
         const about: any = await channel.getAbout();
         const details = about?.metadata || about;
-        if (details?.views) base.totalViews = parseCompactNumber(details.views);
+        if (details?.view_count) base.totalViews = parseCompactNumber(details.view_count);
         if (details?.joined_date) base.joined = parseRelativeTimeToUnixSec(details.joined_date);
         if (details?.description && !base.description) {
           base.description = textOf(details.description);
+          base.descriptionHtml = descriptionToHtml(base.description);
         }
       } catch {
         // Optional enrichment; non-fatal
@@ -138,12 +140,10 @@ export class ChannelRoutes {
         return Response.json({ comments: [], continuation: null });
       }
 
-      const client = await this.innertube.getClient();
-
       if (tab === "search") {
         // Driven here, not awaited as an async method, so the response is returned in the same
         // microtask as the last paging check; see searchChannel.
-        const search = this.searchChannel(client, channelIdOrHandle, url, origin);
+        const search = this.searchChannel(channelIdOrHandle, url, origin);
         let progress = search.next();
         while (!progress.done) {
           let settled: unknown;
@@ -158,6 +158,7 @@ export class ChannelRoutes {
         return progress.value;
       }
 
+      const client = await this.innertube.getClient();
       const resolvedId = await this.normalizeChannelId(client, channelIdOrHandle);
       const channel: any = await client.getChannel(resolvedId);
       const { channelId, channelAuthor } = channelIdentity(channel, resolvedId);
@@ -168,10 +169,13 @@ export class ChannelRoutes {
       const msg = err instanceof Error ? err.message : String(err);
       this.logger.warn("Channel tab fetch failed", { channelIdOrHandle, tab, error: msg });
       if (/does not have|no videos|not found/i.test(msg)) {
+        // youtubei.js throws "Search tab not found" for a channel without a search tab.
         return Response.json(
-          tab === "playlists" || tab === "releases" || tab === "podcasts" || tab === "courses"
-            ? { playlists: [], continuation: null }
-            : { videos: [], continuation: null },
+          tab === "search"
+            ? []
+            : tab === "playlists" || tab === "releases" || tab === "podcasts" || tab === "courses"
+              ? { playlists: [], continuation: null }
+              : { videos: [], continuation: null },
         );
       }
       return Response.json({ error: msg }, { status: 500 });
@@ -192,11 +196,13 @@ export class ChannelRoutes {
       (state!.channelId === channelIdOrHandle || state!.channelParam === channelIdOrHandle);
     if (!state || !matchesOwner) {
       return Response.json(
-        isPlaylistTab
-          ? { playlists: [], continuation: null }
-          : tab === "community" || tab === "posts"
-            ? { comments: [], continuation: null }
-            : { videos: [], continuation: null },
+        tab === "search"
+          ? []
+          : isPlaylistTab
+            ? { playlists: [], continuation: null }
+            : tab === "community" || tab === "posts"
+              ? { comments: [], continuation: null }
+              : { videos: [], continuation: null },
       );
     }
     const nextFeed = await state.feed.getContinuation();
@@ -242,21 +248,12 @@ export class ChannelRoutes {
    * from a different session generation.
    */
   private *searchChannel(
-    client: any,
     channelIdOrHandle: string,
     url: URL,
     origin: string,
   ): Generator<Promise<unknown>, Response, unknown> {
-    let channel: any;
-    let identity = this.searchChannelIdentities.get(channelIdOrHandle);
-    if (!identity) {
-      const resolvedId = (yield this.normalizeChannelId(client, channelIdOrHandle)) as string;
-      channel = yield client.getChannel(resolvedId);
-      identity = channelIdentity(channel, resolvedId);
-      this.searchChannelIdentities.set(channelIdOrHandle, identity);
-    }
-    const { channelId, channelAuthor } = identity;
-
+    // Checked before any upstream call, so an invalid request costs no channel lookup and cannot
+    // fail with that lookup's error.
     const q = (url.searchParams.get("q") || "").trim();
     if (!q) return Response.json([]);
     if (q.length > MAX_SEARCH_QUERY_LEN) {
@@ -266,6 +263,17 @@ export class ChannelRoutes {
     if (page > MAX_SEARCH_PAGES) {
       return Response.json([]);
     }
+
+    const client: any = yield this.innertube.getClient();
+    let channel: any;
+    let identity = this.searchChannelIdentities.get(channelIdOrHandle);
+    if (!identity) {
+      const resolvedId = (yield this.normalizeChannelId(client, channelIdOrHandle)) as string;
+      channel = yield client.getChannel(resolvedId);
+      identity = channelIdentity(channel, resolvedId);
+      this.searchChannelIdentities.set(channelIdOrHandle, identity);
+    }
+    const { channelId, channelAuthor } = identity;
     const sessionKey = `chsearch:${channelId}:${q}`;
     let session = (yield getOrInitSession(this.searchSessions, this.searchInitInflight, sessionKey, page === 1, async () => {
       if (!channel) {
