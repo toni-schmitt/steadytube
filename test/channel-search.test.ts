@@ -5,7 +5,7 @@ import path from "node:path";
 import { noopLogger } from "../src/logger.ts";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import { createApp } from "../src/server.ts";
-import { makeTestConfig, ROUTER_CONFIG_OVERRIDES } from "./helpers/app.ts";
+import { makeTestConfig, ROUTER_CONFIG_OVERRIDES, unusedYtDlp } from "./helpers/app.ts";
 
 describe("channel search sessions", () => {
   test("serializes concurrent channel search pagination and keeps its session generations consistent", async () => {
@@ -102,10 +102,7 @@ describe("channel search sessions", () => {
       app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: fakeInnertube,
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
       });
       const chSearch = (q: string, page: number) =>
         app!.fetch(
@@ -337,10 +334,7 @@ describe("channel search sessions", () => {
           },
           reset() {},
         } as unknown as AnonymousInnertubeProvider,
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
       });
       const chSearch = (channel: string, q: string, page: number) =>
         app!.fetch(new Request(`http://127.0.0.1:8787/api/v1/channels/${channel}/search?q=${q}&page=${page}`));
@@ -437,10 +431,7 @@ describe("channel search sessions", () => {
           },
           reset() {},
         } as unknown as AnonymousInnertubeProvider,
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
       });
       const chSearch = (channel: string, page: number) =>
         app!.fetch(new Request(`http://127.0.0.1:8787/api/v1/channels/${channel}/search?q=cats&page=${page}`));

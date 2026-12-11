@@ -1,5 +1,6 @@
 import type { AppConfig } from "../../src/config.ts";
 import type { AnonymousInnertubeProvider } from "../../src/innertube/client.ts";
+import type { YtDlpRunner } from "../../src/media/ytdlp.ts";
 
 export interface TestConfigOverrides {
   authEnabled?: boolean;
@@ -197,3 +198,103 @@ export const ROUTER_INNERTUBE_OPTIONS: MockInnertubeOptions = {
     },
   },
 };
+
+// For an app whose test never reaches yt-dlp: any call fails the request that made it.
+export const unusedYtDlp: YtDlpRunner = {
+  async extractVideoInfo() { throw new Error("unused"); },
+  async downloadFormat() { throw new Error("unused"); },
+};
+
+export interface BrowseInnertube {
+  innertube: AnonymousInnertubeProvider;
+  // Resolves once the first search's page-2 continuation starts. That continuation then waits
+  // until rejectGen1Continuation is called.
+  gen1ContinuationStarted: Promise<void>;
+  rejectGen1Continuation: (err: Error) => void;
+}
+
+// Every video has two comment pages. Every search call starts a new generation g with two pages,
+// whose videos are gen<g>_page1 and gen<g>_page2.
+export function makeBrowseInnertube(): BrowseInnertube {
+  const makeVid = (id: string, title: string) => ({
+    type: "Video",
+    id,
+    title: { text: title },
+    author: { name: "Author", id: "UC1111111111111111111111" },
+    duration: { seconds: 60 },
+    view_count: { text: "100 views" },
+    published: { text: "1 day ago" },
+  });
+
+  let sGen = 0;
+  let errGen1ContStarted!: () => void;
+  const errGen1ContStartedP = new Promise<void>((r) => { errGen1ContStarted = r; });
+  let rejectGen1Cont!: (err: Error) => void;
+
+  const innertube = {
+    async getClient() {
+      return {
+        async getComments(vid: string) {
+          return {
+            header: { count: "2" },
+            contents: [
+              {
+                comment: {
+                  comment_id: `c_${vid}_1`,
+                  author: { name: "User", id: "UC1111111111111111111111", thumbnails: [] },
+                  content: { text: `Comment on ${vid}` },
+                  published_time: "1 day ago",
+                  like_count: "1",
+                },
+                has_replies: false,
+              },
+            ],
+            has_continuation: true,
+            async getContinuation() {
+              return {
+                header: { count: "2" },
+                contents: [
+                  {
+                    comment: {
+                      comment_id: `c_${vid}_2`,
+                      author: { name: "User", id: "UC1111111111111111111111", thumbnails: [] },
+                      content: { text: `Page 2 on ${vid}` },
+                      published_time: "1 day ago",
+                      like_count: "2",
+                    },
+                    has_replies: false,
+                  },
+                ],
+                has_continuation: false,
+              };
+            },
+          };
+        },
+        async search() {
+          const g = ++sGen;
+          return {
+            results: [makeVid(`gen${g}_page1`, `G${g} P1`)],
+            has_continuation: true,
+            async getContinuation() {
+              if (g === 1) {
+                errGen1ContStarted();
+                await new Promise<void>((_, reject) => { rejectGen1Cont = reject; });
+              }
+              return {
+                results: [makeVid(`gen${g}_page2`, `G${g} P2`)],
+                has_continuation: false,
+              };
+            },
+          };
+        },
+      };
+    },
+    reset() {},
+  } as unknown as AnonymousInnertubeProvider;
+
+  return {
+    innertube,
+    gen1ContinuationStarted: errGen1ContStartedP,
+    rejectGen1Continuation: (err) => rejectGen1Cont(err),
+  };
+}

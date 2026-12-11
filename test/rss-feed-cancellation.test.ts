@@ -4,12 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { noopLogger } from "../src/logger.ts";
 import { createApp } from "../src/server.ts";
-import {
-  makeMockInnertube,
-  makeTestConfig,
-  ROUTER_CONFIG_OVERRIDES,
-  ROUTER_INNERTUBE_OPTIONS,
-} from "./helpers/app.ts";
+import { makeMockInnertube, makeTestConfig, ROUTER_CONFIG_OVERRIDES, ROUTER_INNERTUBE_OPTIONS, unusedYtDlp } from "./helpers/app.ts";
 
 describe("RSS feed cancellation", () => {
   test("a feed request aborted while another request holds the only upstream slot gets 499 and makes no upstream call after the slot frees", async () => {
@@ -24,10 +19,7 @@ describe("RSS feed cancellation", () => {
       appM15 = createApp(cfgM15, {
         logger: noopLogger,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
         fetchFn: async (input, init) => {
           const u = input.toString();
           if (u.includes("UULF_HOLDER")) {
@@ -80,10 +72,7 @@ describe("RSS feed cancellation", () => {
       appM15 = createApp(cfgM15, {
         logger: noopLogger,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
         fetchFn: async (input, init) => {
           const u = input.toString();
           if (u.includes("UULF_HOLDER")) {
