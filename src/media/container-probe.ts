@@ -42,8 +42,9 @@ export function probeLocalFileDashRanges(
   maxHeaderReadBytes = 65536,
   knownCuesOffset?: number,
 ): DashByteRanges | null {
-  // Cleanup can delete a cache entry between its lookup and this probe; callers treat null as
-  // "no usable ranges", where a throw would fail the playback request.
+  // Cleanup can delete a cache entry between its lookup and this probe, and the playback route
+  // must then skip the entry instead of failing the request. Read errors still throw: recovery
+  // callers treat null as a layout mismatch, but retry or fall back on a thrown error.
   let fd: number;
   try {
     fd = fs.openSync(filePath, "r");
@@ -78,8 +79,6 @@ export function probeLocalFileDashRanges(
 
     const mp4 = parseMp4DashRanges(buf);
     return mp4 && mp4.indexEnd < stat.size ? mp4 : null;
-  } catch {
-    return null;
   } finally {
     fs.closeSync(fd);
   }

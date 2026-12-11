@@ -116,15 +116,11 @@ describe("container-probe", () => {
     }
   });
 
-  test("probeLocalFileDashRanges returns null for a file it cannot open or read", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-probe-unreadable-"));
+  test("probeLocalFileDashRanges returns null for a file it cannot open", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-probe-missing-"));
     try {
       expect(probeLocalFileDashRanges(path.join(tmpDir, "missing.mp4"), "video/mp4")).toBeNull();
-      // A directory opens, but reading it fails with EISDIR.
-      const dirPath = path.join(tmpDir, "dir.webm");
-      fs.mkdirSync(dirPath);
-      fs.writeFileSync(path.join(dirPath, "padding"), "");
-      expect(probeLocalFileDashRanges(dirPath, "video/webm")).toBeNull();
+      expect(probeLocalFileDashRanges(path.join(tmpDir, "missing.webm"), "video/webm")).toBeNull();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
