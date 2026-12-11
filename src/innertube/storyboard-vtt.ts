@@ -15,26 +15,30 @@ export function buildStoryboardWebVtt(
   targetHeight: number,
   origin: string,
 ): string {
-  if (!boards || boards.length === 0 || durationSec <= 0) {
+  if (!boards || durationSec <= 0) {
     return "WEBVTT\n\n";
   }
 
-  // Pick board closest to requested height (usually 90px in FreeTube)
-  const chosen = [...boards].sort(
-    (a, b) => Math.abs(a.thumbnail_height - targetHeight) - Math.abs(b.thumbnail_height - targetHeight),
-  )[0]!;
+  // Pick the usable board closest to the requested height (usually 90px in FreeTube); a closer
+  // board without thumbnails or a grid would otherwise yield an empty track.
+  const chosen = boards
+    .filter((b) => b.template_url && b.columns * b.rows > 0 && b.thumbnail_count > 0)
+    .sort((a, b) => Math.abs(a.thumbnail_height - targetHeight) - Math.abs(b.thumbnail_height - targetHeight))[0];
+  if (!chosen) return "WEBVTT\n\n";
 
   const perSheet = chosen.columns * chosen.rows;
-  if (perSheet <= 0 || chosen.thumbnail_count <= 0) return "WEBVTT\n\n";
-
   const sheetCount = Math.ceil(chosen.thumbnail_count / perSheet);
-  const stepSec = chosen.interval > 0 ? chosen.interval / 1000 : durationSec / (sheetCount * perSheet);
+  // Without an interval, the thumbnails that exist share the whole duration.
+  const stepSec = chosen.interval > 0 ? chosen.interval / 1000 : durationSec / chosen.thumbnail_count;
 
+  // From whole milliseconds, so that rounding carries into the minutes instead of printing ":60.000".
   const fmtTime = (totalSec: number): string => {
-    const hrs = Math.floor(totalSec / 3600);
-    const mins = Math.floor((totalSec % 3600) / 60);
-    const secs = totalSec % 60;
-    return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${secs.toFixed(3).padStart(6, "0")}`;
+    const totalMs = Math.round(totalSec * 1000);
+    const hrs = Math.floor(totalMs / 3_600_000);
+    const mins = Math.floor(totalMs / 60_000) % 60;
+    const secs = Math.floor(totalMs / 1000) % 60;
+    const ms = totalMs % 1000;
+    return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${String(ms).padStart(3, "0")}`;
   };
 
   let vtt = "WEBVTT\n\n";

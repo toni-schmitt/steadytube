@@ -243,11 +243,14 @@ export class VideoRoutes {
 
     const height = Number(url.searchParams.get("height") || 90) || 90;
     const vtt = this.resolver.getStoryboardVtt(videoId, height, origin);
+    // A track without cues is the placeholder for a video that is not resolved yet; cached, it
+    // would keep the client's seek previews empty after the video resolves.
+    const hasCues = vtt.trim() !== "WEBVTT";
     return new Response(vtt, {
       status: 200,
       headers: {
         "Content-Type": "text/vtt; charset=utf-8",
-        "Cache-Control": "public, max-age=1800",
+        "Cache-Control": hasCues ? "public, max-age=1800" : "no-store",
       },
     });
   }
