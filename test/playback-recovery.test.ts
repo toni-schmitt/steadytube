@@ -315,10 +315,13 @@ describe("Mid-playback recovery state machine", () => {
       const totalClen = MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES + 10 * 1024 * 1024;
       let downloadCalls = 0;
       let extractCalls = 0;
+      // The auth flag of every lookup, in order.
+      const lookups: boolean[] = [];
 
       const mockYtDlp: YtDlpRunner = {
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           extractCalls++;
+          lookups.push(useAuth);
           if (useAuth || extractCalls > 1) {
             throw new Error("upstream refresh failed");
           }
@@ -402,7 +405,7 @@ describe("Mid-playback recovery state machine", () => {
       expect(res.status).toBe(503);
       expect(downloadCalls).toBe(0);
       // The first resolution, then the anonymous and the signed-in refresh.
-      expect(extractCalls).toBe(3);
+      expect(lookups).toEqual([false, false, true]);
 
       app.stop();
     } finally {
