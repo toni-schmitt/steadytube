@@ -27,19 +27,16 @@ export function createLogger(options: { level: LogLevel; logDir?: string }): Log
   if (options.logDir) {
     try {
       fs.mkdirSync(options.logDir, { recursive: true });
-      const filePath = path.join(options.logDir, "daemon.log");
-      // Creates the file, so an unwritable one is found now and the console takes over.
-      fs.appendFileSync(filePath, "");
-      logFileBytes = fs.statSync(filePath).size;
-      logFilePath = filePath;
+      logFilePath = path.join(options.logDir, "daemon.log");
+      logFileBytes = fs.statSync(logFilePath, { throwIfNoEntry: false })?.size ?? 0;
     } catch {
       logFilePath = null;
     }
   }
 
   // Under launchd or a Homebrew service, stdout and stderr go to files that nothing rotates, so
-  // the console gets a copy only in a terminal, or every line when there is no log file.
-  const writeToConsole = !logFilePath || Boolean(process.stdout.isTTY);
+  // outside a terminal the console gets only the lines that the log file could not take.
+  const copyToConsole = Boolean(process.stdout.isTTY);
 
   function appendToLogFile(filePath: string, line: string): void {
     if (logFileBytes >= MAX_LOG_FILE_BYTES) {
@@ -62,19 +59,21 @@ export function createLogger(options: { level: LogLevel; logDir?: string }): Log
     const metaStr = meta && Object.keys(meta).length > 0 ? ` ${JSON.stringify(meta)}` : "";
     const line = `${ts} [${level.toUpperCase()}] ${msg}${metaStr}\n`;
 
-    if (writeToConsole) {
+    let writtenToFile = false;
+    if (logFilePath) {
+      try {
+        appendToLogFile(logFilePath, line);
+        writtenToFile = true;
+      } catch {
+        // The line goes to the console below; a logging IO error must not crash the daemon.
+      }
+    }
+
+    if (copyToConsole || !writtenToFile) {
       if (level === "error" || level === "warn") {
         process.stderr.write(line);
       } else {
         process.stdout.write(line);
-      }
-    }
-
-    if (logFilePath) {
-      try {
-        appendToLogFile(logFilePath, line);
-      } catch {
-        // Ignore logging IO errors to avoid crashing daemon
       }
     }
   }

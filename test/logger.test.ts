@@ -66,6 +66,17 @@ describe("createLogger", () => {
     expect(consoleLines.join("")).toContain("[INFO] started");
   });
 
+  test("writes a line to the console when the log file cannot be written after start-up", () => {
+    setStdoutIsTty(false);
+    const logDir = path.join(tmpDir, "logs");
+    const logger = createLogger({ level: "info", logDir });
+    fs.rmSync(logDir, { recursive: true, force: true });
+
+    logger.info("after the log directory was removed");
+
+    expect(consoleLines.join("")).toContain("[INFO] after the log directory was removed");
+  });
+
   test("rotates at 10 MiB by a size it tracks itself, after one stat", () => {
     setStdoutIsTty(false);
     const logPath = path.join(tmpDir, "daemon.log");
