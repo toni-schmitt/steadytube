@@ -14,6 +14,7 @@ import { makeGlobalSidxMp4Bytes, makeMp4StreamBytes } from "./helpers/media-byte
 describe("Mid-playback recovery state machine", () => {
   test("rejects old cold Tier 3 or layout-mismatched URLs with 410 instead of falling back by itag", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-layout-bind-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const mp4Bytes = makeMp4StreamBytes(600);
       const mockYtDlp: YtDlpRunner = {
@@ -43,7 +44,7 @@ describe("Mid-playback recovery state machine", () => {
         async downloadFormat() { throw new Error("unused"); },
       };
 
-      const app = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+      app = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
         logger: noopLogger,
         ytDlp: mockYtDlp,
         innertube: makeMockInnertube(),
@@ -77,9 +78,8 @@ describe("Mid-playback recovery state machine", () => {
         ),
       );
       expect(staleLayoutRes.status).toBe(410);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -284,6 +284,7 @@ describe("Mid-playback recovery state machine", () => {
 
   test("cold Tier 3 keys cached tracks by selected format_id so AV1 and H.264 representations never collide", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-cold-key-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const av1Bytes = makeGlobalSidxMp4Bytes(220);
       const h264Bytes = makeGlobalSidxMp4Bytes(300);
@@ -359,7 +360,7 @@ describe("Mid-playback recovery state machine", () => {
         },
       };
 
-      const app = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+      app = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
         logger: noopLogger,
         ytDlp: coldYtDlp,
         innertube: makeMockInnertube(),
@@ -385,9 +386,8 @@ describe("Mid-playback recovery state machine", () => {
       expect(v2.url).toContain("fid=tier3-v-137");
       expect(v2.clen).toBe(String(h264Bytes.byteLength));
       expect(downloadedSelectors).toEqual(["399", "140", "137"]);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

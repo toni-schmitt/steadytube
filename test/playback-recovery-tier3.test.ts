@@ -91,6 +91,7 @@ describe("Mid-playback recovery state machine", () => {
 
   test("streams Tier 3 progressively before full download finishes, then promotes to local buffer", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-tier3-prog-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const mp4Bytes = makeMp4StreamBytes(1000);
       let finishDownload!: () => void;
@@ -184,7 +185,7 @@ describe("Mid-playback recovery state machine", () => {
 
       const mockFetchRaw = async () => new Response("Forbidden", { status: 403 });
 
-      const app = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+      app = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
         logger: noopLogger,
         ytDlp: mockYtDlp,
         innertube: makeMockInnertube(),
@@ -210,15 +211,15 @@ describe("Mid-playback recovery state machine", () => {
       expect(res2.headers.get("x-steadytube-tier")).toBe("3-buffer");
       expect(new Uint8Array(await res2.arrayBuffer())).toEqual(mp4Bytes.subarray(900, 1000));
       expect(cancelCount).toBe(0);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("resolves synthetic InnerTube formatId to verified yt-dlp format_id before progressive Tier 3", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-synfid-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const webmFixture = makeWebmStreamBytes(400);
       const audioBytes = webmFixture.bytes;
@@ -341,7 +342,7 @@ describe("Mid-playback recovery state machine", () => {
         },
       };
 
-      const app = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
+      app = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
         logger: noopLogger,
         ytDlp: mockYtDlp,
         innertube: fastInnertube,
@@ -367,9 +368,8 @@ describe("Mid-playback recovery state machine", () => {
           { formatId: "251-en-US-en-US.4", itag: 251, clen: 600, isDrc: false },
         ),
       ).toBeNull();
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
