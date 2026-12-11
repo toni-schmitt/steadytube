@@ -73,6 +73,7 @@ function buildHeadersRecord(input: Headers): Record<string, string> {
 function buildOutboundHeaders(
   url: URL,
   headers: Headers,
+  bodyBuf: Buffer | null,
   raw: boolean,
 ): Record<string, string> {
   const reqHeaders = buildHeadersRecord(headers);
@@ -80,8 +81,11 @@ function buildOutboundHeaders(
   if (!reqHeaders["accept-encoding"]) {
     reqHeaders["accept-encoding"] = raw ? "identity" : "gzip, deflate, br";
   }
-  // No Content-Length here: Bun's node:http client sends the written body's real length and
-  // replaces any value set on the request.
+  // Bun's node:http client replaces this with the real length of a body it writes. An empty body
+  // is never written, and for some methods (OPTIONS) this is then the only Content-Length sent.
+  if (bodyBuf && !reqHeaders["content-length"]) {
+    reqHeaders["content-length"] = String(bodyBuf.byteLength);
+  }
   return reqHeaders;
 }
 
@@ -238,7 +242,7 @@ async function doSingleIpv4Request(
 
   const remainingMs = Math.max(100, options.deadlineAt - Date.now());
 
-  const reqHeaders = buildOutboundHeaders(url, headers, options.raw);
+  const reqHeaders = buildOutboundHeaders(url, headers, bodyBuf, options.raw);
 
   return await new Promise((resolve, reject) => {
     let settled = false;
