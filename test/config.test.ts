@@ -302,7 +302,7 @@ describe("config validation and loading", () => {
     );
   });
 
-  test("validates numeric limits, string/enum settings, and Semaphore constructor", () => {
+  test("rejects out-of-range, non-integer and non-numeric limits, naming the setting and the config file", () => {
     const dir = makeTempDir();
 
     const invalidNumericCases: Array<[string, Record<string, unknown>]> = [
@@ -333,6 +333,10 @@ describe("config validation and loading", () => {
         expect(() => loadConfig(cfgPath)).toThrow(cfgPath);
       });
     }
+  });
+
+  test("accepts the largest signed 32-bit value for both timeouts", () => {
+    const dir = makeTempDir();
 
     // Max 32-bit signed int timeout is accepted
     const maxTimeoutPath = writeConfigFile(
@@ -349,6 +353,10 @@ describe("config validation and loading", () => {
       expect(cfg.playback.ytDlpTimeoutMs).toBe(2_147_483_647);
       expect(cfg.playback.streamStallTimeoutMs).toBe(2_147_483_647);
     });
+  });
+
+  test("accepts zero TTLs for RSS and thumbnails and a zero thumbnail maxEntryBytes", () => {
+    const dir = makeTempDir();
 
     // Valid 0 TTL for RSS & thumbnails and 0 thumbnail maxEntryBytes are accepted
     const zeroTtlPath = writeConfigFile(
@@ -365,6 +373,10 @@ describe("config validation and loading", () => {
       expect(cfg.thumbnails.cacheTtlSec).toBe(0);
       expect(cfg.thumbnails.maxEntryBytes).toBe(0);
     });
+  });
+
+  test("rejects an invalid logLevel from the config file and from STEADYTUBE_LOG_LEVEL", () => {
+    const dir = makeTempDir();
 
     // Invalid logLevel from file and env
     const badLogCfg = writeConfigFile(dir, JSON.stringify({ logLevel: "verbose" }));
@@ -377,6 +389,10 @@ describe("config validation and loading", () => {
       expect(() => loadConfig(okCfg)).toThrow("logLevel");
       expect(() => loadConfig(okCfg)).toThrow("STEADYTUBE_LOG_LEVEL");
     });
+  });
+
+  test("rejects a bgutilPotUrl that is not an http(s) URL with a host", () => {
+    const dir = makeTempDir();
 
     // Invalid bgutilPotUrl (including forms that Python urlsplit parses without host)
     for (const badUrl of [
@@ -391,6 +407,10 @@ describe("config validation and loading", () => {
         expect(() => loadConfig(badUrlCfg)).toThrow(badUrlCfg);
       });
     }
+  });
+
+  test("rejects empty or non-string string settings from the config file and from the environment", () => {
+    const dir = makeTempDir();
 
     // Invalid string settings from file and env
     const invalidStringCases: Array<[string, Record<string, unknown>]> = [
@@ -419,7 +439,9 @@ describe("config validation and loading", () => {
         expect(() => loadConfig(emptyCfg)).toThrow(envVar);
       });
     }
+  });
 
+  test("Semaphore rejects NaN, non-numeric, fractional, zero, negative and infinite limits", () => {
     // Semaphore rejects NaN, non-numeric, float, 0, negative, Infinity
     expect(() => new Semaphore(NaN)).toThrow();
     expect(() => new Semaphore(0)).toThrow();
