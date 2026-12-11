@@ -41,7 +41,12 @@ describe("shutdown", () => {
       );
       await new Promise((r) => setTimeout(r, 20));
       app.stop();
-      await startupDone;
+      await Promise.race([
+        startupDone,
+        Bun.sleep(2_000).then(() => {
+          throw new Error("the progressive startup did not settle within 2 s of stop()");
+        }),
+      ]);
       const resAfterStop = await pendingRes;
       expect(state.startupCancelCalled).toBe(true);
       expect(resAfterStop.status).toBe(503);
@@ -54,13 +59,13 @@ describe("shutdown", () => {
   test("when awaitShutdown times out during a cold Tier 3 download, the cache lock stays held until the download finishes", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-shutdown-lock-timeout-"));
     let app2: ReturnType<typeof createApp> | undefined;
+    let releaseDl2: (() => void) | undefined;
     try {
       const mp4Bytes = makeGlobalSidxMp4Bytes(400);
       const audBytes = makeGlobalSidxMp4Bytes(280);
 
       let dl2Started!: () => void;
       const dl2StartedP = new Promise<void>((r) => { dl2Started = r; });
-      let releaseDl2!: () => void;
       const lockDir2 = path.join(tmpDir, "r6-lock-timeout");
       app2 = createApp(makeTestConfig(lockDir2, { authEnabled: false }), {
         logger: noopLogger,
@@ -99,11 +104,12 @@ describe("shutdown", () => {
       expect(fs.existsSync(path.join(lockDir2, ".steadytube.lock"))).toBe(true);
       expect(() => new EphemeralStore(lockDir2, 10_000, 60_000)).toThrow(`Could not lock cache directory "${lockDir2}"`);
       // Once download settles, lock is released automatically!
-      releaseDl2();
+      releaseDl2!();
       await pendingCold2;
       await app2.awaitShutdown(1000);
       expect(fs.existsSync(path.join(lockDir2, ".steadytube.lock"))).toBe(false);
     } finally {
+      releaseDl2?.();
       app2?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
