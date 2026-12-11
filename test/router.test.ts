@@ -1389,12 +1389,12 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       const fetchesFor = (q: string) => fetches.filter((id) => id.startsWith(`${q}_`));
       // The mocks never use timers, so one macrotask turn lets every request run until it waits on a held fetch.
       const settle = () => new Promise((r) => setTimeout(r, 0));
-      // Each request calls getChannel() once on its way in and only awaits microtasks after that until it
+      // Each request calls getClient() once on its way in and only awaits microtasks after that until it
       // reaches the session code, so an arrival counted after settle() is waiting on the held fetch.
-      let channelCalls = 0;
+      let clientCalls = 0;
       const countArrivals = () => {
-        const before = channelCalls;
-        return () => channelCalls - before;
+        const before = clientCalls;
+        return () => clientCalls - before;
       };
 
       const makeVideoNode = (id: string) => ({
@@ -1421,9 +1421,9 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       const searchCalls = new Map<string, number>();
       const fakeInnertube = {
         async getClient() {
+          clientCalls++;
           return {
             async getChannel() {
-              channelCalls++;
               return {
                 metadata: { title: "Chan", external_id: "UC1234567890123456789012" },
                 async search(q: string) {
@@ -1729,6 +1729,199 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
 
       // 5) A page with videos resets the count: empty, videos, empty, empty does not end the session
       expect(await chSearch("chgap", 6)).toEqual(["chgap_g1_p6"]);
+    } finally {
+      app?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("answers channel search pages from the session without looking the channel up again", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-chsearch-lookup-"));
+    let app: ReturnType<typeof createApp> | undefined;
+    try {
+      // Every upstream page fetch is logged as `${q}_g${generation}_p${page}`. Every page has one video
+      // and a continuation, except for "dry", whose continuation pages are empty.
+      const fetches: string[] = [];
+      const fetchesFor = (q: string) => fetches.filter((id) => id.startsWith(`${q}_`));
+      const generations = new Map<string, number>();
+      let channelCalls = 0;
+      let resolveCalls = 0;
+      let channelFails = false;
+      const makeVideoNode = (id: string) => ({
+        type: "Video",
+        id,
+        title: { text: id },
+        author: { name: "Chan", id: "UC1234567890123456789012" },
+        duration: { seconds: 60 },
+        view_count: { text: "1K views" },
+        published: { text: "1 day ago" },
+      });
+      const makeFeed = (q: string, gen: number, pageNum: number): any => ({
+        videos: q === "dry" && pageNum > 1 ? [] : [makeVideoNode(`${q}_g${gen}_p${pageNum}`)],
+        has_continuation: true,
+        async getContinuation() {
+          fetches.push(`${q}_g${gen}_p${pageNum + 1}`);
+          return makeFeed(q, gen, pageNum + 1);
+        },
+      });
+
+      app = createApp(makeTestConfig(tmpDir, false), {
+        logger: noopLogger,
+        innertube: {
+          async getClient() {
+            return {
+              async resolveURL() {
+                resolveCalls++;
+                return { payload: { browseId: "UC1234567890123456789012" } };
+              },
+              async getChannel() {
+                channelCalls++;
+                if (channelFails) throw new Error("channel lookup failed");
+                return {
+                  metadata: { title: "Chan", external_id: "UC1234567890123456789012" },
+                  async search(q: string) {
+                    const gen = (generations.get(q) ?? 0) + 1;
+                    generations.set(q, gen);
+                    fetches.push(`${q}_g${gen}_p1`);
+                    return makeFeed(q, gen, 1);
+                  },
+                };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider,
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo() { throw new Error("unused"); },
+          async downloadFormat() { throw new Error("unused"); },
+        },
+      });
+      const chSearch = (channel: string, q: string, page: number) =>
+        app!.fetch(new Request(`http://127.0.0.1:8787/api/v1/channels/${channel}/search?q=${q}&page=${page}`));
+      const videoIds = async (res: Response | Promise<Response>) => {
+        const r = await res;
+        expect(r.status).toBe(200);
+        return ((await r.json()) as any[]).map((v) => v.videoId);
+      };
+      const byId = (q: string, page: number) => chSearch("UC1234567890123456789012", q, page);
+      const byHandle = (q: string, page: number) => chSearch("@chan", q, page);
+
+      // 1) While the channel lookup fails, a cached page, an uncached page of a live session and the
+      //    pages of an exhausted session still answer, without calling the lookup
+      expect(await videoIds(byId("cats", 1))).toEqual(["cats_g1_p1"]);
+      expect(await videoIds(byId("cats", 2))).toEqual(["cats_g1_p2"]);
+      expect(await videoIds(byId("dry", 4))).toEqual([]);
+      channelFails = true;
+      const callsWhileFailing = channelCalls;
+      expect(await videoIds(byId("cats", 2))).toEqual(["cats_g1_p2"]);
+      expect(await videoIds(byId("cats", 3))).toEqual(["cats_g1_p3"]);
+      expect(await videoIds(byId("dry", 5))).toEqual([]);
+      expect(channelCalls).toBe(callsWhileFailing);
+      expect(fetchesFor("cats")).toEqual(["cats_g1_p1", "cats_g1_p2", "cats_g1_p3"]);
+      expect(fetchesFor("dry")).toEqual(["dry_g1_p1", "dry_g1_p2", "dry_g1_p3", "dry_g1_p4"]);
+
+      // 2) Creating or refreshing a session still looks the channel up, and fails while it fails
+      expect((await byId("cats", 1)).status).toBe(500);
+      expect((await byId("cold", 2)).status).toBe(500);
+      channelFails = false;
+      expect(await videoIds(byId("cats", 1))).toEqual(["cats_g2_p1"]);
+      expect(await videoIds(byId("cold", 2))).toEqual(["cold_g1_p2"]);
+
+      // 3) A handle and its channel id share one session, and a cached page asked for by handle needs
+      //    neither the handle resolution nor the channel lookup
+      expect(await videoIds(byHandle("dogs", 1))).toEqual(["dogs_g1_p1"]);
+      expect(await videoIds(byHandle("dogs", 2))).toEqual(["dogs_g1_p2"]);
+      expect(await videoIds(byId("dogs", 2))).toEqual(["dogs_g1_p2"]);
+      expect(fetchesFor("dogs")).toEqual(["dogs_g1_p1", "dogs_g1_p2"]);
+      channelFails = true;
+      const [resolvesBefore, lookupsBefore] = [resolveCalls, channelCalls];
+      expect(await videoIds(byHandle("dogs", 2))).toEqual(["dogs_g1_p2"]);
+      expect([resolveCalls, channelCalls]).toEqual([resolvesBefore, lookupsBefore]);
+    } finally {
+      app?.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("never stores another channel's search results under a channel's search session", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-chsearch-moved-"));
+    let app: ReturnType<typeof createApp> | undefined;
+    try {
+      const channelA = `UC${"a".repeat(22)}`;
+      const channelB = `UC${"b".repeat(22)}`;
+      let handleTarget = channelA;
+      const generations = new Map<string, number>();
+      const makeVideoNode = (id: string) => ({
+        type: "Video",
+        id,
+        title: { text: id },
+        duration: { seconds: 60 },
+        view_count: { text: "1K views" },
+        published: { text: "1 day ago" },
+      });
+      // Video ids are `${a|b}_g${generation}_p${page}`, so every page shows which channel it came from.
+      const makeFeed = (prefix: string, pageNum: number): any => ({
+        videos: [makeVideoNode(`${prefix}_p${pageNum}`)],
+        has_continuation: true,
+        async getContinuation() {
+          return makeFeed(prefix, pageNum + 1);
+        },
+      });
+
+      app = createApp(makeTestConfig(tmpDir, false), {
+        logger: noopLogger,
+        innertube: {
+          async getClient() {
+            return {
+              async resolveURL() {
+                return { payload: { browseId: handleTarget } };
+              },
+              async getChannel(id: string) {
+                const letter = id === channelA ? "a" : "b";
+                return {
+                  metadata: { title: `Channel ${letter}`, external_id: id },
+                  async search(q: string) {
+                    const gen = (generations.get(`${id}:${q}`) ?? 0) + 1;
+                    generations.set(`${id}:${q}`, gen);
+                    return makeFeed(`${letter}_g${gen}`, 1);
+                  },
+                };
+              },
+            };
+          },
+          reset() {},
+        } as unknown as AnonymousInnertubeProvider,
+        ytDlp: {
+          async isBgutilAvailable() { return false; },
+          async extractVideoInfo() { throw new Error("unused"); },
+          async downloadFormat() { throw new Error("unused"); },
+        },
+      });
+      const chSearch = (channel: string, page: number) =>
+        app!.fetch(new Request(`http://127.0.0.1:8787/api/v1/channels/${channel}/search?q=cats&page=${page}`));
+      const videoIds = async (res: Response | Promise<Response>) => {
+        const r = await res;
+        expect(r.status).toBe(200);
+        return ((await r.json()) as any[]).map((v) => v.videoId);
+      };
+
+      // 1) The handle names channel A, so the handle and A's id share A's session
+      expect(await videoIds(chSearch("@moving", 1))).toEqual(["a_g1_p1"]);
+      expect(await videoIds(chSearch("@moving", 2))).toEqual(["a_g1_p2"]);
+      expect(await videoIds(chSearch(channelA, 2))).toEqual(["a_g1_p2"]);
+
+      // 2) Once the handle names channel B, a refresh by handle fails instead of storing B's results in
+      //    A's session, and A's session keeps paging A's results
+      handleTarget = channelB;
+      expect((await chSearch("@moving", 1)).status).toBe(500);
+      expect(await videoIds(chSearch(channelA, 2))).toEqual(["a_g1_p2"]);
+      expect(await videoIds(chSearch(channelA, 3))).toEqual(["a_g1_p3"]);
+
+      // 3) The next request by handle uses B's own session
+      expect(await videoIds(chSearch("@moving", 1))).toEqual(["b_g1_p1"]);
+      expect(await videoIds(chSearch("@moving", 2))).toEqual(["b_g1_p2"]);
+      expect(await videoIds(chSearch(channelA, 2))).toEqual(["a_g1_p2"]);
     } finally {
       app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
