@@ -294,6 +294,8 @@ async function doSingleIpv4Request(
 
     const headerTimer = setTimeout(() => {
       const timeoutErr = requestTimeoutError(url, options.timeoutMs);
+      // req.destroy() emits no "error" under Bun, so the error handler would not remove it either.
+      options.signal?.removeEventListener("abort", onAbort);
       if (!options.alternateIpv4) {
         rotateIpv4OnError(url.hostname, ipv4);
       }

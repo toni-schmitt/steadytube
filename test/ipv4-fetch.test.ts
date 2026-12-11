@@ -10,6 +10,7 @@ import {
   isPrivateOrReservedIpv4,
   resolveIpv4,
 } from "../src/net/ipv4-fetch.ts";
+import { rotateIpv4OnError } from "../src/net/ipv4-dns.ts";
 
 async function listenLocal(server: http.Server): Promise<number> {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -296,6 +297,32 @@ describe("ipv4-fetch", () => {
       await expect(pending).rejects.toMatchObject({ name: "AbortError" });
       await Bun.sleep(300);
       expect(await resolveIpv4("abort-header-timer.example")).toBe("127.0.0.1");
+    } finally {
+      resolveSpy.mockRestore();
+      clearIpv4DnsCache();
+      hangServer.closeAllConnections();
+      hangServer.close();
+    }
+  });
+
+  test("a header timeout does not leave an abort listener that rotates the address on a later timeout abort", async () => {
+    const hangServer = http.createServer(() => {});
+    const port = await listenLocal(hangServer);
+    const resolveSpy = spyOnTwoAddressDns("header-timeout-listener.example");
+    try {
+      clearIpv4DnsCache();
+      const ctrl = new AbortController();
+      await expect(
+        ipv4Fetch(`http://header-timeout-listener.example:${port}/`, {
+          timeoutMs: 100,
+          signal: ctrl.signal,
+        }),
+      ).rejects.toThrow(/timed out/);
+      expect(await resolveIpv4("header-timeout-listener.example")).toBe("93.184.216.35");
+      // The second address fails too, which makes the first one sticky again.
+      rotateIpv4OnError("header-timeout-listener.example", "93.184.216.35");
+      ctrl.abort(new DOMException("Signal timed out.", "TimeoutError"));
+      expect(await resolveIpv4("header-timeout-listener.example")).toBe("127.0.0.1");
     } finally {
       resolveSpy.mockRestore();
       clearIpv4DnsCache();
