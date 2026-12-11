@@ -1,6 +1,6 @@
 import type { AppConfig } from "../config.ts";
 import type { Logger } from "../logger.ts";
-import { Semaphore, TtlLruCache } from "../cache/memory-cache.ts";
+import { Semaphore, SemaphoreBusyError, TtlLruCache } from "../cache/memory-cache.ts";
 import { readBoundedResponseBytes, type FetchLike } from "../net/ipv4-fetch.ts";
 import { getAbortError } from "../net/abort.ts";
 import { runSharedCached, type SharedInflightEntry } from "./shared-inflight.ts";
@@ -125,10 +125,10 @@ export class ImageProxyRoutes {
       if (reqSignal?.aborted) {
         return new Response(null, { status: 499 });
       }
-      const errMsg = err instanceof Error ? err.message : String(err);
-      if (errMsg.includes("Semaphore")) {
+      if (err instanceof SemaphoreBusyError) {
         return new Response("Upstream image proxy busy", { status: 503 });
       }
+      const errMsg = err instanceof Error ? err.message : String(err);
       this.logger.warn("Image IPv4 proxy error", {
         cacheKey,
         error: errMsg,

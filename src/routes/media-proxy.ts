@@ -1,7 +1,7 @@
 import type { AppConfig } from "../config.ts";
 import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
-import { Semaphore, TtlLruCache } from "../cache/memory-cache.ts";
+import { Semaphore, SemaphoreBusyError, TtlLruCache } from "../cache/memory-cache.ts";
 import { ipv4Fetch, ipv4FetchRaw, type FetchLike } from "../net/ipv4-fetch.ts";
 import { runSharedCached, type SharedInflightEntry } from "./shared-inflight.ts";
 import { ImageProxyRoutes } from "./image-proxy.ts";
@@ -124,13 +124,13 @@ export class MediaProxyRoutes {
       if (reqSignal?.aborted) {
         return new Response(null, { status: 499 });
       }
-      const errMsg = err instanceof Error ? err.message : String(err);
-      if (errMsg.includes("Semaphore")) {
+      if (err instanceof SemaphoreBusyError) {
         return new Response("Upstream feed proxy busy", {
           status: 503,
           headers: { "Content-Type": "text/plain; charset=utf-8" },
         });
       }
+      const errMsg = err instanceof Error ? err.message : String(err);
       this.logger.warn("RSS feed IPv4 proxy error", {
         kind,
         id,
