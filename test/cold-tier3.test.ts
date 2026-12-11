@@ -407,9 +407,9 @@ describe("cold Tier 3 downloads", () => {
     try {
       const claimedPaths: string[] = [];
       const claimUniqueDestination = diskWork.claimUniqueDestination.bind(diskWork);
-      diskWork.claimUniqueDestination = (videoId, fid, ext, allowReuseExisting) => {
+      diskWork.claimUniqueDestination = (videoId, fid, ext) => {
         if (fid.startsWith("tier3-a-")) throw new Error("EIO: i/o error");
-        const claim = claimUniqueDestination(videoId, fid, ext, allowReuseExisting);
+        const claim = claimUniqueDestination(videoId, fid, ext);
         claimedPaths.push(claim.outPath);
         return claim;
       };
