@@ -5,7 +5,7 @@ import path from "node:path";
 import { noopLogger } from "../src/logger.ts";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import { createApp } from "../src/server.ts";
-import { makeTestConfig, ROUTER_CONFIG_OVERRIDES } from "./helpers/app.ts";
+import { makeTestConfig, ROUTER_CONFIG_OVERRIDES, unusedYtDlp } from "./helpers/app.ts";
 
 describe("search and playlist pagination", () => {
   test("serializes concurrent search and playlist pagination continuations without duplicate fetches", async () => {
@@ -71,10 +71,7 @@ describe("search and playlist pagination", () => {
       const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: fakeInnertube,
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
       });
 
       // Seed page 1, then request page 2 (twice concurrently) + page 3 concurrently
@@ -176,10 +173,7 @@ describe("search and playlist pagination", () => {
           },
           reset() {},
         } as unknown as AnonymousInnertubeProvider,
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
       });
       const videoIds = async (path: string) => {
         const res = await app!.fetch(new Request(`http://127.0.0.1:8787${path}`));
@@ -320,10 +314,7 @@ describe("search and playlist pagination", () => {
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
         innertube: fakeInnertube,
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
       });
 
       // 1) Captions enforce timeout signal + 2 MiB body cap, and unmatched explicit lang/label returns 404 (not captions[0])

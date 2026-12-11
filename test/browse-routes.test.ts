@@ -5,7 +5,7 @@ import path from "node:path";
 import { noopLogger } from "../src/logger.ts";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import { createApp } from "../src/server.ts";
-import { makeTestConfig, ROUTER_CONFIG_OVERRIDES } from "./helpers/app.ts";
+import { makeTestConfig, ROUTER_CONFIG_OVERRIDES, unusedYtDlp } from "./helpers/app.ts";
 
 describe("channel tabs and playlists", () => {
   test("an unknown channel tab gets 404 without asking the InnerTube provider for a client", async () => {
@@ -30,10 +30,7 @@ describe("channel tabs and playlists", () => {
 
       appBrowse = createApp(makeTestConfig(path.join(tmpDir, "browse"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
         innertube: {
           async getClient() {
             getClientCalls++;
@@ -120,10 +117,7 @@ describe("channel tabs and playlists", () => {
 
       appBrowse = createApp(makeTestConfig(path.join(tmpDir, "browse"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
         innertube: {
           async getClient() {
             getClientCalls++;
@@ -234,10 +228,7 @@ describe("channel tabs and playlists", () => {
 
       appBrowse = createApp(makeTestConfig(path.join(tmpDir, "browse"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
         innertube: {
           async getClient() {
             getClientCalls++;
@@ -358,10 +349,7 @@ describe("channel tabs and playlists", () => {
       app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: fakeInnertube,
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
       });
 
       const sepRes = await app.fetch(

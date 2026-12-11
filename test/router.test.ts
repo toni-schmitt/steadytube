@@ -5,26 +5,16 @@ import path from "node:path";
 import { noopLogger } from "../src/logger.ts";
 import { createRequestHandler } from "../src/routes/router.ts";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
-import type { YtDlpRunner } from "../src/media/ytdlp.ts";
 import { createApp } from "../src/server.ts";
-import {
-  makeMockInnertube,
-  makeTestConfig,
-  ROUTER_CONFIG_OVERRIDES,
-  ROUTER_INNERTUBE_OPTIONS,
-} from "./helpers/app.ts";
+import { makeMockInnertube, makeTestConfig, ROUTER_CONFIG_OVERRIDES, ROUTER_INNERTUBE_OPTIONS, makeBrowseInnertube, unusedYtDlp } from "./helpers/app.ts";
 
 describe("Router, 3-Tier Escalation, and Media Proxies", () => {
   test("handles trailing slashes across stats, search, suggestions, and resolveurl", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-router-"));
     try {
-      const dummyYtDlp: YtDlpRunner = {
-        async extractVideoInfo() { throw new Error("unused"); },
-        async downloadFormat() { throw new Error("unused"); },
-      };
       const app = createApp(makeTestConfig(tmpDir, ROUTER_CONFIG_OVERRIDES), {
         logger: noopLogger,
-        ytDlp: dummyYtDlp,
+        ytDlp: unusedYtDlp,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
       });
 
@@ -283,10 +273,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
       });
 
       const hugeFeed = await app.fetch(
@@ -321,10 +308,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
       appM15 = createApp(cfgM15, {
         logger: noopLogger,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
         fetchFn: async (input, init) => {
           const u = input.toString();
           if (u.includes("UULF_HOLDER")) {
@@ -407,84 +391,10 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-suggest-cap-"));
     let appR5Browse: ReturnType<typeof createApp> | undefined;
     try {
-      const makeVid = (id: string, title: string) => ({
-        type: "Video",
-        id,
-        title: { text: title },
-        author: { name: "Author", id: "UC1111111111111111111111" },
-        duration: { seconds: 60 },
-        view_count: { text: "100 views" },
-        published: { text: "1 day ago" },
-      });
-
-      let sGen = 0;
-      let errGen1ContStarted!: () => void;
-      const errGen1ContStartedP = new Promise<void>((r) => { errGen1ContStarted = r; });
-      let rejectGen1Cont!: (err: Error) => void;
-
       appR5Browse = createApp(makeTestConfig(path.join(tmpDir, "r5-browse"), { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         fetchFn: async () => new Response("<feed>héllo</feed>", { status: 200, headers: { "Content-Type": "application/atom+xml" } }),
-        innertube: {
-          async getClient() {
-            return {
-              async getComments(vid: string) {
-                return {
-                  header: { count: "2" },
-                  contents: [
-                    {
-                      comment: {
-                        comment_id: `c_${vid}_1`,
-                        author: { name: "User", id: "UC1111111111111111111111", thumbnails: [] },
-                        content: { text: `Comment on ${vid}` },
-                        published_time: "1 day ago",
-                        like_count: "1",
-                      },
-                      has_replies: false,
-                    },
-                  ],
-                  has_continuation: true,
-                  async getContinuation() {
-                    return {
-                      header: { count: "2" },
-                      contents: [
-                        {
-                          comment: {
-                            comment_id: `c_${vid}_2`,
-                            author: { name: "User", id: "UC1111111111111111111111", thumbnails: [] },
-                            content: { text: `Page 2 on ${vid}` },
-                            published_time: "1 day ago",
-                            like_count: "2",
-                          },
-                          has_replies: false,
-                        },
-                      ],
-                      has_continuation: false,
-                    };
-                  },
-                };
-              },
-              async search() {
-                const g = ++sGen;
-                return {
-                  results: [makeVid(`gen${g}_page1`, `G${g} P1`)],
-                  has_continuation: true,
-                  async getContinuation() {
-                    if (g === 1) {
-                      errGen1ContStarted();
-                      await new Promise<void>((_, reject) => { rejectGen1Cont = reject; });
-                    }
-                    return {
-                      results: [makeVid(`gen${g}_page2`, `G${g} P2`)],
-                      has_continuation: false,
-                    };
-                  },
-                };
-              },
-            };
-          },
-          reset() {},
-        } as unknown as AnonymousInnertubeProvider,
+        innertube: makeBrowseInnertube().innertube,
       });
 
       const hugeSugg = await appR5Browse.fetch(

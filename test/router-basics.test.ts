@@ -5,7 +5,7 @@ import path from "node:path";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import { noopLogger } from "../src/logger.ts";
 import { createApp } from "../src/server.ts";
-import { makeMockInnertube, makeTestConfig, ROUTER_CONFIG_OVERRIDES, ROUTER_INNERTUBE_OPTIONS } from "./helpers/app.ts";
+import { makeMockInnertube, makeTestConfig, ROUTER_CONFIG_OVERRIDES, ROUTER_INNERTUBE_OPTIONS, unusedYtDlp } from "./helpers/app.ts";
 
 const base = "http://127.0.0.1:8787";
 let cleanup: Array<() => void> = [];
@@ -28,10 +28,7 @@ function startApp(innertube: AnonymousInnertubeProvider = makeMockInnertube(ROUT
     innertube,
     fetchFn: upstream,
     fetchRawFn: upstream,
-    ytDlp: {
-      async extractVideoInfo() { throw new Error("unused"); },
-      async downloadFormat() { throw new Error("unused"); },
-    },
+    ytDlp: unusedYtDlp,
   });
   cleanup.push(() => {
     app.stop();

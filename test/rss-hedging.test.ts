@@ -4,12 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { noopLogger } from "../src/logger.ts";
 import { createApp } from "../src/server.ts";
-import {
-  makeMockInnertube,
-  makeTestConfig,
-  ROUTER_CONFIG_OVERRIDES,
-  ROUTER_INNERTUBE_OPTIONS,
-} from "./helpers/app.ts";
+import { makeMockInnertube, makeTestConfig, ROUTER_CONFIG_OVERRIDES, ROUTER_INNERTUBE_OPTIONS, unusedYtDlp } from "./helpers/app.ts";
 
 describe("RSS feed hedging", () => {
   test("RSS feed hedges slow/stalled attempts on a fresh connection + alternate IPv4 and aborts the loser", async () => {
@@ -115,10 +110,7 @@ describe("RSS feed hedging", () => {
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
         mediaProxyOptions: {
           feedHedgeDelayMs: 35,
           feedAttemptTimeoutMs: 5_000,
@@ -239,10 +231,7 @@ describe("RSS feed hedging", () => {
         },
         fetchRawFn: async () => new Response("", { status: 404 }),
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
         mediaProxyOptions: {
           feedHedgeDelayMs: 20,
           feedAttemptTimeoutMs: 70,
@@ -291,10 +280,7 @@ describe("RSS feed hedging", () => {
         },
         fetchRawFn: async () => new Response("", { status: 404 }),
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
         mediaProxyOptions: {
           feedHedgeDelayMs: 25,
           feedAttemptTimeoutMs: 5_000,
@@ -366,10 +352,7 @@ describe("RSS feed hedging", () => {
         },
         fetchRawFn: async () => new Response("", { status: 404 }),
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
         mediaProxyOptions: {
           feedHedgeDelayMs: 25,
           feedAttemptTimeoutMs: 5_000,
@@ -433,10 +416,7 @@ describe("RSS feed hedging", () => {
         },
         fetchRawFn: async () => new Response("", { status: 404 }),
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
-        ytDlp: {
-          async extractVideoInfo() { throw new Error("unused"); },
-          async downloadFormat() { throw new Error("unused"); },
-        },
+        ytDlp: unusedYtDlp,
         mediaProxyOptions: {
           feedHedgeDelayMs: 30,
           feedAttemptTimeoutMs: 5_000,
