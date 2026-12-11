@@ -53,6 +53,7 @@ describe("TtlLruCache", () => {
     expect(cache.get("a")).toBe("xxxx");
     now = 1_100;
     expect(cache.get("a")).toBeUndefined();
+    expect(cache.pruneExpired()).toBe(0);
 
     cache.set("b", "xxxx");
     cache.set("c", "xxxx");
@@ -325,6 +326,8 @@ describe("Semaphore", () => {
     expect(spareStates.map((state) => state.settled)).toEqual([false, false]);
 
     (await queued)();
+    await flush();
+    expect(spareStates.map((state) => state.settled)).toEqual([true, true]);
     expect(await Promise.all(spares)).toEqual([true, true]);
     const permit = semaphore.tryAcquireSparePermit();
     expect(permit).not.toBeNull();
