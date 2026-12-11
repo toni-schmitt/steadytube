@@ -258,7 +258,8 @@ export function replaceStreamTargetInRecord(
   if (!rec) return;
   if (expectedCurrent && rec.targetsByFid.get(target.formatId) !== expectedCurrent) return;
   rec.targetsByFid.set(target.formatId, target);
-  if (target.itag <= 0) return;
+  // Not `itag <= 0`: a NaN itag must not get an entry either.
+  if (!(target.itag > 0)) return;
   // The itag serves requests without a format id. A DRC variant takes it only when it is free,
   // held by the replaced target or by the same format, so it never displaces another format there.
   const holder = rec.targetsByItag.get(target.itag);
