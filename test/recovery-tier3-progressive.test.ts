@@ -51,7 +51,9 @@ describe("Tier 3 progressive recovery", () => {
           fs.writeFileSync(stagingPath, mp4Bytes);
           let status: "downloading" | "completed" | "failed" = "downloading";
           let error: Error | null = null;
+          let rejectDone!: (err: Error) => void;
           const done = new Promise<{ filePath: string; size: number }>((_, reject) => {
+            rejectDone = reject;
             failDownload = (err) => {
               status = "failed";
               error = err;
@@ -69,8 +71,10 @@ describe("Tier 3 progressive recovery", () => {
             getStatus: () => status,
             getError: () => error,
             touch: () => {},
+            // Cancelling fails it too, as a real download does when the app stops.
             cancel: () => {
               status = "failed";
+              rejectDone(new Error("cancelled"));
             },
             waitForBytes: () => Promise.resolve(),
           };
@@ -139,12 +143,15 @@ describe("Tier 3 progressive recovery", () => {
           const stagingPath = `${outPath}.staging.mp4`;
           fs.writeFileSync(stagingPath, new Uint8Array(mp4Bytes.byteLength));
           let status: "downloading" | "failed" = "downloading";
+          // Runs until cancelled, and cancelling fails it, as a real download does when the app stops.
+          let rejectDone!: (err: Error) => void;
+          const done = new Promise<{ filePath: string; size: number }>((_, reject) => { rejectDone = reject; });
           return {
             videoId,
             formatId: opts.cacheFormatId || sel,
             mimeType: opts.mimeType,
             expectedSize: opts.expectedSize,
-            done: new Promise(() => {}),
+            done,
             getReadablePath: () => stagingPath,
             getAvailableBytes: () => mp4Bytes.byteLength,
             getStatus: () => status,
@@ -152,6 +159,7 @@ describe("Tier 3 progressive recovery", () => {
             touch: () => {},
             cancel: () => {
               status = "failed";
+              rejectDone(new Error("cancelled"));
             },
             waitForBytes: () => Promise.resolve(),
           };

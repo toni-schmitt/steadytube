@@ -138,7 +138,9 @@ describe("Mid-playback recovery state machine", () => {
             for (const fn of waiters.splice(0)) fn();
           };
 
-          const done = new Promise<{ filePath: string; size: number }>((resolve) => {
+          let rejectDone!: (err: Error) => void;
+          const done = new Promise<{ filePath: string; size: number }>((resolve, reject) => {
+            rejectDone = reject;
             finishDownload = () => {
               fs.appendFileSync(tmpPath, mp4Bytes.subarray(450));
               fs.renameSync(tmpPath, outputPath);
@@ -161,8 +163,10 @@ describe("Mid-playback recovery state machine", () => {
             getStatus: () => status,
             getError: () => null,
             touch: () => {},
+            // Cancelling fails it too, as a real download does when the app stops.
             cancel: () => {
               cancelCount++;
+              rejectDone(new Error("cancelled"));
             },
             waitForBytes(minBytes, _sig, timeoutMs) {
               if (status !== "downloading" || available >= minBytes) return Promise.resolve();
