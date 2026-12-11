@@ -795,13 +795,15 @@ describe("nextRedirectHop", () => {
 
   test("applies the URL policy to the redirect target", () => {
     const current = hop("https://www.youtube.com/watch", "GET");
+    const policy = { httpsOnly: true, allowedHost: (host: string) => host.endsWith(".youtube.com") };
+    expect(nextRedirectHop({ status: 302, location: "https://m.youtube.com/watch" }, current, policy).url.host).toBe(
+      "m.youtube.com",
+    );
     expect(() =>
-      nextRedirectHop({ status: 302, location: "http://www.youtube.com/" }, current, { httpsOnly: true }),
+      nextRedirectHop({ status: 302, location: "http://www.youtube.com/" }, current, policy),
     ).toThrow("Refusing non-HTTPS URL: http://www.youtube.com");
     expect(() =>
-      nextRedirectHop({ status: 302, location: "https://evil.example/" }, current, {
-        allowedHost: (host) => host === "www.youtube.com",
-      }),
+      nextRedirectHop({ status: 302, location: "https://evil.example/" }, current, policy),
     ).toThrow("Refusing disallowed upstream host: evil.example");
     expect(() => nextRedirectHop({ status: 302, location: "ftp://www.youtube.com/" }, current, {})).toThrow(
       "Unsupported protocol for ipv4Fetch: ftp:",
