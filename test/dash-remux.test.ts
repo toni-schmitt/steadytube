@@ -130,7 +130,7 @@ describe("ensureDashIndexedFile with a stand-in ffmpeg", () => {
       expect(result).toBe(ctx.inputPath);
       expect(new Uint8Array(fs.readFileSync(ctx.inputPath))).toEqual(INPUT);
       expect(ctx.warnings).toHaveLength(1);
-      expect(ctx.warnings[0]!.msg).toBe("ffmpeg remux output has no global DASH index");
+      expect(ctx.warnings[0]!.msg).toBe("ffmpeg remux output has no usable global DASH index");
       expect(ctx.warnings[0]!.meta).toMatchObject({ filePath: ctx.inputPath });
       expect(ctx.deps.ephemeralStore.getReservedBytes()).toBe(INPUT.byteLength);
       expect(ctx.stageDirs()).toEqual([]);

@@ -168,7 +168,7 @@ export async function ensureDashIndexedFile(
       throw budgetErr;
     }
     if (!hasValidGlobalMp4Sidx(remuxPath) || !probeLocalFileDashRanges(remuxPath, "video/mp4")) {
-      deps.logger.warn("ffmpeg remux output has no global DASH index", {
+      deps.logger.warn("ffmpeg remux output has no usable global DASH index", {
         filePath,
         outputBytes: finalRemuxSize,
         stderr: stderrTail,
