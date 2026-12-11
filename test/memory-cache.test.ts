@@ -27,6 +27,8 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+// The byte accounting is checked through eviction: an entry that a stale byte count would push out
+// is expected to stay.
 describe("TtlLruCache", () => {
   let now = 0;
   let clock: ReturnType<typeof spyOn>;
@@ -40,53 +42,60 @@ describe("TtlLruCache", () => {
     clock.mockRestore();
   });
 
-  const byLength = { sizeOf: (value: string) => value.length };
+  const bytesCappedAt = (maxTotalBytes: number) =>
+    new TtlLruCache<string, string>(10, 100, { maxTotalBytes, sizeOf: (value) => value.length });
 
-  test("serves an entry until its TTL ends and drops it from then on", () => {
-    const cache = new TtlLruCache<string, number>(10, 1_000);
-    cache.set("a", 1, 100);
+  test("serves an entry until the default TTL ends, then drops it and frees its bytes", () => {
+    const cache = bytesCappedAt(8);
+    cache.set("a", "xxxx");
 
     now = 1_099;
-    expect(cache.get("a")).toBe(1);
+    expect(cache.get("a")).toBe("xxxx");
     now = 1_100;
     expect(cache.get("a")).toBeUndefined();
-    expect(cache.size).toBe(0);
+
+    cache.set("b", "xxxx");
+    cache.set("c", "xxxx");
+    expect(cache.get("b")).toBe("xxxx");
+    expect(cache.get("c")).toBe("xxxx");
   });
 
-  test("ignores a non-positive TTL and a value larger than the byte cap", () => {
-    const cache = new TtlLruCache<string, string>(10, 1_000, { maxTotalBytes: 10, ...byLength });
+  test("ignores a non-positive TTL and a value larger than the byte cap without evicting", () => {
+    const cache = bytesCappedAt(8);
     cache.set("kept", "xxxx");
-    cache.set("zero-ttl", "x", 0);
-    cache.set("too-big", "x".repeat(11));
+    cache.set("zero-ttl", "xxxxxx", 0);
+    cache.set("too-big", "x".repeat(9));
 
+    expect(cache.get("kept")).toBe("xxxx");
     expect(cache.get("zero-ttl")).toBeUndefined();
     expect(cache.get("too-big")).toBeUndefined();
-    expect(cache.get("kept")).toBe("xxxx");
-    expect(cache.bytes).toBe(4);
   });
 
-  test("replacing or deleting a key releases its old bytes", () => {
-    const cache = new TtlLruCache<string, string>(10, 1_000, byLength);
-    cache.set("a", "xxxx");
+  test("replacing or deleting a key frees its old bytes", () => {
+    const cache = bytesCappedAt(8);
     cache.set("a", "xxxxxx");
-    expect(cache.size).toBe(1);
-    expect(cache.bytes).toBe(6);
+    cache.set("a", "xx");
+    cache.set("b", "xxxxxx");
+    expect(cache.get("a")).toBe("xx");
 
-    expect(cache.delete("a")).toBe(true);
-    expect(cache.bytes).toBe(0);
+    expect(cache.delete("b")).toBe(true);
+    cache.set("c", "xxxxxx");
+    expect(cache.get("a")).toBe("xx");
+    expect(cache.get("c")).toBe("xxxxxx");
   });
 
-  test("pruneExpired removes only expired entries, counts them and releases their bytes", () => {
-    const cache = new TtlLruCache<string, string>(10, 1_000, byLength);
-    cache.set("short", "xxx", 100);
-    cache.set("long", "xxxxx", 200);
-    cache.set("shorter", "xx", 50);
+  test("pruneExpired removes entries from their expiry time on, counts them and frees their bytes", () => {
+    const cache = bytesCappedAt(10);
+    cache.set("expires-now", "xxx", 100);
+    cache.set("live", "xxxxx", 200);
+    cache.set("expired", "xx", 50);
 
-    now = 1_150;
+    now = 1_100;
     expect(cache.pruneExpired()).toBe(2);
-    expect(cache.size).toBe(1);
-    expect(cache.bytes).toBe(5);
-    expect(cache.get("long")).toBe("xxxxx");
+    expect(cache.get("live")).toBe("xxxxx");
+
+    cache.set("next", "xxxxx");
+    expect(cache.get("live")).toBe("xxxxx");
   });
 
   test("at the entry limit, evicts the entry read least recently", () => {
@@ -101,16 +110,17 @@ describe("TtlLruCache", () => {
     expect(cache.get("c")).toBe(3);
   });
 
-  test("at the byte cap, evicts the oldest entries until the new value fits", () => {
-    const cache = new TtlLruCache<string, string>(10, 1_000, { maxTotalBytes: 10, ...byLength });
-    cache.set("a", "xxxx");
-    cache.set("b", "xxxx");
-    cache.set("c", "xxxxx");
+  test("at the byte cap, evicts the oldest entries until the new value fits exactly", () => {
+    const cache = bytesCappedAt(10);
+    cache.set("a", "xxx");
+    cache.set("b", "xxx");
+    cache.set("c", "xxxx");
+    cache.set("d", "xxxxxx");
 
     expect(cache.get("a")).toBeUndefined();
-    expect(cache.get("b")).toBe("xxxx");
-    expect(cache.get("c")).toBe("xxxxx");
-    expect(cache.bytes).toBe(9);
+    expect(cache.get("b")).toBeUndefined();
+    expect(cache.get("c")).toBe("xxxx");
+    expect(cache.get("d")).toBe("xxxxxx");
   });
 
   test("makes room by dropping expired entries before evicting a live one", () => {
@@ -123,12 +133,11 @@ describe("TtlLruCache", () => {
 
     expect(cache.get("live-oldest")).toBe(1);
     expect(cache.get("new")).toBe(3);
-    expect(cache.size).toBe(2);
   });
 
-  test("getOrCompute runs one computation for concurrent callers and caches its value", async () => {
+  test("getOrCompute runs one computation for concurrent callers and a new one once it settled", async () => {
     const cache = new TtlLruCache<string, string>(10, 1_000);
-    const work = deferred<{ value: string }>();
+    const work = deferred<{ value: string; cache: false }>();
     let calls = 0;
     const compute = () => {
       calls++;
@@ -137,17 +146,10 @@ describe("TtlLruCache", () => {
 
     const first = cache.getOrCompute("k", compute);
     const second = cache.getOrCompute("k", compute);
-    work.resolve({ value: "v" });
-
+    work.resolve({ value: "v", cache: false });
     expect(await first).toBe("v");
     expect(await second).toBe("v");
     expect(calls).toBe(1);
-    expect(cache.get("k")).toBe("v");
-  });
-
-  test("getOrCompute keeps neither an uncacheable value nor a failure", async () => {
-    const cache = new TtlLruCache<string, string>(10, 1_000);
-    let calls = 0;
 
     expect(
       await cache.getOrCompute("k", async () => {
@@ -155,22 +157,34 @@ describe("TtlLruCache", () => {
         return { value: "fresh", cache: false };
       }),
     ).toBe("fresh");
-    expect(cache.get("k")).toBeUndefined();
+    expect(calls).toBe(2);
+  });
 
-    await expect(
-      cache.getOrCompute("k", async () => {
-        calls++;
-        throw new Error("upstream failed");
-      }),
-    ).rejects.toThrow("upstream failed");
+  test("getOrCompute shares a failure with concurrent callers and computes again on the next call", async () => {
+    const cache = new TtlLruCache<string, string>(10, 1_000);
+    const work = deferred<{ value: string; cache: false }>();
+    let calls = 0;
+    const compute = () => {
+      calls++;
+      return work.promise;
+    };
+
+    const failure = new Error("upstream failed");
+    const settled = Promise.allSettled([cache.getOrCompute("k", compute), cache.getOrCompute("k", compute)]);
+    work.reject(failure);
+    expect(await settled).toEqual([
+      { status: "rejected", reason: failure },
+      { status: "rejected", reason: failure },
+    ]);
+    expect(calls).toBe(1);
 
     expect(
       await cache.getOrCompute("k", async () => {
         calls++;
-        return { value: "retried" };
+        return { value: "retried", cache: false };
       }),
     ).toBe("retried");
-    expect(calls).toBe(3);
+    expect(calls).toBe(2);
   });
 });
 
@@ -199,35 +213,54 @@ describe("Semaphore", () => {
     (await fourth)();
   });
 
-  test("a release function frees one permit however often it is called", async () => {
-    const semaphore = new Semaphore(1);
-    const release = await semaphore.acquirePermit();
-    const second = semaphore.acquirePermit();
-    const third = semaphore.acquirePermit();
-    const secondState = track(second);
-    const thirdState = track(third);
+  // Both ways to take a permit hand out their own release function
+  test.each([
+    ["acquirePermit", (semaphore: Semaphore) => semaphore.acquirePermit()],
+    ["tryAcquireSparePermit", async (semaphore: Semaphore) => semaphore.tryAcquireSparePermit()!],
+  ] as const)(
+    "a release function from %s hands one permit to the next waiter however often it is called",
+    async (_name, take) => {
+      const semaphore = new Semaphore(1);
+      const release = await take(semaphore);
+      const second = semaphore.acquirePermit();
+      const third = semaphore.acquirePermit();
+      const secondState = track(second);
+      const thirdState = track(third);
 
-    release();
-    release();
+      release();
+      release();
+      await flush();
+      expect(secondState.settled).toBe(true);
+      expect(thirdState.settled).toBe(false);
+
+      (await second)();
+      (await third)();
+    },
+  );
+
+  test("run holds its permit until the work settles, also when the work throws", async () => {
+    const semaphore = new Semaphore(1);
+    const work = deferred<string>();
+    const running = semaphore.run(() => work.promise);
     await flush();
-    expect(secondState.settled).toBe(true);
-    expect(thirdState.settled).toBe(false);
+    expect(semaphore.tryAcquireSparePermit()).toBeNull();
 
-    (await second)();
-    (await third)();
-  });
+    work.resolve("done");
+    expect(await running).toBe("done");
+    const afterSuccess = semaphore.tryAcquireSparePermit();
+    expect(afterSuccess).not.toBeNull();
+    afterSuccess?.();
 
-  test("run releases its permit when the work throws", async () => {
-    const semaphore = new Semaphore(1);
-    await expect(
-      semaphore.run(async () => {
-        throw new Error("work failed");
-      }),
-    ).rejects.toThrow("work failed");
+    const failing = deferred<string>();
+    const failingRun = semaphore.run(() => failing.promise);
+    await flush();
+    expect(semaphore.tryAcquireSparePermit()).toBeNull();
 
-    const release = semaphore.tryAcquireSparePermit();
-    expect(release).not.toBeNull();
-    release?.();
+    failing.reject(new Error("work failed"));
+    await expect(failingRun).rejects.toThrow("work failed");
+    const afterFailure = semaphore.tryAcquireSparePermit();
+    expect(afterFailure).not.toBeNull();
+    afterFailure?.();
   });
 
   test("an aborted signal rejects with its reason, also when a permit is free", async () => {
@@ -240,7 +273,7 @@ describe("Semaphore", () => {
     release?.();
   });
 
-  test("an abort while queued rejects that waiter and hands the permit to the next one", async () => {
+  test("an abort while queued rejects that waiter and leaves the permit for the next one", async () => {
     const semaphore = new Semaphore(1);
     const release = await semaphore.acquirePermit();
     const controller = new AbortController();
@@ -251,6 +284,8 @@ describe("Semaphore", () => {
 
     controller.abort(reason);
     await expect(aborted).rejects.toBe(reason);
+    await flush();
+    expect(nextState.settled).toBe(false);
 
     release();
     await flush();
@@ -273,23 +308,27 @@ describe("Semaphore", () => {
     regular();
   });
 
-  test("waitForSpareCapacity wakes only after queued waiters have their permits", async () => {
+  test("waitForSpareCapacity wakes every waiter, without taking a permit, once queued callers are served", async () => {
     const semaphore = new Semaphore(1);
     expect(await semaphore.waitForSpareCapacity()).toBe(true);
 
     const release = await semaphore.acquirePermit();
     const queued = semaphore.acquirePermit();
-    const spare = semaphore.waitForSpareCapacity();
+    const live = new AbortController();
+    const spares = [semaphore.waitForSpareCapacity(live.signal), semaphore.waitForSpareCapacity(live.signal)];
     const queuedState = track(queued);
-    const spareState = track(spare);
+    const spareStates = spares.map(track);
 
     release();
     await flush();
     expect(queuedState.settled).toBe(true);
-    expect(spareState.settled).toBe(false);
+    expect(spareStates.map((state) => state.settled)).toEqual([false, false]);
 
     (await queued)();
-    expect(await spare).toBe(true);
+    expect(await Promise.all(spares)).toEqual([true, true]);
+    const permit = semaphore.tryAcquireSparePermit();
+    expect(permit).not.toBeNull();
+    permit?.();
   });
 
   test("waitForSpareCapacity resolves false when its signal aborts first", async () => {
