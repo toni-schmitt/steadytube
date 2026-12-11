@@ -16,6 +16,9 @@ export interface ProbedMp4TrackMetadata {
   isAudio?: boolean;
 }
 
+const hex2 = (n: number) => n.toString(16).padStart(2, "0");
+const dec2 = (n: number) => String(n).padStart(2, "0");
+
 function parseSampleEntryCodec(buf: Uint8Array, view: DataView, stsdBodyStart: number, stsdEnd: number): string | undefined {
   // FullBox: version(1) + flags(3) + entry_count(4)
   if (stsdBodyStart + 8 > stsdEnd) return undefined;
@@ -26,8 +29,6 @@ function parseSampleEntryCodec(buf: Uint8Array, view: DataView, stsdBodyStart: n
   if (!entry) return undefined;
 
   const fourcc = entry.type;
-  const hex2 = (n: number) => n.toString(16).padStart(2, "0");
-  const dec2 = (n: number) => String(n).padStart(2, "0");
 
   if (fourcc === "avc1" || fourcc === "avc3") {
     const childStart = entryStart + 86; // 8 hdr + 78 VisualSampleEntry fields
@@ -77,73 +78,81 @@ function parseSampleEntryCodec(buf: Uint8Array, view: DataView, stsdBodyStart: n
   }
 
   if (fourcc === "mp4a") {
-    // Parse exact MPEG-4 audioObjectType from `esds` (AudioSampleEntry fixed size = 36, or 52 for QT v1)
-    // instead of guessing AAC-LC ("mp4a.40.2") which would clobber HE-AAC ("mp4a.40.5").
-    const readDescLen = (pos: number, limit: number): { len: number; next: number } | null => {
-      let len = 0;
-      let i = 0;
-      while (i < 4 && pos + i < limit) {
-        const b = buf[pos + i]!;
-        len = (len << 7) | (b & 0x7f);
-        i++;
-        if ((b & 0x80) === 0) return { len, next: pos + i };
-      }
-      return null;
-    };
-    const esds =
-      (entryStart + 36 < entry.end ? findChildBox(buf, view, entryStart + 36, entry.end, "esds") : null) ||
-      (entryStart + 52 < entry.end ? findChildBox(buf, view, entryStart + 52, entry.end, "esds") : null);
-    if (esds && esds.bodyStart + 8 <= esds.end) {
-      let pos = esds.bodyStart + 4; // skip FullBox version(1) + flags(3)
-      let limit = esds.end;
-      if (pos < limit && buf[pos] === 0x03) {
-        const esLen = readDescLen(pos + 1, limit);
-        if (!esLen || esLen.next + esLen.len > limit) return undefined;
-        pos = esLen.next;
-        limit = esLen.next + esLen.len;
-        if (pos + 3 > limit) return undefined;
-        const flags = buf[pos + 2]!;
-        pos += 3; // ES_ID(2) + flags(1)
-        if (flags & 0x80) pos += 2;
-        if (flags & 0x40) {
-          if (pos >= limit) return undefined;
-          pos += 1 + buf[pos]!;
-        }
-        if (flags & 0x20) pos += 2;
-        if (pos > limit) return undefined;
-      }
-      if (pos < limit && buf[pos] === 0x04) {
-        const dcLen = readDescLen(pos + 1, limit);
-        if (!dcLen || dcLen.len < 13 || dcLen.next + dcLen.len > limit) return undefined;
-        const dcEnd = dcLen.next + dcLen.len;
-        const objectTypeIndication = buf[dcLen.next]!;
-        pos = dcLen.next + 13;
-        if (objectTypeIndication === 0x40) {
-          if (pos < dcEnd && buf[pos] === 0x05) {
-            const dsiLen = readDescLen(pos + 1, dcEnd);
-            if (!dsiLen || dsiLen.len < 1 || dsiLen.next + dsiLen.len > dcEnd) return undefined;
-            const dsiEnd = dsiLen.next + dsiLen.len;
-            let aot = (buf[dsiLen.next]! >> 3) & 0x1f;
-            if (aot === 31) {
-              if (dsiLen.next + 1 >= dsiEnd) return undefined;
-              aot = 32 + (((buf[dsiLen.next]! & 0x07) << 3) | ((buf[dsiLen.next + 1]! >> 5) & 0x07));
-            }
-            if (aot > 0) return `mp4a.40.${aot}`;
-          }
-          return undefined;
-        }
-        if (objectTypeIndication > 0) {
-          return `mp4a.${hex2(objectTypeIndication)}`;
-        }
-      }
-    }
-    return undefined;
+    return parseMp4aCodec(buf, view, entryStart, entry.end);
   }
   if (fourcc === "Opus") {
     return "opus";
   }
   if (fourcc === "hev1" || fourcc === "hvc1" || fourcc === "ac-3" || fourcc === "ec-3") {
     return fourcc;
+  }
+  return undefined;
+}
+
+/**
+ * Read the codec of an `mp4a` sample entry that starts at `entryStart` and ends at `entryEnd`
+ * from its `esds` box: `mp4a.40.<audio object type>` for MPEG-4 audio, otherwise
+ * `mp4a.<object type indication in hex>`. Returns undefined when it finds neither.
+ */
+function parseMp4aCodec(buf: Uint8Array, view: DataView, entryStart: number, entryEnd: number): string | undefined {
+  // Parse exact MPEG-4 audioObjectType from `esds` (AudioSampleEntry fixed size = 36, or 52 for QT v1)
+  // instead of guessing AAC-LC ("mp4a.40.2") which would clobber HE-AAC ("mp4a.40.5").
+  const readDescLen = (pos: number, limit: number): { len: number; next: number } | null => {
+    let len = 0;
+    let i = 0;
+    while (i < 4 && pos + i < limit) {
+      const b = buf[pos + i]!;
+      len = (len << 7) | (b & 0x7f);
+      i++;
+      if ((b & 0x80) === 0) return { len, next: pos + i };
+    }
+    return null;
+  };
+  const esds =
+    (entryStart + 36 < entryEnd ? findChildBox(buf, view, entryStart + 36, entryEnd, "esds") : null) ||
+    (entryStart + 52 < entryEnd ? findChildBox(buf, view, entryStart + 52, entryEnd, "esds") : null);
+  if (!esds || esds.bodyStart + 8 > esds.end) return undefined;
+  let pos = esds.bodyStart + 4; // skip FullBox version(1) + flags(3)
+  let limit = esds.end;
+  if (pos < limit && buf[pos] === 0x03) {
+    const esLen = readDescLen(pos + 1, limit);
+    if (!esLen || esLen.next + esLen.len > limit) return undefined;
+    pos = esLen.next;
+    limit = esLen.next + esLen.len;
+    if (pos + 3 > limit) return undefined;
+    const flags = buf[pos + 2]!;
+    pos += 3; // ES_ID(2) + flags(1)
+    if (flags & 0x80) pos += 2;
+    if (flags & 0x40) {
+      if (pos >= limit) return undefined;
+      pos += 1 + buf[pos]!;
+    }
+    if (flags & 0x20) pos += 2;
+    if (pos > limit) return undefined;
+  }
+  if (pos < limit && buf[pos] === 0x04) {
+    const dcLen = readDescLen(pos + 1, limit);
+    if (!dcLen || dcLen.len < 13 || dcLen.next + dcLen.len > limit) return undefined;
+    const dcEnd = dcLen.next + dcLen.len;
+    const objectTypeIndication = buf[dcLen.next]!;
+    pos = dcLen.next + 13;
+    if (objectTypeIndication === 0x40) {
+      if (pos < dcEnd && buf[pos] === 0x05) {
+        const dsiLen = readDescLen(pos + 1, dcEnd);
+        if (!dsiLen || dsiLen.len < 1 || dsiLen.next + dsiLen.len > dcEnd) return undefined;
+        const dsiEnd = dsiLen.next + dsiLen.len;
+        let aot = (buf[dsiLen.next]! >> 3) & 0x1f;
+        if (aot === 31) {
+          if (dsiLen.next + 1 >= dsiEnd) return undefined;
+          aot = 32 + (((buf[dsiLen.next]! & 0x07) << 3) | ((buf[dsiLen.next + 1]! >> 5) & 0x07));
+        }
+        if (aot > 0) return `mp4a.40.${aot}`;
+      }
+      return undefined;
+    }
+    if (objectTypeIndication > 0) {
+      return `mp4a.${hex2(objectTypeIndication)}`;
+    }
   }
   return undefined;
 }
