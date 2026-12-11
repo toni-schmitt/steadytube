@@ -122,8 +122,10 @@ plutil -lint -s "${NEW_PLIST}"
 
 DOMAIN="gui/$(id -u)"
 
-launchctl bootout "${DOMAIN}/${LABEL}" 2>/dev/null || true
+# bootout addresses the agent by its label, not its file, so the file is replaced first: a move
+# that fails then leaves the running agent alone.
 mv "${NEW_PLIST}" "${PLIST_PATH}"
+launchctl bootout "${DOMAIN}/${LABEL}" 2>/dev/null || true
 launchctl bootstrap "${DOMAIN}" "${PLIST_PATH}"
 launchctl kickstart -k "${DOMAIN}/${LABEL}" 2>/dev/null || true
 
