@@ -55,7 +55,8 @@ export class ImageProxyRoutes {
   }
 
   /**
-   * GET /ggpht/<rest> -> https://yt3.ggpht.com/<rest> (fallback yt3.googleusercontent.com or i.ytimg.com)
+   * GET /ggpht/<rest> -> https://i.ytimg.com/<rest> for /vi/ and /sb/, else https://yt3.ggpht.com/<rest>
+   *   (fallbacks yt3.googleusercontent.com, then i.ytimg.com)
    */
   async handleGgphtProxy(
     pathname: string,
@@ -75,11 +76,14 @@ export class ImageProxyRoutes {
     }
 
     const pathWithQuery = `${rest}${search}`;
+    // The rewrite maps every i.ytimg.com path to /ggpht/, so a path that is neither /vi/ nor /sb/
+    // (such as /vi_webp/, /an_webp/ or /pl_c/) falls back to i.ytimg.com after the yt3 hosts 404.
     const candidates = rest.startsWith("/vi/") || rest.startsWith("/sb/")
       ? [`https://i.ytimg.com${pathWithQuery}`]
       : [
           `https://yt3.ggpht.com${pathWithQuery}`,
           `https://yt3.googleusercontent.com${pathWithQuery}`,
+          `https://i.ytimg.com${pathWithQuery}`,
         ];
 
     return await this.serveCachedImage(`ggpht:${pathWithQuery}`, candidates, method, reqSignal);
