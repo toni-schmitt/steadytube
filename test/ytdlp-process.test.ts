@@ -120,6 +120,8 @@ describe("yt-dlp download subprocesses", () => {
     // The poll measures the staging file twice per tick, once with its own stat and once in the
     // directory scan. Growing the file from 900 to 1500 bytes right after the first measurement
     // that sees 900 forces growth past the expected size between the two, whichever runs first.
+    // The test writes the 900 bytes itself before any tick runs, so every tick sees them in both
+    // measurements until the spy grows the file.
     const statSpy = spyOn(fs, "statSync").mockImplementation(((filePath: fs.PathLike, ...rest: unknown[]) => {
       const stats = (realStatSync as (...args: unknown[]) => fs.Stats | undefined)(filePath, ...rest);
       if (!grown && String(filePath).startsWith(tmpRoot) && stats?.size === 900) {
@@ -130,7 +132,7 @@ describe("yt-dlp download subprocesses", () => {
     }) as typeof fs.statSync);
     let handle: ProgressiveDownloadHandle | undefined;
     try {
-      const runner = createYtDlpRunner(makeStubConfig(tmpRoot, `head -c 900 /dev/zero > "$OUT"\nexec sleep 5`));
+      const runner = createYtDlpRunner(makeStubConfig(tmpRoot, "exec sleep 5"));
       handle = await runner.startProgressiveDownload!("dQw4w9WgXcQ", "313", path.join(tmpRoot, "poll-growth.webm"), {
         useAuth: false,
         mimeType: "video/webm",
@@ -139,6 +141,7 @@ describe("yt-dlp download subprocesses", () => {
         // A full cache: the shared budget has room for the expected size and nothing more.
         onStagingBytes: (bytes) => bytes <= 1000,
       });
+      fs.writeFileSync(handle.getReadablePath(), new Uint8Array(900));
       await expect(handle.done).rejects.toMatchObject({ name: "SizeMismatchError" });
       expect(grown).toBe(true);
     } finally {
