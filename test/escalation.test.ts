@@ -125,6 +125,8 @@ describe("tier escalation", () => {
     try {
       const mp4Bytes = makeMp4StreamBytes();
       let downloadCalls = 0;
+      const extractAuth: boolean[] = [];
+      const upstreamHosts: string[] = [];
 
       const makeInfo = (tierTag: string): YtDlpVideoInfo => ({
         id: "abc123XYZ99",
@@ -152,6 +154,7 @@ describe("tier escalation", () => {
 
       const mockYtDlp: YtDlpRunner = {
         async extractVideoInfo(_id, { useAuth }) {
+          extractAuth.push(useAuth);
           return makeInfo(useAuth ? "tier2" : "tier1");
         },
         async downloadFormat(_id, _selector, outputPath) {
@@ -162,7 +165,10 @@ describe("tier escalation", () => {
       };
 
       // Simulate upstream returning 403 on BOTH tier1 and tier2 direct URLs -> must escalate transparently to Tier 3 disk!
-      const mockFetchRaw = async () => new Response("Forbidden", { status: 403 });
+      const mockFetchRaw = async (input: RequestInfo | URL) => {
+        upstreamHosts.push(new URL(String(input)).hostname);
+        return new Response("Forbidden", { status: 403 });
+      };
 
       const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: true }), {
         logger: noopLogger,
@@ -187,6 +193,9 @@ describe("tier escalation", () => {
       expect(bytes.byteLength).toBe(100);
       expect(bytes[8]).toBe(4); // mdat payload byte
       expect(downloadCalls).toBe(1);
+      // The first resolution is anonymous; Tier 2 extracts signed in and its URL is tried before Tier 3.
+      expect(extractAuth).toEqual([false, true]);
+      expect(upstreamHosts).toEqual(["rr1---tier1.googlevideo.com", "rr1---tier2.googlevideo.com"]);
 
       app.stop();
     } finally {
