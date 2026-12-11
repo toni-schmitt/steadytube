@@ -83,6 +83,8 @@ describe("cold Tier 3 downloads", () => {
     try {
       const vidA = makeGlobalSidxMp4Bytes(400);
       const audA = makeGlobalSidxMp4Bytes(300);
+      const vidB = makeGlobalSidxMp4Bytes(420);
+      let coldLmt = "111";
       let coldDownloads = 0;
       let holdNextDownload = false;
       let dlStarted!: () => void;
@@ -113,7 +115,7 @@ describe("cold Tier 3 downloads", () => {
                   height: 1080,
                   fps: 30,
                   tbr: 2000,
-                  url: "https://rr1---sn.googlevideo.com/videoplayback?itag=137&lmt=111",
+                  url: `https://rr1---sn.googlevideo.com/videoplayback?itag=137&lmt=${coldLmt}`,
                 },
                 {
                   format_id: "140",
@@ -122,7 +124,7 @@ describe("cold Tier 3 downloads", () => {
                   vcodec: "none",
                   acodec: "mp4a.40.2",
                   abr: 128,
-                  url: "https://rr1---sn.googlevideo.com/videoplayback?itag=140&lmt=111",
+                  url: `https://rr1---sn.googlevideo.com/videoplayback?itag=140&lmt=${coldLmt}`,
                 },
               ],
             };
@@ -134,7 +136,7 @@ describe("cold Tier 3 downloads", () => {
               dlStarted();
               await new Promise<void>((r) => { releaseDl = r; });
             }
-            const data = sel === "137" ? vidA : audA;
+            const data = sel === "137" ? (coldLmt === "111" ? vidA : vidB) : audA;
             fs.writeFileSync(outPath, data);
             return outPath;
           },
@@ -157,6 +159,11 @@ describe("cold Tier 3 downloads", () => {
       const cReuse = await appCold.resolver.resolveVideo("abc123XYZ99", "http://127.0.0.1:8787", { minTier: 3 });
       expect(cReuse.tier).toBe(3);
       expect(coldDownloads).toBe(2); // Reused!
+
+      // The drain below runs under a newer source revision and a raised cold Tier 3 limit, which is
+      // read from the live config; the cache store keeps the cap it was created with.
+      coldLmt = "222";
+      appCold.config.playback.ephemeralBuffer.maxCacheBytes = 50_000;
 
       // #9: Calling stop() while a cold Tier 3 download is active keeps .steadytube.lock held until awaitShutdown() drains!
       holdNextDownload = true;
