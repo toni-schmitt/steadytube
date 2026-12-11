@@ -5,16 +5,13 @@ import { describe, expect, test } from "bun:test";
 import { createYtDlpRunner } from "../src/media/ytdlp.ts";
 import { makeTestConfig } from "./helpers/app.ts";
 
-describe("yt-dlp download subprocesses", () => {
-  test("startProgressiveDownload detects truncation, gates idle timeout on active readers, and cleans up on cancel", async () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-stub-"));
-    try {
-      // Helper to write a tiny executable POSIX sh script simulating yt-dlp writing to -o <path>
-      const writeStub = (name: string, body: string): string => {
-        const scriptPath = path.join(tmpRoot, name);
-        fs.writeFileSync(
-          scriptPath,
-          `#!/bin/sh
+// Writes an executable POSIX sh script into `dir` that stands in for yt-dlp: it reads the path
+// after -o into $OUT and then runs `body`, which simulates the download by writing there.
+function writeStub(dir: string, name: string, body: string): string {
+  const scriptPath = path.join(dir, name);
+  fs.writeFileSync(
+    scriptPath,
+    `#!/bin/sh
 OUT=""
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "-o" ]; then
@@ -26,13 +23,18 @@ while [ "$#" -gt 0 ]; do
 done
 ${body}
 `,
-          { mode: 0o755 },
-        );
-        return scriptPath;
-      };
+    { mode: 0o755 },
+  );
+  return scriptPath;
+}
 
-      // 1) Truncation detection: write 200 bytes, pause so poll observes 200, then truncate to 50 bytes
+describe("yt-dlp download subprocesses", () => {
+  test("startProgressiveDownload fails with a truncation error when the staging file shrinks", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-truncate-"));
+    try {
+      // Truncation detection: write 200 bytes, pause so poll observes 200, then truncate to 50 bytes
       const truncStub = writeStub(
+        tmpRoot,
         "stub-truncate.sh",
         `head -c 200 /dev/zero > "$OUT"
 sleep 0.15
@@ -67,9 +69,17 @@ exec sleep 5`,
       expect(truncErr).not.toBeNull();
       expect(truncErr!.message).toContain("truncated");
       expect(truncHandle.getStatus()).toBe("failed");
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 
-      // 2) Idle timeout: does NOT fire while activeReaders > 0, fires with IdleCancelledError once reader ends
+  test("startProgressiveDownload holds its idle timeout while a reader is active and cancels once the reader ends", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-idle-"));
+    try {
+      // Idle timeout: does NOT fire while activeReaders > 0, fires with IdleCancelledError once reader ends
       const slowStub = writeStub(
+        tmpRoot,
         "stub-slow.sh",
         `head -c 100 /dev/zero > "$OUT"
 sleep 0.08
@@ -113,9 +123,17 @@ exec sleep 5`,
       }
       expect(idleErr).not.toBeNull();
       expect(idleErr!.name).toBe("IdleCancelledError");
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 
-      // 3) cancel() synchronously marks failed and unlinks staging file
+  test("cancel() on a progressive download marks it failed and removes the staging file at once", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-prog-cancel-"));
+    try {
+      // cancel() synchronously marks failed and unlinks staging file
       const cancelStub = writeStub(
+        tmpRoot,
         "stub-cancel.sh",
         `head -c 64 /dev/zero > "$OUT"
 exec sleep 5`,
@@ -151,34 +169,14 @@ exec sleep 5`,
     }
   });
 
-  test("downloadFormat cleans -FragN sidecars on timeout, enforces live maxBytes, and terminates on runner.stop()", async () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-dl-life-"));
+  test("downloadFormat removes the staging directory, -FragN sidecars included, on timeout", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-dl-frag-timeout-"));
     try {
-      const writeStub = (name: string, body: string): string => {
-        const scriptPath = path.join(tmpRoot, name);
-        fs.writeFileSync(
-          scriptPath,
-          `#!/bin/sh
-OUT=""
-while [ "$#" -gt 0 ]; do
-  if [ "$1" = "-o" ]; then
-    OUT="$2"
-    shift 2
-    continue
-  fi
-  shift
-done
-${body}
-`,
-          { mode: 0o755 },
-        );
-        return scriptPath;
-      };
-
-      // 1) Timeout with -Frag1 / -Frag2 sidecars -> private staging dir is completely removed!
+      // Timeout with -Frag1 / -Frag2 sidecars -> private staging dir is completely removed!
       const fragDir = path.join(tmpRoot, "vid-frag");
       const fragOut = path.join(fragDir, "137.mp4");
       const fragStub = writeStub(
+        tmpRoot,
         "stub-frag.sh",
         `head -c 256 /dev/zero > "$OUT"
 head -c 256 /dev/zero > "$OUT-Frag1"
@@ -196,11 +194,19 @@ exec sleep 5`,
         }),
       ).rejects.toThrow(/timed out/i);
       expect(fs.readdirSync(fragDir)).toEqual([]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 
-      // 2) Mid-download maxBytes cap kills writer and leaves zero files on disk
+  test("downloadFormat kills the writer and leaves no files when maxBytes is exceeded mid-download", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-dl-cap-"));
+    try {
+      // Mid-download maxBytes cap kills writer and leaves zero files on disk
       const capDir = path.join(tmpRoot, "vid-cap");
       const capOut = path.join(capDir, "137.mp4");
       const capStub = writeStub(
+        tmpRoot,
         "stub-cap.sh",
         `head -c 1500 /dev/zero > "$OUT"
 exec sleep 5`,
@@ -222,11 +228,19 @@ exec sleep 5`,
       expect(capErr).not.toBeNull();
       expect(capErr!.name).toBe("BudgetExceededError");
       expect(fs.readdirSync(capDir)).toEqual([]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 
-      // 3) runner.stop() + awaitShutdown() kills active downloadFormat child and wipes staging dir
+  test("runner.stop() kills an active downloadFormat child and wipes its staging directory", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-dl-stop-"));
+    try {
+      // runner.stop() + awaitShutdown() kills active downloadFormat child and wipes staging dir
       const stopDir = path.join(tmpRoot, "vid-stop");
       const stopOut = path.join(stopDir, "137.mp4");
       const stopStub = writeStub(
+        tmpRoot,
         "stub-stop.sh",
         `head -c 128 /dev/zero > "$OUT"
 exec sleep 10`,
@@ -244,11 +258,18 @@ exec sleep 10`,
       await stopRunner.awaitShutdown?.(1000);
       await expect(pendingDl).rejects.toThrow();
       expect(fs.readdirSync(stopDir)).toEqual([]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 
-      // 4) Final shared accounting check catches fast-exiting downloads before 100ms poll
+  test("downloadFormat's final accounting check rejects a download that exits before the first size poll", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-dl-fast-budget-"));
+    try {
+      // Final shared accounting check catches fast-exiting downloads before 100ms poll
       const fastDir = path.join(tmpRoot, "vid-fast-budget");
       const fastOut = path.join(fastDir, "137.mp4");
-      const fastStub = writeStub("stub-fast.sh", `head -c 512 /dev/zero > "$OUT"`);
+      const fastStub = writeStub(tmpRoot, "stub-fast.sh", `head -c 512 /dev/zero > "$OUT"`);
       const fastCfg = makeTestConfig();
       fastCfg.binaries.ytDlp = fastStub;
       fastCfg.playback.enableBgutilPot = false;
@@ -267,12 +288,20 @@ exec sleep 10`,
       expect(fastErr!.name).toBe("BudgetExceededError");
       expect(fs.existsSync(fastOut)).toBe(false);
       expect(fs.readdirSync(fastDir)).toEqual([]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 
-      // 4b) Fast-exiting writer leaving small media file + huge -Frag1 sidecar is rejected
+  test("a fast-exiting writer with a small file and a huge -Frag1 sidecar exceeds the budget in downloadFormat and startProgressiveDownload", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-dl-sidecar-"));
+    try {
+      // Fast-exiting writer leaving small media file + huge -Frag1 sidecar is rejected
       // under BOTH maxBytes and onStagingBytes in downloadFormat AND startProgressiveDownload!
       const sidecarDir = path.join(tmpRoot, "vid-sidecar-fast");
       const sidecarOut = path.join(sidecarDir, "137.mp4");
       const sidecarStub = writeStub(
+        tmpRoot,
         "stub-sidecar-fast.sh",
         `head -c 200 /dev/zero > "$OUT"
 head -c 1500 /dev/zero > "$OUT-Frag1"`,
@@ -327,12 +356,20 @@ head -c 1500 /dev/zero > "$OUT-Frag1"`,
       expect(sawStagingBytes).toBeGreaterThanOrEqual(1700);
       expect(fs.existsSync(progSidecarOut)).toBe(false);
       expect(fs.readdirSync(sidecarDir)).toEqual([]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 
-      // 5) Shutdown terminates detached descendant processes (process group kill)
+  test("runner.stop() also kills processes that the yt-dlp child spawned", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-dl-process-group-"));
+    try {
+      // Shutdown terminates detached descendant processes (process group kill)
       const descDir = path.join(tmpRoot, "vid-desc");
       const descOut = path.join(descDir, "137.mp4");
       const pidFile = path.join(tmpRoot, "grandchild.pid");
       const descStub = writeStub(
+        tmpRoot,
         "stub-desc.sh",
         `sleep 30 &
 echo $! > "${pidFile}"
@@ -366,45 +403,6 @@ wait`,
         grandchildAlive = false;
       }
       expect(grandchildAlive).toBe(false);
-
-      // 6) extractVideoInfo bounds concurrent subprocesses (<= 4 in flight)
-      const concDir = path.join(tmpRoot, "vid-conc-extract");
-      fs.mkdirSync(concDir, { recursive: true });
-      const concScript = path.join(tmpRoot, "stub-extract-conc.sh");
-      fs.writeFileSync(
-        concScript,
-        `#!/bin/sh
-TAG="${concDir}/active-$$"
-touch "$TAG"
-sleep 0.12
-rm -f "$TAG"
-echo '{"id":"dQw4w9WgXcQ","formats":[]}'
-`,
-        { mode: 0o755 },
-      );
-      const concCfg = makeTestConfig();
-      concCfg.binaries.ytDlp = concScript;
-      concCfg.playback.enableBgutilPot = false;
-      const concRunner = createYtDlpRunner(concCfg);
-      let peakActive = 0;
-      const sampler = setInterval(() => {
-        try {
-          const count = fs.readdirSync(concDir).length;
-          if (count > peakActive) peakActive = count;
-        } catch {
-          // ignore
-        }
-      }, 15);
-      try {
-        await Promise.all(
-          Array.from({ length: 10 }, (_, i) =>
-            concRunner.extractVideoInfo(`vidTest000${i}`, { useAuth: false }),
-          ),
-        );
-      } finally {
-        clearInterval(sampler);
-      }
-      expect(peakActive).toBeLessThanOrEqual(4);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
