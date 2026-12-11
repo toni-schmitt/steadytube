@@ -295,8 +295,8 @@ describe("LockupView mapping", () => {
     expect(mapped!.subCount).toBe(587_000);
     expect(mapped!.description).toBe("Software dev, AI nerd, creator of T3 Code :)");
     expect(mapped!.authorThumbnails.length).toBeGreaterThanOrEqual(4);
-    expect(mapped!.authorThumbnails[0]!.url).toContain("http://127.0.0.1:8787/ggpht/Y6jut5A-test=s88");
-    expect(mapped!.authorThumbnails[1]!.url).toContain("http://127.0.0.1:8787/ggpht/Y6jut5A-test=s176");
+    expect(mapped!.authorThumbnails[1]!.url).toContain("http://127.0.0.1:8787/ggpht/Y6jut5A-test=s88");
+    expect(mapped!.authorThumbnails[2]!.url).toContain("http://127.0.0.1:8787/ggpht/Y6jut5A-test=s176");
   });
 
   test("preserves unlinked two-row LockupView byline (including numeric names) and mixed stats rows", () => {

@@ -7,7 +7,8 @@ export function parseRelativeTimeToUnixSec(input: unknown, nowMs = Date.now()): 
   const str = textOf(input).trim();
   if (!str) return Math.floor(nowMs / 1000);
 
-  const lower = str.toLowerCase();
+  const stripped = str.replace(/^(?:Premiered|Streamed|Joined)\s+(?:live\s+)?(?:on\s+)?/i, "").trim();
+  const lower = stripped.toLowerCase();
   if (lower === "just now" || lower === "today") {
     return Math.floor(nowMs / 1000);
   }
@@ -17,7 +18,6 @@ export function parseRelativeTimeToUnixSec(input: unknown, nowMs = Date.now()): 
 
   // Try ISO / absolute date first (e.g. "Jan 15, 2024", "15 Aug 2025", "Premiered 15 Aug 2025", or "2024-01-15")
   if (!/\bago\b/i.test(str) && /\d{4}/.test(str)) {
-    const stripped = str.replace(/^(?:Premiered|Streamed|Joined)\s+(?:live\s+)?(?:on\s+)?/i, "").trim();
     const parsed = Date.parse(stripped);
     if (!Number.isNaN(parsed)) {
       return Math.floor(parsed / 1000);

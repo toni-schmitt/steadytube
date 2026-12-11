@@ -262,7 +262,9 @@ export function mapLockupVideoNode(
   const isUpcoming = !liveNow && scheduledSec !== null;
   const published = isUpcoming
     ? scheduledSec!
-    : parseRelativeTimeToUnixSec(pubText);
+    : pubText
+      ? parseRelativeTimeToUnixSec(pubText)
+      : 0;
 
   return {
     type: "video",

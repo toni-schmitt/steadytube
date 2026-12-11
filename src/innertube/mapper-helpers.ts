@@ -15,7 +15,15 @@ export function descriptionToHtml(text: string): string {
   // Linkify URLs without swallowing trailing HTML entities (&lt;, &gt;, &quot;, &#39;)
   const withUrls = escaped.replace(
     /\bhttps?:\/\/(?:[^\s<>&"']|&(?!lt;|gt;|quot;|#39;))+/g,
-    (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`,
+    (match) => {
+      // Sentence punctuation after a link is not part of it; a closing parenthesis is when the
+      // link opened it, as in Wikipedia paths like /wiki/Foo_(bar).
+      let url = match;
+      while (/[.,:!?]$/.test(url) || (url.endsWith(")") && url.split("(").length < url.split(")").length)) {
+        url = url.slice(0, -1);
+      }
+      return `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>${match.slice(url.length)}`;
+    },
   );
   return withUrls.replace(/\r?\n/g, "<br>");
 }
@@ -132,10 +140,8 @@ export function normalizeAuthorThumbnails(
     return sizes.map((s) => ({ url: fallbackUrl, width: s, height: s }));
   }
 
-  parsed.sort((a, b) => a.width - b.width);
-
   // Pad up to 4 entries by resizing/duplicating the highest-res available avatar
-  const best = parsed[parsed.length - 1]!;
+  const best = parsed.reduce((a, b) => (b.width >= a.width ? b : a));
   while (parsed.length < 4) {
     const targetSize = sizes[parsed.length] ?? 176;
     const resizedUrl = /=s\d+/.test(best.url)
@@ -144,7 +150,7 @@ export function normalizeAuthorThumbnails(
     parsed.push({ url: resizedUrl, width: targetSize, height: targetSize });
   }
 
-  return parsed;
+  return parsed.sort((a, b) => a.width - b.width);
 }
 
 export function buildVideoThumbnails(videoId: string, origin: string): InvidiousThumbnail[] {

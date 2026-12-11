@@ -132,10 +132,9 @@ function mapReelItemVideoNode(
   };
 }
 
-// Standard Video / CompactVideo / GridVideo / PlaylistVideo / Movie / ReelItem
+// Standard Video / CompactVideo / GridVideo / PlaylistVideo / Movie
 function mapStandardVideoNode(
   node: Record<string, any>,
-  nodeType: string,
   origin: string,
   fallbackChannel?: { author: string; authorId: string },
 ): InvidiousVideoCard | null {
@@ -190,9 +189,9 @@ function mapStandardVideoNode(
   const isUpcoming = !isLive && upcomingTimestamp !== null;
   const published = isUpcoming
     ? upcomingTimestamp!
-    : nodeType === "ReelItem" && !publishedText
-      ? 0
-      : parseRelativeTimeToUnixSec(publishedText);
+    : publishedText
+      ? parseRelativeTimeToUnixSec(publishedText)
+      : 0;
 
   return {
     type: "video",
@@ -232,5 +231,5 @@ export function mapYoutubeiVideoNode(
   if (nodeType === "ShortsLockupView") return mapShortsLockupVideoNode(node, origin, fallbackChannel);
   if (nodeType === "ReelItem") return mapReelItemVideoNode(node, origin, fallbackChannel);
   if (nodeType === "LockupView") return mapLockupVideoNode(node, origin, fallbackChannel);
-  return mapStandardVideoNode(node, nodeType, origin, fallbackChannel);
+  return mapStandardVideoNode(node, origin, fallbackChannel);
 }

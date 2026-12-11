@@ -8,6 +8,7 @@ import {
   mapCommentThreadToInvidious,
   mapSearchResultNode,
   mapSearchResultsList,
+  mapYoutubeiVideoNode,
   normalizeAuthorThumbnails,
   parseCompactNumber,
   parseDurationTextToSeconds,
@@ -24,8 +25,8 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
       [{ url: "https://yt3.ggpht.com/abc=s88-c-k", width: 88, height: 88 }],
       "http://127.0.0.1:8787",
     );
-    expect(fromOne.length).toBeGreaterThanOrEqual(4);
-    expect(fromOne[0]!.url).toBe("http://127.0.0.1:8787/ggpht/abc=s88-c-k");
+    expect(fromOne.map((t) => t.width)).toEqual([48, 76, 88, 176]);
+    expect(fromOne[2]!.url).toBe("http://127.0.0.1:8787/ggpht/abc=s88-c-k");
     expect(fromOne[3]!.url).toContain("http://127.0.0.1:8787/ggpht/abc=s176");
   });
 
@@ -208,6 +209,48 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
     );
   });
 
+  test("parseRelativeTimeToUnixSec dates a prefixed 'yesterday' one day back", () => {
+    const fixedNow = 1_700_000_000_000;
+    expect(parseRelativeTimeToUnixSec("Streamed yesterday", fixedNow)).toBe(1_700_000_000 - 86400);
+  });
+
+  test("descriptionToHtml leaves trailing punctuation outside links", () => {
+    const link = (url: string) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`;
+    expect(descriptionToHtml("See https://a.example/x. Or (https://b.example/y), and https://c.example/Foo_(bar)")).toBe(
+      `See ${link("https://a.example/x")}. Or (${link("https://b.example/y")}), and ${link("https://c.example/Foo_(bar)")}`,
+    );
+  });
+
+  test("undated video cards get published 0, so a dated duplicate replaces them in search results", () => {
+    const origin = "http://127.0.0.1:8787";
+    const videoRenderer = (publishedTimeText?: string) =>
+      Parser.parseItem({
+        videoRenderer: {
+          videoId: "undated0001",
+          title: { runs: [{ text: "Clip" }] },
+          ...(publishedTimeText ? { publishedTimeText: { simpleText: publishedTimeText } } : {}),
+        },
+      });
+    const undated = mapSearchResultNode(videoRenderer(), origin);
+    if (!undated || undated.type !== "video") throw new Error("expected video");
+    expect(undated.published).toBe(0);
+
+    const undatedLockup = mapYoutubeiVideoNode(
+      {
+        type: "LockupView",
+        content_type: "VIDEO",
+        content_id: "undated0002",
+        metadata: { title: { text: "Clip" }, metadata: { metadata_rows: [] } },
+      },
+      origin,
+    );
+    expect(undatedLockup!.published).toBe(0);
+
+    const [kept] = mapSearchResultsList([videoRenderer(), videoRenderer("2 days ago")], origin);
+    if (!kept || kept.type !== "video") throw new Error("expected video");
+    expect(kept.publishedText).toBe("2 days ago");
+  });
+
   test("maps raw youtubei.js GridChannel, CompactChannel, GridShow, and duration-less Movie", () => {
     const rawGridChannel = Parser.parseItem({
       gridChannelRenderer: {
@@ -226,7 +269,7 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
     expect(gridCh.author).toBe("Grid Creator");
     expect(gridCh.subCount).toBe(320_000);
     expect(gridCh.videoCount).toBe(150);
-    expect(gridCh.authorThumbnails[0]!.url).toContain("/ggpht/gridchan=s88");
+    expect(gridCh.authorThumbnails[2]!.url).toContain("/ggpht/gridchan=s88");
 
     const rawCompactChannel = Parser.parseItem({
       compactChannelRenderer: {
@@ -245,7 +288,7 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
     expect(compactCh.author).toBe("Compact Creator");
     expect(compactCh.subCount).toBe(85_000);
     expect(compactCh.videoCount).toBe(40);
-    expect(compactCh.authorThumbnails[0]!.url).toContain("/ggpht/compactchan=s88");
+    expect(compactCh.authorThumbnails[2]!.url).toContain("/ggpht/compactchan=s88");
 
     const rawCompactNoTitle = Parser.parseItem({
       compactChannelRenderer: {
