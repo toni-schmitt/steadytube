@@ -39,14 +39,16 @@ describe("members-only refusals", () => {
           },
         });
 
-        const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membNoT2001"));
-        expect(res.status).toBe(403);
-        const body = (await res.json()) as { error: string };
-        expect(body.error).toContain("members-only");
-        expect(extractCalls).toEqual([]);
-        expect(downloadCalls).toBe(0);
-
-        app.stop();
+        try {
+          const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membNoT2001"));
+          expect(res.status).toBe(403);
+          const body = (await res.json()) as { error: string };
+          expect(body.error).toContain("members-only");
+          expect(extractCalls).toEqual([]);
+          expect(downloadCalls).toBe(0);
+        } finally {
+          app.stop();
+        }
       }
 
       // Subcase B: Detected in Tier 1b (anonymous yt-dlp) when Tier 1a is unavailable -> no Tier 3
@@ -74,15 +76,17 @@ describe("members-only refusals", () => {
           },
         });
 
-        const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membNoT2002"));
-        expect(res.status).toBe(403);
-        const body = (await res.json()) as { error: string };
-        expect(body.error).toContain("This video is available to this channel's members");
-        expect(body.error.startsWith("ERROR:")).toBe(false);
-        expect(extractCalls).toEqual([false]);
-        expect(downloadCalls).toBe(0);
-
-        app.stop();
+        try {
+          const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membNoT2002"));
+          expect(res.status).toBe(403);
+          const body = (await res.json()) as { error: string };
+          expect(body.error).toContain("This video is available to this channel's members");
+          expect(body.error.startsWith("ERROR:")).toBe(false);
+          expect(extractCalls).toEqual([false]);
+          expect(downloadCalls).toBe(0);
+        } finally {
+          app.stop();
+        }
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -122,14 +126,16 @@ describe("members-only refusals", () => {
           },
         });
 
-        const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membFail001"));
-        expect(res.status).toBe(403);
-        const body = (await res.json()) as { error: string };
-        expect(body.error).toContain("channel's members on level: VIP");
-        expect(extractCalls).toEqual([true]); // Tier 1b skipped, Tier 2 tried once
-        expect(downloadCalls).toBe(0);
-
-        app.stop();
+        try {
+          const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membFail001"));
+          expect(res.status).toBe(403);
+          const body = (await res.json()) as { error: string };
+          expect(body.error).toContain("channel's members on level: VIP");
+          expect(extractCalls).toEqual([true]); // Tier 1b skipped, Tier 2 tried once
+          expect(downloadCalls).toBe(0);
+        } finally {
+          app.stop();
+        }
       }
 
       // Subcase B: Tier 1b fails with members_only -> Tier 2 fails with auth_required -> skips Tier 3, returns 403
@@ -165,12 +171,14 @@ describe("members-only refusals", () => {
           },
         });
 
-        const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membFail002"));
-        expect(res.status).toBe(403);
-        expect(extractCalls).toEqual([false, true]);
-        expect(downloadCalls).toBe(0);
-
-        app.stop();
+        try {
+          const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membFail002"));
+          expect(res.status).toBe(403);
+          expect(extractCalls).toEqual([false, true]);
+          expect(downloadCalls).toBe(0);
+        } finally {
+          app.stop();
+        }
       }
 
       // Subcase C: Tier 1b fails with bot_check -> Tier 2 fails with unavailable -> skips Tier 3, returns 404 on video & dash routes
@@ -201,22 +209,24 @@ describe("members-only refusals", () => {
           },
         });
 
-        const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/unavail0001"));
-        expect(vidRes.status).toBe(404);
-        const vidBody = (await vidRes.json()) as { error: string };
-        expect(vidBody.error).toContain("Video unavailable");
-        expect(extractCalls).toEqual([false, true]);
-        expect(downloadCalls).toBe(0);
+        try {
+          const vidRes = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/unavail0001"));
+          expect(vidRes.status).toBe(404);
+          const vidBody = (await vidRes.json()) as { error: string };
+          expect(vidBody.error).toContain("Video unavailable");
+          expect(extractCalls).toEqual([false, true]);
+          expect(downloadCalls).toBe(0);
 
-        const dashRes = await app.fetch(
-          new Request("http://127.0.0.1:8787/api/manifest/dash/id/unavail0001"),
-        );
-        expect(dashRes.status).toBe(404);
-        const dashBody = (await dashRes.json()) as { error: string };
-        expect(dashBody.error).toContain("Video unavailable");
-        expect(downloadCalls).toBe(0);
-
-        app.stop();
+          const dashRes = await app.fetch(
+            new Request("http://127.0.0.1:8787/api/manifest/dash/id/unavail0001"),
+          );
+          expect(dashRes.status).toBe(404);
+          const dashBody = (await dashRes.json()) as { error: string };
+          expect(dashBody.error).toContain("Video unavailable");
+          expect(downloadCalls).toBe(0);
+        } finally {
+          app.stop();
+        }
       }
 
       // Subcase D: Known members-only video where Tier 2 throws a timeout skips Tier 3 and preserves timeout (500)
@@ -241,14 +251,16 @@ describe("members-only refusals", () => {
           },
         });
 
-        const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membTimeout1"));
-        expect(res.status).toBe(500);
-        const body = (await res.json()) as { error: string };
-        expect(body.error).toContain("timed out");
-        expect(extractCalls).toEqual([true]);
-        expect(downloadCalls).toBe(0);
-
-        app.stop();
+        try {
+          const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/membTimeout1"));
+          expect(res.status).toBe(500);
+          const body = (await res.json()) as { error: string };
+          expect(body.error).toContain("timed out");
+          expect(extractCalls).toEqual([true]);
+          expect(downloadCalls).toBe(0);
+        } finally {
+          app.stop();
+        }
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
