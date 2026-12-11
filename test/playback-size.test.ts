@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { EphemeralStore } from "../src/cache/ephemeral-store.ts";
 import { noopLogger } from "../src/logger.ts";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import type { ProgressiveDownloadHandle, YtDlpRunner, YtDlpVideoInfo } from "../src/media/ytdlp.ts";
@@ -96,11 +97,31 @@ describe("Mid-playback recovery state machine", () => {
     }
   });
 
-  test("a far-seek recovery does not block a concurrent byte-0 recovery", async () => {
+  test("a byte-0 request still reaches Tier 3 streaming while a concurrent far-seek recovery fails, and a cached copy of the wrong size is not served", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-far-seek-byte0-"));
     let appB: ReturnType<typeof createApp> | undefined;
     try {
       const mp4Bytes = makeMp4StreamBytes(600);
+
+      // The cache starts with what the cold Tier 3 download in the previous test leaves behind: a
+      // 912-byte copy of format 137 in the same DASH layout and revision. The target below is
+      // 74 MiB, so that copy must not be served for it.
+      new EphemeralStore(tmpDir, 50 * 1024 * 1024, 3_600_000).close();
+      const cachedVideoDir = path.join(tmpDir, "abc123XYZ99");
+      fs.mkdirSync(cachedVideoDir);
+      fs.writeFileSync(path.join(cachedVideoDir, "137-re5cefd81cd6d.mp4"), mp4Bytes);
+      fs.writeFileSync(
+        path.join(cachedVideoDir, "137-re5cefd81cd6d.mp4.meta.json"),
+        JSON.stringify({
+          formatId: "137",
+          mimeType: "video/mp4",
+          layout: "0-231_232-303",
+          rev: "h:6c3388d575f1f562",
+          xtags: null,
+          initHash: "be0b53d26f1d40c6caf9313a4583ab180f0ee3e9d0318af0f6316ec1b314f6e6",
+          indexHash: "17c7d1ab9cb68424c5ce20577bd30beda762c148324244ddf1665fcf732c1c1e",
+        }),
+      );
 
       const totalClen = MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES + 10 * 1024 * 1024;
       let releaseTier2Fail!: () => void;
@@ -188,6 +209,7 @@ describe("Mid-playback recovery state machine", () => {
           fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
         },
       );
+      expect(appB.ephemeralStore.findEntriesForVideo("abc123XYZ99").map((e) => e.size)).toEqual([mp4Bytes.byteLength]);
 
       const vidResB = await appB.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/abc123XYZ99"));
       const urlB = ((await vidResB.json()) as any).adaptiveFormats[0].url as string;
@@ -287,7 +309,7 @@ describe("Mid-playback recovery state machine", () => {
     }
   });
 
-  test("rejects progressive WebM bytes whose Cues index differs from the one already served, with 503", async () => {
+  test("a WebM segment request gets 503 rather than progressive bytes whose Cues differ from the index already served", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-webm-cues-hash-"));
     let appC4: ReturnType<typeof createApp> | undefined;
     try {

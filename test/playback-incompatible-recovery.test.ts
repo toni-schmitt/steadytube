@@ -256,7 +256,7 @@ describe("Mid-playback recovery state machine", () => {
     }
   });
 
-  test("running out of compatible recovery targets marks the record for refresh, so a reload gets the new layout", async () => {
+  test("after recovery runs out of compatible targets, reloading the manifest returns the new DASH layout", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-recovery-exhausted-"));
     let appM6: ReturnType<typeof createApp> | undefined;
     try {
