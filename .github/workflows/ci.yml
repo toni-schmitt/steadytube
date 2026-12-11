@@ -46,6 +46,13 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
+      # The container-probe test that remuxes files with a real ffmpeg skips when there is none.
+      - name: Install ffmpeg
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Run tests
         run: bun test
 
