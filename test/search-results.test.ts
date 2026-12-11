@@ -11,6 +11,7 @@ import { makeTestConfig, ROUTER_CONFIG_OVERRIDES, unusedYtDlp } from "./helpers/
 describe("search result parsing", () => {
   test("flattens GridShelfView Shorts results on initial search and continuation pages", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-shorts-search-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const makeShortsShelf = (ids: string[]) =>
         Parser.parseItem({
@@ -33,7 +34,7 @@ describe("search result parsing", () => {
         });
 
       const seenFilters: any[] = [];
-      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: {
           async getClient() {
@@ -82,15 +83,15 @@ describe("search result parsing", () => {
       );
       expect(allTypeRes.status).toBe(200);
       expect((await allTypeRes.json()) as any[]).toEqual([]);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   test("handles headerless AppendContinuationItemsAction in real youtubei.js Search and skips duplicate-only pages", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-search-cont-"));
+    let app: ReturnType<typeof createApp> | undefined;
     try {
       const makeRawShortsShelf = (ids: string[]) => ({
         gridShelfViewModel: {
@@ -173,7 +174,7 @@ describe("search result parsing", () => {
         },
       };
 
-      const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
+      app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false }), {
         logger: noopLogger,
         innertube: {
           async getClient() {
@@ -200,9 +201,8 @@ describe("search result parsing", () => {
       expect(p2Res.status).toBe(200);
       expect(((await p2Res.json()) as any[]).map((v) => v.videoId)).toEqual(["shortB00001"]);
       expect(contCalls).toBe(2);
-
-      app.stop();
     } finally {
+      app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
