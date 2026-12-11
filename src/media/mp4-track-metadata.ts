@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import {
+  MAX_MP4_TOP_LEVEL_BOXES,
   decodeMp4BoxHeader,
   findChildBox,
   readMp4BoxHeader,
@@ -168,6 +169,7 @@ export function probeMp4TrackMetadata(filePath: string): ProbedMp4TrackMetadata 
     const hdrView = new DataView(hdr.buffer);
 
     let offset = 0;
+    let walkedBoxes = 0;
     let moovOffset = -1;
     let moovSize = 0;
     let moovHeaderSize = 8;
@@ -176,6 +178,7 @@ export function probeMp4TrackMetadata(filePath: string): ProbedMp4TrackMetadata 
     let sidxHeaderSize = 8;
 
     while (offset + 8 <= fileSize) {
+      if (++walkedBoxes > MAX_MP4_TOP_LEVEL_BOXES) break;
       const toRead = Math.min(16, fileSize - offset);
       const n = fs.readSync(fd, hdr, 0, toRead, offset);
       const box = decodeMp4BoxHeader(hdr, hdrView, 0, n);
@@ -251,7 +254,7 @@ export function probeMp4TrackMetadata(filePath: string): ProbedMp4TrackMetadata 
     // 3. sidx subsegment duration sum if still 0 (common with +empty_moov+global_sidx)
     // A sidx of header + 24 bytes or less holds no reference, so it is not read at all.
     if (!meta.durationSec && sidxOffset >= 0 && sidxSize > sidxHeaderSize + 24) {
-      const sidx = readMp4Sidx(fd, sidxOffset, sidxSize, sidxHeaderSize, { unknownVersionAsV1: true });
+      const sidx = readMp4Sidx(fd, sidxOffset, sidxSize, sidxHeaderSize);
       const totalSubDur = sidx?.references.reduce((sum, ref) => sum + ref.subsegmentDuration, 0) ?? 0;
       if (sidx && totalSubDur > 0) {
         meta.durationSec = totalSubDur / sidx.timescale;

@@ -93,7 +93,7 @@ export function parseMp4DashRanges(buf: Uint8Array): DashByteRanges | null {
 }
 
 export const MAX_SIDX_BOX_BYTES = 2 * 1024 * 1024; // 2 MiB sanity cap
-const MAX_MP4_TOP_LEVEL_BOXES = 250_000; // Bound synchronous top-level box walks
+export const MAX_MP4_TOP_LEVEL_BOXES = 250_000; // Bound synchronous top-level box walks
 
 export interface Mp4SidxReference {
   /** 0 for a reference to media, 1 for a reference to another `sidx`. */
@@ -109,16 +109,12 @@ export interface Mp4SidxReference {
  * `fd` and parse its fields. Returns null when the box is over MAX_SIDX_BOX_BYTES, cannot be
  * read in full, has a version other than 0 or 1, a timescale of 0, or fields or references
  * that do not fit in the box. Checks on the references themselves are left to the caller.
- *
- * `unknownVersionAsV1` reads a version other than 0 or 1 with the version 1 layout instead of
- * rejecting it, as probeMp4TrackMetadata does.
  */
 export function readMp4Sidx(
   fd: number,
   offset: number,
   size: number,
   headerSize: number,
-  { unknownVersionAsV1 = false } = {},
 ): { timescale: number; firstOffset: number; references: Mp4SidxReference[] } | null {
   if (size > MAX_SIDX_BOX_BYTES || size < headerSize + 24) return null;
   const buf = new Uint8Array(size);
@@ -127,7 +123,7 @@ export function readMp4Sidx(
   const view = new DataView(buf.buffer);
   const body = headerSize;
   const version = buf[body]!;
-  if (version !== 0 && version !== 1 && !unknownVersionAsV1) return null;
+  if (version !== 0 && version !== 1) return null;
   const timescale = view.getUint32(body + 8, false);
   if (timescale === 0) return null;
 
