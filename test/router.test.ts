@@ -12,7 +12,7 @@ import {
 import { extractInnertubeMembersOnlyReason } from "../src/media/video-resolver.ts";
 import { createYtDlpRunner, YtDlpError, type YtDlpRunner, type YtDlpVideoInfo } from "../src/media/ytdlp.ts";
 import { createApp } from "../src/server.ts";
-import { makeMp4StreamBytes } from "./helpers/media-bytes.ts";
+import { makeGlobalSidxMp4Bytes, makeMp4StreamBytes } from "./helpers/media-bytes.ts";
 
 function makeTestConfig(cacheDir: string, authEnabled = true): AppConfig {
   return {
@@ -3076,33 +3076,7 @@ describe("Router, 3-Tier Escalation, and Media Proxies", () => {
   test("eligible member with HLS-only Tier 2 formats escalates to Tier 3 instead of returning 403", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-memb-t3ok-"));
     try {
-      const makeBox = (type: string, len: number, fillByte: number) => {
-        const b = new Uint8Array(8 + len);
-        new DataView(b.buffer).setUint32(0, b.byteLength, false);
-        for (let i = 0; i < 4; i++) b[4 + i] = type.charCodeAt(i);
-        b.fill(fillByte, 8);
-        return b;
-      };
-      const ftyp = makeBox("ftyp", 16, 1);
-      const moov = makeBox("moov", 120, 2);
-      const moof = makeBox("moof", 40, 5);
-      const mdat = makeBox("mdat", 200, 4);
-      const fragSize = moof.byteLength + mdat.byteLength;
-      const sidx = new Uint8Array(8 + 24 + 12);
-      const sv = new DataView(sidx.buffer);
-      sv.setUint32(0, sidx.byteLength, false);
-      sidx.set([0x73, 0x69, 0x64, 0x78], 4);
-      sv.setUint32(12, 1, false);
-      sv.setUint32(16, 1000, false);
-      sv.setUint16(30, 1, false);
-      sv.setUint32(32, fragSize & 0x7fffffff, false);
-      sv.setUint32(36, 1000, false);
-      const mp4Bytes = new Uint8Array(ftyp.byteLength + moov.byteLength + sidx.byteLength + fragSize);
-      let off = 0;
-      for (const part of [ftyp, moov, sidx, moof, mdat]) {
-        mp4Bytes.set(part, off);
-        off += part.byteLength;
-      }
+      const mp4Bytes = makeGlobalSidxMp4Bytes();
       const extractCalls: boolean[] = [];
       const downloadedSelectors: string[] = [];
 
