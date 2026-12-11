@@ -267,12 +267,14 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
   });
 
   test("legacy video cards without a byline take the fallback author, not youtubei.js's N/A placeholder", () => {
-    const node = Parser.parseItem({ videoRenderer: { videoId: "nobyline001", title: { runs: [{ text: "Clip" }] } } });
-    const mapped = mapYoutubeiVideoNode(node, "http://127.0.0.1:8787", {
-      author: "Channel Owner",
-      authorId: "UCowner00000000000000001",
+    const fallback = { author: "Channel Owner", authorId: "UCowner00000000000000001" };
+    const video = Parser.parseItem({ videoRenderer: { videoId: "nobyline001", title: { runs: [{ text: "Clip" }] } } });
+    expect(mapYoutubeiVideoNode(video, "http://127.0.0.1:8787", fallback)!.author).toBe("Channel Owner");
+    // PlaylistPanelVideo keeps its byline as a plain string, with the same placeholder.
+    const panelVideo = Parser.parseItem({
+      playlistPanelVideoRenderer: { videoId: "nobyline002", title: { runs: [{ text: "Clip" }] } },
     });
-    expect(mapped!.author).toBe("Channel Owner");
+    expect(mapYoutubeiVideoNode(panelVideo, "http://127.0.0.1:8787", fallback)!.author).toBe("Channel Owner");
   });
 
   test("maps legacy Playlist, CompactPlaylist and GridPlaylist cards with their video count and previews", () => {
@@ -343,6 +345,10 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
     });
     expect(mapYoutubeiVideoNode(compactPlaylist, "http://127.0.0.1:8787")).toBeNull();
     expect(mapYoutubeiVideoNode(compactMix, "http://127.0.0.1:8787")).toBeNull();
+    const gridMix = Parser.parseItem({
+      gridRadioRenderer: { playlistId: "RDgridmix00000000001", title: { simpleText: "Mix" }, thumbnail },
+    });
+    expect(mapYoutubeiVideoNode(gridMix, "http://127.0.0.1:8787")).toBeNull();
   });
 
   test("maps raw youtubei.js GridChannel, CompactChannel, GridShow, and duration-less Movie", () => {

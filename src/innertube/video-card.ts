@@ -132,7 +132,7 @@ function mapReelItemVideoNode(
   };
 }
 
-const PLAYLIST_NODE_TYPES = new Set(["Playlist", "CompactPlaylist", "GridPlaylist", "Mix", "CompactMix"]);
+const PLAYLIST_NODE_TYPES = new Set(["Playlist", "CompactPlaylist", "GridPlaylist", "Mix", "CompactMix", "GridMix"]);
 
 // Standard Video / CompactVideo / GridVideo / PlaylistVideo / Movie
 function mapStandardVideoNode(
@@ -146,8 +146,7 @@ function mapStandardVideoNode(
   const title = textOf(node.title);
   const authorObj = node.author && typeof node.author === "object" ? node.author : null;
   const author =
-    firstDisplayText(authorObj?.name) ||
-    (typeof node.author === "string" ? node.author : "") ||
+    firstDisplayText(authorObj?.name, typeof node.author === "string" ? node.author : "") ||
     fallbackChannel?.author ||
     "";
   const authorId =
