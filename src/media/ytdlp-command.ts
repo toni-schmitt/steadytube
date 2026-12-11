@@ -155,9 +155,9 @@ export class IdleCancelledError extends Error {
 }
 
 /**
- * Thrown when a progressive download's first bytes do not match the DASH layout the cached
- * record expects. The resolver asks for fresh metadata on it instead of retrying or cooling down
- * Tier 3: the record, not the download, is out of date.
+ * Thrown when the start of a progressive download fails verification against the DASH ranges and
+ * hashes the cached record expects. The resolver marks the record for a metadata refresh instead
+ * of retrying or cooling down Tier 3: a mismatch most likely means the record is out of date.
  */
 export class LayoutMismatchError extends Error {
   constructor(message: string) {
