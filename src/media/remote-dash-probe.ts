@@ -96,12 +96,14 @@ function fetchProbeRange(
   url: string,
   extraHeaders: Record<string, string> | undefined,
   rangeValue: string,
+  signal?: AbortSignal,
 ): Promise<Response> {
+  const requestTimeout = AbortSignal.timeout(8_000);
   return fetchFn(url, {
     method: "GET",
     headers: buildProbeHeaders(extraHeaders, rangeValue),
     timeoutMs: 8_000,
-    signal: AbortSignal.timeout(8_000),
+    signal: signal ? AbortSignal.any([signal, requestTimeout]) : requestTimeout,
     httpsOnly: true,
     publicIpv4Only: true,
     allowedHost: (h) => ALLOWED_GOOGLEVIDEO_HOST.test(h),
@@ -188,16 +190,18 @@ function attachRangeHashes(
 
 /**
  * Probe DASH init/index byte ranges from an upstream HTTP(S) URL over IPv4
- * using a strictly bounded byte-range GET (bytes=0-16383).
+ * using a strictly bounded byte-range GET (bytes=0-16383). `signal` aborts every request of the
+ * probe, on top of each request's own timeout.
  */
 export async function probeRemoteDashRanges(
   url: string,
   mimeType: string,
   fetchFn: FetchLike,
   extraHeaders?: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<DashByteRanges | null> {
   const MAX_HEADER_PROBE = 16384;
-  const res = await fetchProbeRange(fetchFn, url, extraHeaders, `bytes=0-${MAX_HEADER_PROBE - 1}`);
+  const res = await fetchProbeRange(fetchFn, url, extraHeaders, `bytes=0-${MAX_HEADER_PROBE - 1}`, signal);
   const prefix = checkPrefixResponse(res, MAX_HEADER_PROBE);
   if (!prefix) {
     await res.body?.cancel().catch(() => {});
@@ -227,7 +231,7 @@ export async function probeRemoteDashRanges(
     return null;
   }
   const cuesMaxEnd = parsed.cuesOffset + 31;
-  const cuesRes = await fetchProbeRange(fetchFn, url, extraHeaders, `bytes=${parsed.cuesOffset}-${cuesMaxEnd}`);
+  const cuesRes = await fetchProbeRange(fetchFn, url, extraHeaders, `bytes=${parsed.cuesOffset}-${cuesMaxEnd}`, signal);
   const cues = checkCuesResponse(cuesRes, parsed.cuesOffset, cuesMaxEnd, knownTotal);
   if (!cues) {
     await cuesRes.body?.cancel().catch(() => {});

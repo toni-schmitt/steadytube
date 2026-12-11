@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { Semaphore } from "../src/cache/memory-cache.ts";
 import { buildResolvedFromYtDlp } from "../src/media/record-from-ytdlp.ts";
 import type { YtDlpVideoInfo } from "../src/media/ytdlp.ts";
@@ -57,5 +57,62 @@ describe("buildResolvedFromYtDlp", () => {
     expect(record.expiresAt).toBe(MUXED_EXPIRE_SEC * 1000);
     expect(record.targetsByFid.get("137")).toMatchObject({ kind: "remote", itag: 137 });
     expect(record.targetsByFid.get("18")).toMatchObject({ kind: "remote", itag: 18, url: googlevideoUrl(18, MUXED_EXPIRE_SEC) });
+  });
+
+  test("a DASH probe still running at the 15-second probe deadline is aborted, and its format drops out", async () => {
+    const ytInfo: YtDlpVideoInfo = {
+      id: "abc123XYZ99",
+      duration: 10,
+      formats: [
+        { format_id: "137", url: googlevideoUrl(137, ADAPTIVE_EXPIRE_SEC), protocol: "https", ext: "mp4", vcodec: "avc1.640028", acodec: "none", width: 1920, height: 1080 },
+        { format_id: "18", url: googlevideoUrl(18, MUXED_EXPIRE_SEC), protocol: "https", ext: "mp4", vcodec: "avc1.42001E", acodec: "mp4a.40.2", width: 640, height: 360 },
+      ],
+    };
+    // The 15-second deadline timer fires when the test says so
+    const realSetTimeout = globalThis.setTimeout;
+    let fireDeadline: (() => void) | undefined;
+    const timers = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number, ...args: unknown[]) => {
+      if (ms !== 15_000 || fireDeadline) return realSetTimeout(fn, ms, ...args);
+      fireDeadline = fn;
+      return realSetTimeout(() => {}, 0);
+    }) as unknown as typeof setTimeout);
+    let probeStarted!: () => void;
+    const probing = new Promise<void>((resolve) => {
+      probeStarted = resolve;
+    });
+    let probeAbortReason: unknown;
+    try {
+      const build = buildResolvedFromYtDlp(ytInfo.id, "http://127.0.0.1:8787", ytInfo, makeEmptyHints(), 1, {
+        probeSemaphore: new Semaphore(1),
+        // A probe that gets no answer until its signal aborts
+        fetchRaw: (_url, init) =>
+          new Promise((_resolve, reject) => {
+            probeStarted();
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                probeAbortReason = init.signal!.reason;
+                reject(init.signal!.reason);
+              },
+              { once: true },
+            );
+          }),
+        nextRecordGen: () => 1,
+      });
+      await probing;
+      fireDeadline!();
+
+      const outcome = await Promise.race([build, Bun.sleep(1_000).then(() => "still probing" as const)]);
+
+      expect(outcome).not.toBe("still probing");
+      // The request itself is aborted, not merely given up on while it holds its probe slot. An
+      // AbortError, unlike a TimeoutError, does not count against the host's IPv4 address.
+      expect((probeAbortReason as Error | undefined)?.name).toBe("AbortError");
+      const record = outcome as Awaited<typeof build>;
+      expect(record.targetsByFid.has("137")).toBe(false);
+      expect(record.targetsByFid.get("18")).toMatchObject({ kind: "remote", itag: 18 });
+    } finally {
+      timers.mockRestore();
+    }
   });
 });
