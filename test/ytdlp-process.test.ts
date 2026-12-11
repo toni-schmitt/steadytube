@@ -3,7 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { noopLogger } from "../src/logger.ts";
-import { BudgetExceededError, createYtDlpRunner, YtDlpError } from "../src/media/ytdlp.ts";
+import {
+  BudgetExceededError,
+  createYtDlpRunner,
+  IdleCancelledError,
+  SizeMismatchError,
+  YtDlpError,
+} from "../src/media/ytdlp.ts";
 import {
   startProgressiveDownload,
   type ProgressiveDownloadHandle,
@@ -82,7 +88,7 @@ describe("yt-dlp download subprocesses", () => {
           onStagingBytes: (bytes) => bytes <= 1000,
         },
       );
-      await expect(handle.done).rejects.toMatchObject({ name: "SizeMismatchError" });
+      await expect(handle.done).rejects.toBeInstanceOf(SizeMismatchError);
       expect(handle.getStatus()).toBe("failed");
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -105,7 +111,7 @@ describe("yt-dlp download subprocesses", () => {
           onStagingBytes: (bytes) => bytes <= 1000,
         },
       );
-      await expect(handle.done).rejects.toMatchObject({ name: "SizeMismatchError" });
+      await expect(handle.done).rejects.toBeInstanceOf(SizeMismatchError);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
@@ -140,7 +146,7 @@ describe("yt-dlp download subprocesses", () => {
         onStagingBytes: (bytes) => bytes <= 1000,
       });
       fs.writeFileSync(handle.getReadablePath(), new Uint8Array(900));
-      await expect(handle.done).rejects.toMatchObject({ name: "SizeMismatchError" });
+      await expect(handle.done).rejects.toBeInstanceOf(SizeMismatchError);
       expect(grown).toBe(true);
     } finally {
       statSpy.mockRestore();
@@ -301,7 +307,7 @@ exec sleep 5`,
         idleErr = err as Error;
       }
       expect(idleErr).not.toBeNull();
-      expect(idleErr!.name).toBe("IdleCancelledError");
+      expect(idleErr).toBeInstanceOf(IdleCancelledError);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

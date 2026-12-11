@@ -130,6 +130,42 @@ export class BudgetExceededError extends Error {
   }
 }
 
+/**
+ * Thrown when a progressive download's size differs from the length the cached record expects.
+ * When the download already serves that record, the resolver drops the record instead of
+ * restoring its remote target: the record's length is most likely wrong.
+ */
+export class SizeMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SizeMismatchError";
+  }
+}
+
+/**
+ * Thrown when a progressive download is cancelled because it had no active reader and no touch
+ * for the idle timeout. The resolver restores the remote target without a Tier 3 cooldown:
+ * nothing failed.
+ */
+export class IdleCancelledError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "IdleCancelledError";
+  }
+}
+
+/**
+ * Thrown when the start of a progressive download fails verification against the DASH ranges and
+ * hashes the cached record expects. The resolver marks the record for a metadata refresh instead
+ * of retrying or cooling down Tier 3: a mismatch most likely means the record is out of date.
+ */
+export class LayoutMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LayoutMismatchError";
+  }
+}
+
 export function createRunnerStoppedError(): YtDlpError {
   return new YtDlpError("yt-dlp runner stopped", "unknown", "", null);
 }

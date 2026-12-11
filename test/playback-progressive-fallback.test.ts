@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { noopLogger } from "../src/logger.ts";
-import type { ProgressiveDownloadHandle, YtDlpVideoInfo } from "../src/media/ytdlp.ts";
+import type { StreamTargetRemote } from "../src/media/stream-target.ts";
+import { IdleCancelledError, type ProgressiveDownloadHandle, type YtDlpVideoInfo } from "../src/media/ytdlp.ts";
 import { createApp } from "../src/server.ts";
 import { makeMockInnertube, makeTestConfig } from "./helpers/app.ts";
 import { makeMp4StreamBytes } from "./helpers/media-bytes.ts";
@@ -88,12 +89,11 @@ describe("progressive download fallback", () => {
       expect(progStarts).toBe(1); // Reused!
 
       // Fail progressive handle with IdleCancelledError -> MUST restore gen 2's cache slot back to remote target!
-      const idleErr = new Error("idle cancelled");
-      idleErr.name = "IdleCancelledError";
-      rejectProg(idleErr);
+      rejectProg(new IdleCancelledError("idle cancelled"));
       await new Promise((r) => setTimeout(r, 20));
       const slotAfterFail = appC5.resolver.getStreamTarget("abc123XYZ99", "137", 137);
       expect(slotAfterFail?.kind).toBe("remote");
+      expect((slotAfterFail as StreamTargetRemote).tier3CooldownUntil).toBeUndefined();
     } finally {
       appC5?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
