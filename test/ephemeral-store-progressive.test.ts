@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,11 +6,13 @@ import { EphemeralStore, type ProgressiveStreamSource } from "../src/cache/ephem
 
 // A download that has written `written` of `expectedSize` bytes and writes no more. A wait for
 // more bytes stays pending until the request aborts or the test calls `stall`, which rejects it
-// the way the source's stall timeout does.
+// the way the source's stall timeout does. `fail` marks the download failed and rejects pending
+// waits with its error, as the source does when its poll fails the download.
 function makeStalledSource(filePath: string, videoId: string, expectedSize: number, written: number) {
   fs.writeFileSync(filePath, new Uint8Array(written).fill(7));
   const counts = { readerStarts: 0, readerEnds: 0 };
   const pendingWaits = new Set<(err: Error) => void>();
+  let failure: Error | null = null;
   const source: ProgressiveStreamSource = {
     videoId,
     formatId: "137",
@@ -18,8 +20,8 @@ function makeStalledSource(filePath: string, videoId: string, expectedSize: numb
     expectedSize,
     getReadablePath: () => filePath,
     getAvailableBytes: () => written,
-    getStatus: () => "downloading",
-    getError: () => null,
+    getStatus: () => (failure ? "failed" : "downloading"),
+    getError: () => failure,
     touch: () => {},
     onReaderStart: () => {
       counts.readerStarts++;
@@ -42,7 +44,11 @@ function makeStalledSource(filePath: string, videoId: string, expectedSize: numb
   const stall = () => {
     for (const fail of [...pendingWaits]) fail(new Error("stalled"));
   };
-  return { source, counts, pendingWaits, stall };
+  const fail = (err: Error) => {
+    failure = err;
+    for (const rejectWait of [...pendingWaits]) rejectWait(err);
+  };
+  return { source, counts, pendingWaits, stall, fail };
 }
 
 // Throws after the deadline: a loop that kept polling would outlive a timed-out test and keep
@@ -394,6 +400,44 @@ describe("EphemeralStore progressive serving", () => {
       expect(store.isPinned(cancelKey)).toBe(false);
       expect(partial.counts.readerStarts - partial.counts.readerEnds).toBe(0);
       partial.stall();
+      store.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("serveProgressive ends the stream with the download's error once the download fails", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-prog-fail-"));
+    try {
+      const store = new EphemeralStore(tmpDir, 20 * 1024 * 1024, 60_000);
+      const filePath = store.getPathFor("failVid1", "137", "mp4");
+      // 4 MiB on disk, far more than one read, so the stream is still behind the disk when it fails
+      const { source, counts, fail } = makeStalledSource(filePath, "failVid1", 8 * 1024 * 1024, 4 * 1024 * 1024);
+      const res = await store.serveProgressive(source, new Request("http://127.0.0.1/videoplayback"), 1000);
+      expect(res.status).toBe(200);
+      const reader = res.body!.getReader();
+      let received = (await reader.read()).value!.byteLength;
+      expect(received).toBeGreaterThan(0);
+
+      const failure = new Error("Tier 3 progressive download exceeded expected size");
+      const readSpy = spyOn(fs, "readSync");
+      fail(failure);
+      let caught: unknown = null;
+      try {
+        for (let next = await reader.read(); !next.done; next = await reader.read()) received += next.value.byteLength;
+      } catch (err) {
+        caught = err;
+      }
+      // Counted before mockRestore, which also clears the recorded calls
+      const readsAfterFailure = readSpy.mock.calls.length;
+      readSpy.mockRestore();
+      expect(caught).toBe(failure);
+      // The stream reads nothing from disk after the failure
+      expect(readsAfterFailure).toBe(0);
+      // Only what the stream had read before the failure arrives, not the rest of the file on disk
+      expect(received).toBeLessThan(4 * 1024 * 1024);
+      expect(store.isPinned(store.makeKey("failVid1", "137"))).toBe(false);
+      expect(counts.readerStarts - counts.readerEnds).toBe(0);
       store.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
