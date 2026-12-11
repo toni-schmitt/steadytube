@@ -164,20 +164,18 @@ export async function startProgressiveDownload(
   pollTimer = setInterval(() => {
     if (status !== "downloading") return;
     const now = Date.now();
+    // The new size is published only after every check below passed, so a tick that fails the
+    // download never wakes a waiter or advertises bytes past a limit
+    let fileSize = availableBytes;
     try {
-      const stat = fs.statSync(stagingFile);
-      if (stat.size < availableBytes) {
+      fileSize = fs.statSync(stagingFile).size;
+      if (fileSize < availableBytes) {
         terminateProc(
           new Error(
-            `Tier 3 staging file truncated mid-download (${stat.size} < ${availableBytes})`,
+            `Tier 3 staging file truncated mid-download (${fileSize} < ${availableBytes})`,
           ),
         );
         return;
-      }
-      if (stat.size > availableBytes) {
-        availableBytes = stat.size;
-        lastProgressAt = now;
-        notifyWaiters();
       }
     } catch {
       if (availableBytes > 0) {
@@ -187,8 +185,20 @@ export async function startProgressiveDownload(
       // File not yet created
     }
 
+    // Ahead of the budget checks: the resolver drops the cached record only for a
+    // SizeMismatchError, and on a full cache the shared budget has no room beyond the expected
+    // size, so every oversize also fails onStagingBytes
+    if (opts.expectedSize > 0 && fileSize > opts.expectedSize) {
+      const mismatchErr = new Error(
+        `Tier 3 progressive download exceeded expected size (${fileSize} > ${opts.expectedSize})`,
+      );
+      mismatchErr.name = "SizeMismatchError";
+      terminateProc(mismatchErr);
+      return;
+    }
+
     const dirBytes = getDirectoryBytes(stagingDir);
-    const totalBytes = Math.max(availableBytes, dirBytes);
+    const totalBytes = Math.max(fileSize, dirBytes);
     if (opts.maxBytes > 0 && totalBytes > opts.maxBytes) {
       const budgetErr = new Error(
         `Tier 3 progressive download exceeded maxCacheBytes (${totalBytes} > ${opts.maxBytes})`,
@@ -208,14 +218,8 @@ export async function startProgressiveDownload(
         return;
       }
     }
-    if (opts.expectedSize > 0 && availableBytes > opts.expectedSize) {
-      terminateProc(
-        new Error(
-          `Tier 3 progressive download exceeded expected size (${availableBytes} > ${opts.expectedSize})`,
-        ),
-      );
-      return;
-    }
+    const grew = fileSize > availableBytes;
+    if (grew) lastProgressAt = now;
     if (now - lastProgressAt >= stallTimeoutMs) {
       terminateProc(
         new YtDlpError(
@@ -242,6 +246,11 @@ export async function startProgressiveDownload(
           null,
         ),
       );
+      return;
+    }
+    if (grew) {
+      availableBytes = fileSize;
+      notifyWaiters();
     }
   }, 50);
   pollTimer.unref?.();
@@ -257,6 +266,11 @@ export async function startProgressiveDownload(
       }
 
       const stderr = await deps.awaitWithGrace(proc.stderrPromise, 500, "");
+      // cancel() and stop() during the grace wait remove the staging file; without this check the
+      // missing file would be reported as a failed yt-dlp exit instead of the cancellation
+      if (killReason) {
+        throw killReason;
+      }
 
       if (exitCode !== 0 || !fs.existsSync(stagingFile)) {
         const kind = classifyYtDlpError(stderr);
@@ -273,6 +287,14 @@ export async function startProgressiveDownload(
       if (finalSize <= 0) {
         throw new Error("Tier 3 progressive download produced empty file");
       }
+      // Ahead of the budget checks, for the same reason as in the poll
+      if (opts.expectedSize > 0 && finalSize !== opts.expectedSize) {
+        const mismatchErr = new Error(
+          `Tier 3 progressive download size mismatch (expected ${opts.expectedSize}, got ${finalSize})`,
+        );
+        mismatchErr.name = "SizeMismatchError";
+        throw mismatchErr;
+      }
       if (opts.maxBytes > 0 && totalStagedBytes > opts.maxBytes) {
         const budgetErr = new Error(
           `Tier 3 progressive download exceeded maxCacheBytes (${totalStagedBytes} > ${opts.maxBytes})`,
@@ -286,13 +308,6 @@ export async function startProgressiveDownload(
         );
         budgetErr.name = "BudgetExceededError";
         throw budgetErr;
-      }
-      if (opts.expectedSize > 0 && finalSize !== opts.expectedSize) {
-        const mismatchErr = new Error(
-          `Tier 3 progressive download size mismatch (expected ${opts.expectedSize}, got ${finalSize})`,
-        );
-        mismatchErr.name = "SizeMismatchError";
-        throw mismatchErr;
       }
 
       fs.renameSync(stagingFile, outputPath);
