@@ -177,18 +177,18 @@ async function dispatch(
     return await deps.browseRoutes.handleResolveUrl(url);
   }
 
-  // The route functions are synchronous and return the handler's promise unawaited, so a route
-  // group adds no microtask before its handler starts; only this function awaits.
-  const mediaResponse = dispatchMediaRoute(req, url, pathname, method, deps);
-  if (mediaResponse !== null) return await mediaResponse;
-
-  const videoResponse = dispatchVideoRoute(req, url, pathname, origin, deps);
-  if (videoResponse !== null) return await videoResponse;
-
-  const browseResponse = dispatchBrowseRoute(url, pathname, origin, deps);
-  if (browseResponse !== null) return await browseResponse;
-
-  return Response.json({ error: `Not Found: ${pathname}` }, { status: 404 });
+  // The route functions are synchronous. They return a malformed-parameter answer as a plain
+  // Response, a handler's promise unawaited, or null when no route matches, so neither a handler
+  // start nor a plain answer waits an extra microtask; only a handler's promise is awaited here.
+  const routeResponse =
+    dispatchMediaRoute(req, url, pathname, method, deps) ??
+    dispatchVideoRoute(req, url, pathname, origin, deps) ??
+    dispatchBrowseRoute(url, pathname, origin, deps);
+  if (routeResponse === null) {
+    return Response.json({ error: `Not Found: ${pathname}` }, { status: 404 });
+  }
+  if (routeResponse instanceof Response) return routeResponse;
+  return await routeResponse;
 }
 
 /** Thumbnails, avatars and RSS feeds. Returns null when the path is not a media route. */
