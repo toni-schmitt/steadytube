@@ -20,7 +20,6 @@ describe("Tier 3 recovery after a fresh yt-dlp lookup", () => {
       let downloadCalls = 0;
 
       const ytDlpNonDash: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           const lmt = extractPhase === 1 ? "1700000100" : "1700000200";
           return {
@@ -100,7 +99,6 @@ describe("Tier 3 recovery after a fresh yt-dlp lookup", () => {
       let progressiveCalls = 0;
 
       const ytDlpDash: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           const clen = extractPhase === 1 ? mp4Bytes.byteLength : mp4Bytes.byteLength + 500;
           return {
@@ -186,7 +184,6 @@ describe("Tier 3 recovery after a fresh yt-dlp lookup", () => {
       let downloadCalls = 0;
 
       const ytDlpTier2: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           if (!useAuth) {
             throw new YtDlpError("Sign in to confirm you're not a bot", "bot_check", "", 1);
@@ -260,7 +257,6 @@ describe("Tier 3 recovery after a fresh yt-dlp lookup", () => {
       let downloadCalls = 0;
 
       const ytDlpHlsOnly: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           if (extractPhase === 1) {
             return {
@@ -359,7 +355,6 @@ describe("Tier 3 recovery after a fresh yt-dlp lookup", () => {
       } as unknown as AnonymousInnertubeProvider;
 
       const ytDlpProbe403: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,

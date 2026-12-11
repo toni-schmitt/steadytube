@@ -28,7 +28,6 @@ describe("members-only refusals", () => {
           logger: noopLogger,
           innertube: membersOnlyInnertube,
           ytDlp: {
-            async isBgutilAvailable() { return false; },
             async extractVideoInfo(_id, { useAuth }) {
               extractCalls.push(useAuth);
               throw new Error("Should not call yt-dlp");
@@ -59,7 +58,6 @@ describe("members-only refusals", () => {
           logger: noopLogger,
           innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: {
-            async isBgutilAvailable() { return false; },
             async extractVideoInfo(_id, { useAuth }) {
               extractCalls.push(useAuth);
               throw new YtDlpError(
@@ -108,7 +106,6 @@ describe("members-only refusals", () => {
           logger: noopLogger,
           innertube: membersOnlyInnertube,
           ytDlp: {
-            async isBgutilAvailable() { return false; },
             async extractVideoInfo(_id, { useAuth }) {
               extractCalls.push(useAuth);
               throw new YtDlpError(
@@ -144,7 +141,6 @@ describe("members-only refusals", () => {
           logger: noopLogger,
           innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: {
-            async isBgutilAvailable() { return false; },
             async extractVideoInfo(_id, { useAuth }) {
               extractCalls.push(useAuth);
               if (!useAuth) {
@@ -186,7 +182,6 @@ describe("members-only refusals", () => {
           logger: noopLogger,
           innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: {
-            async isBgutilAvailable() { return false; },
             async extractVideoInfo(_id, { useAuth }) {
               extractCalls.push(useAuth);
               if (!useAuth) {
@@ -233,7 +228,6 @@ describe("members-only refusals", () => {
           logger: noopLogger,
           innertube: membersOnlyInnertube,
           ytDlp: {
-            async isBgutilAvailable() { return false; },
             async extractVideoInfo(_id, { useAuth }) {
               extractCalls.push(useAuth);
               throw new YtDlpError("yt-dlp timed out after 10000ms", "timeout", "", null);

@@ -96,7 +96,6 @@ describe("withStallWatchdog & client-abort isolation", () => {
       let downloadCalls = 0;
 
       const mockYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           extractCalls++;
           return {

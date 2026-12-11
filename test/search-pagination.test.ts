@@ -72,7 +72,6 @@ describe("search and playlist pagination", () => {
         logger: noopLogger,
         innertube: fakeInnertube,
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
           async downloadFormat() { throw new Error("unused"); },
         },
@@ -178,7 +177,6 @@ describe("search and playlist pagination", () => {
           reset() {},
         } as unknown as AnonymousInnertubeProvider,
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
           async downloadFormat() { throw new Error("unused"); },
         },
@@ -323,7 +321,6 @@ describe("search and playlist pagination", () => {
         fetchRawFn: mockFetch,
         innertube: fakeInnertube,
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
           async downloadFormat() { throw new Error("unused"); },
         },

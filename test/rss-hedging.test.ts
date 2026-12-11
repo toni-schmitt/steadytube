@@ -116,7 +116,6 @@ describe("RSS feed hedging", () => {
         fetchRawFn: mockFetch,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
           async downloadFormat() { throw new Error("unused"); },
         },
@@ -241,7 +240,6 @@ describe("RSS feed hedging", () => {
         fetchRawFn: async () => new Response("", { status: 404 }),
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
           async downloadFormat() { throw new Error("unused"); },
         },
@@ -294,7 +292,6 @@ describe("RSS feed hedging", () => {
         fetchRawFn: async () => new Response("", { status: 404 }),
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
           async downloadFormat() { throw new Error("unused"); },
         },
@@ -370,7 +367,6 @@ describe("RSS feed hedging", () => {
         fetchRawFn: async () => new Response("", { status: 404 }),
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
           async downloadFormat() { throw new Error("unused"); },
         },
@@ -438,7 +434,6 @@ describe("RSS feed hedging", () => {
         fetchRawFn: async () => new Response("", { status: 404 }),
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
           async downloadFormat() { throw new Error("unused"); },
         },

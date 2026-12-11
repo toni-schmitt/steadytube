@@ -18,7 +18,6 @@ describe("DASH audio track variants", () => {
       const webmFixture = makeWebmStreamBytes(200);
 
       const unusedYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo() { throw new Error("should not call yt-dlp"); },
         async downloadFormat() { throw new Error("unused"); },
       };
@@ -151,7 +150,6 @@ describe("DASH audio track variants", () => {
       } as unknown as AnonymousInnertubeProvider;
 
       const descYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,
@@ -258,7 +256,6 @@ describe("DASH audio track variants", () => {
       const probedMp4B = makeGlobalSidxMp4Bytes(200); // init 0-151, index 152-195
 
       const dubKindsYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,
@@ -350,7 +347,6 @@ describe("DASH audio track variants", () => {
       const webmFixture = makeWebmStreamBytes(200);
 
       const unusedYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo() { throw new Error("should not call yt-dlp"); },
         async downloadFormat() { throw new Error("unused"); },
       };

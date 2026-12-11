@@ -21,7 +21,6 @@ describe("tier escalation", () => {
       const calls: boolean[] = [];
 
       const mockYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           calls.push(useAuth);
           if (!useAuth) {
@@ -152,7 +151,6 @@ describe("tier escalation", () => {
       });
 
       const mockYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(_id, { useAuth }) {
           return makeInfo(useAuth ? "tier2" : "tier1");
         },
@@ -208,7 +206,6 @@ describe("tier escalation", () => {
           logger: noopLogger,
           innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: {
-            async isBgutilAvailable() { return false; },
             async extractVideoInfo(_id, { useAuth }) {
               extractCalls.push(useAuth);
               throw new YtDlpError("yt-dlp timed out after 10000ms", "timeout", "", null);
@@ -246,7 +243,6 @@ describe("tier escalation", () => {
           logger: noopLogger,
           innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
           ytDlp: {
-            async isBgutilAvailable() { return false; },
             async extractVideoInfo(_id, { useAuth }) {
               extractCalls.push(useAuth);
               if (!useAuth) {
@@ -300,7 +296,6 @@ exec sleep 10
         let downloadCalls = 0;
 
         const spyRunner: YtDlpRunner = {
-          isBgutilAvailable: () => realRunner.isBgutilAvailable(),
           extractVideoInfo: (videoId, opts) => {
             extractCalls.push(opts.useAuth);
             return realRunner.extractVideoInfo(videoId, opts);
@@ -355,7 +350,6 @@ exec sleep 10
         let downloadCalls = 0;
 
         const spyRunner: YtDlpRunner = {
-          isBgutilAvailable: () => realRunner.isBgutilAvailable(),
           extractVideoInfo: (videoId, opts) => {
             extractCalls.push(opts.useAuth);
             return realRunner.extractVideoInfo(videoId, opts);

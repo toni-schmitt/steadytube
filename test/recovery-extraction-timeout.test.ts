@@ -21,7 +21,6 @@ describe("Tier 3 recovery after a yt-dlp lookup timeout", () => {
       let downloadCalls = 0;
 
       const ytDlpTimeout1b: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           if (phase === 2) {
             recoveryExtractCalls.push(useAuth);
@@ -90,7 +89,6 @@ describe("Tier 3 recovery after a yt-dlp lookup timeout", () => {
       let downloadCalls = 0;
 
       const ytDlpTimeout2: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           if (phase === 2) {
             recoveryExtractCalls.push(useAuth);
@@ -155,7 +153,6 @@ describe("Tier 3 recovery after a yt-dlp lookup timeout", () => {
       let downloadCalls = 0;
 
       const ytDlpTimeoutLocal: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           if (phase === 2) {
             recoveryExtractCalls.push(useAuth);
@@ -280,7 +277,6 @@ describe("Tier 3 recovery after a yt-dlp lookup timeout", () => {
         logger: noopLogger,
         innertube: fastInnertube,
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(_id, { useAuth }) {
             extractCalls.push(useAuth);
             throw new YtDlpError("yt-dlp timed out after 10000ms", "timeout", "", null);
@@ -328,7 +324,6 @@ describe("Tier 3 recovery after a yt-dlp lookup timeout", () => {
       let timedOutExtractCalls = 0;
 
       const ytDlpJoinInflight: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           if (phase === 2) {
             timedOutExtractCalls++;

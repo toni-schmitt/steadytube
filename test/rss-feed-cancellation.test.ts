@@ -25,7 +25,6 @@ describe("RSS feed cancellation", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
           async downloadFormat() { throw new Error("unused"); },
         },
@@ -82,7 +81,6 @@ describe("RSS feed cancellation", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("unused"); },
           async downloadFormat() { throw new Error("unused"); },
         },

@@ -19,7 +19,6 @@ describe("Tier 3 recovery auth mode", () => {
       let failAnonDownload = false;
 
       const ytDlpAnonVerifiedAuthMismatch: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           const lmt = useAuth ? "1700000200" : "1700000100";
           return {
@@ -90,7 +89,6 @@ describe("Tier 3 recovery auth mode", () => {
       let failAnonDownload = false;
 
       const ytDlpAnonVerifiedAuthMismatch: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           const lmt = useAuth ? "1700000200" : "1700000100";
           return {
@@ -169,7 +167,6 @@ describe("Tier 3 recovery auth mode", () => {
       } as unknown as AnonymousInnertubeProvider;
 
       const ytDlpAnonMissAuthOk: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           const lmt = phase === 2 && !useAuth ? "1700000200" : "1700000100";
           return {
@@ -249,7 +246,6 @@ describe("Tier 3 recovery auth mode", () => {
       const downloadCalls: Array<{ useAuth: boolean; selector: string }> = [];
 
       const ytDlpPreferVerifiedAuth: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,
@@ -308,7 +304,6 @@ describe("Tier 3 recovery auth mode", () => {
       let authExtractCalls = 0;
 
       const ytDlpVerifyBeforeSwitch: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           if (useAuth) {
             authExtractCalls++;
@@ -372,7 +367,6 @@ describe("Tier 3 recovery auth mode", () => {
       const downloadCalls: Array<{ useAuth: boolean; selector: string }> = [];
 
       const ytDlpAuthFailFallbackAnon: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           extractCalls.push(useAuth);
           return {

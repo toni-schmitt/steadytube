@@ -29,7 +29,6 @@ function startApp(innertube: AnonymousInnertubeProvider = makeMockInnertube(ROUT
     fetchFn: upstream,
     fetchRawFn: upstream,
     ytDlp: {
-      async isBgutilAvailable() { return false; },
       async extractVideoInfo() { throw new Error("unused"); },
       async downloadFormat() { throw new Error("unused"); },
     },

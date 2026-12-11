@@ -19,7 +19,6 @@ describe("Mid-playback recovery state machine", () => {
       let downloadCalls = 0;
 
       const mockYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,
@@ -132,7 +131,6 @@ describe("Mid-playback recovery state machine", () => {
       let releaseSlowRecovery!: () => void;
 
       const mockYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           if (useAuth) {
             await new Promise<void>((resolve) => {
@@ -228,7 +226,6 @@ describe("Mid-playback recovery state machine", () => {
       let downloadCalls = 0;
 
       const mockYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           if (!useAuth) {
             throw new Error("tier1 blocked");
@@ -317,7 +314,6 @@ describe("Mid-playback recovery state machine", () => {
       let extractCalls = 0;
 
       const mockYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           extractCalls++;
           if (useAuth || extractCalls > 1) {

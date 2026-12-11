@@ -67,7 +67,6 @@ describe("shutdown", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
             return {
               id: videoId,

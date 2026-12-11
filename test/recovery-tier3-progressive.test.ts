@@ -19,9 +19,6 @@ describe("Tier 3 progressive recovery", () => {
       // Every upstream read is refused, so the first playback request escalates to Tier 3
       fetchRawFn: async () => new Response("Forbidden", { status: 403 }),
       ytDlp: {
-        async isBgutilAvailable() {
-          return false;
-        },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,

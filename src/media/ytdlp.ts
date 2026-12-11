@@ -77,7 +77,6 @@ export interface YtDlpRunner {
     outputPath: string,
     opts: ProgressiveDownloadOptions,
   ): Promise<ProgressiveDownloadHandle>;
-  isBgutilAvailable(): Promise<boolean>;
   stop?(): void;
   awaitShutdown?(timeoutMs?: number): Promise<void>;
 }
@@ -87,10 +86,13 @@ interface TrackedJob {
   exited: Promise<unknown>;
 }
 
-interface YtDlpRunnerContext extends StagingContext {
+export interface BgutilCheckContext {
   config: AppConfig;
   logger: Logger;
   bgutilCheckCache: { available: boolean; expiresAt: number } | null;
+}
+
+interface YtDlpRunnerContext extends StagingContext, BgutilCheckContext {
   stopped: boolean;
   stopController: AbortController;
   extractSemaphore: Semaphore;
@@ -110,7 +112,8 @@ function buildSpawnEnv(): Record<string, string | undefined> {
   };
 }
 
-async function isBgutilAvailable(ctx: YtDlpRunnerContext): Promise<boolean> {
+// Exported so its ping, cache and host checks can be tested without starting a runner.
+export async function isBgutilAvailable(ctx: BgutilCheckContext): Promise<boolean> {
   if (!ctx.config.playback.enableBgutilPot || !ctx.config.playback.bgutilPotUrl) {
     return false;
   }
@@ -300,8 +303,6 @@ export function createYtDlpRunner(
   };
 
   return {
-    isBgutilAvailable: () => isBgutilAvailable(ctx),
-
     stop(): void {
       ctx.stopped = true;
       if (!ctx.stopController.signal.aborted) {

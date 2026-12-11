@@ -22,7 +22,6 @@ describe("Mid-playback recovery state machine", () => {
       const oldStartedPromise = new Promise<void>((r) => { oldRecoveryStarted = r; });
 
       const ytDlpA: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           if (useAuth && phase === 1) {
             oldRecoveryStarted();
@@ -150,7 +149,6 @@ describe("Mid-playback recovery state machine", () => {
       } as unknown as AnonymousInnertubeProvider;
 
       const ytDlpB: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,
@@ -233,7 +231,6 @@ describe("Mid-playback recovery state machine", () => {
         logger: noopLogger,
         innertube: makeMockInnertube(),
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo() { throw new Error("remote failed"); },
           async downloadFormat() {
             coldDownloads++;
@@ -290,7 +287,6 @@ describe("Mid-playback recovery state machine", () => {
       } as unknown as AnonymousInnertubeProvider;
 
       const ytDlpM6: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           if (useAuth) layoutPhase = 2;
           return {
@@ -363,7 +359,6 @@ describe("Mid-playback recovery state machine", () => {
 
       const tierCalls: boolean[] = [];
       const ytDlpM9: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           tierCalls.push(useAuth);
           const audioFmt = {

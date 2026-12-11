@@ -22,7 +22,6 @@ describe("Mid-playback recovery state machine", () => {
       let downloadFormatCalls = 0;
 
       const approxYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,
@@ -130,7 +129,6 @@ describe("Mid-playback recovery state machine", () => {
       let progStartsB = 0;
 
       const concYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           if (useAuth) {
             tier2WaitStarted();
@@ -246,7 +244,6 @@ describe("Mid-playback recovery state machine", () => {
       let omitClen = false;
       let upstreamWrongTotal = false;
       const ytDlpC3: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,
@@ -327,7 +324,6 @@ describe("Mid-playback recovery state machine", () => {
 
       let failUpstreamWebm = false;
       const ytDlpC4: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,

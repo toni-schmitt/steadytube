@@ -57,9 +57,6 @@ describe.each([
       logger: captureLogger(lines),
       innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
       ytDlp: {
-        async isBgutilAvailable() {
-          return false;
-        },
         async extractVideoInfo() {
           return fail();
         },

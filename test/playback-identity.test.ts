@@ -17,7 +17,6 @@ describe("Mid-playback recovery state machine", () => {
     try {
       const mp4Bytes = makeMp4StreamBytes(600);
       const mockYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,
@@ -119,7 +118,6 @@ describe("Mid-playback recovery state machine", () => {
       } as unknown as AnonymousInnertubeProvider;
 
       const mockYtDlpA: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           if (useAuth) {
             // Tier 2 returns IDENTICAL clen, but shifted DASH ranges!
@@ -186,7 +184,6 @@ describe("Mid-playback recovery state machine", () => {
       const tier2StartedPromise = new Promise<void>((r) => { tier2Started = r; });
 
       const mockYtDlpB: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
           callCount++;
           if (useAuth) {
@@ -295,7 +292,6 @@ describe("Mid-playback recovery state machine", () => {
       const downloadedSelectors: string[] = [];
 
       const coldYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           // Return formats without direct DASH URLs (protocol=m3u8) so Tier 1/2 escalate to cold Tier 3!
           const videoFmts =

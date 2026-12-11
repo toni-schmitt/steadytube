@@ -27,7 +27,6 @@ describe("hash-derived revisions", () => {
           reset() {},
         } as unknown as AnonymousInnertubeProvider,
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
             return {
               id: videoId,
@@ -112,7 +111,6 @@ describe("hash-derived revisions", () => {
           reset() {},
         } as unknown as AnonymousInnertubeProvider,
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
             return {
               id: videoId,

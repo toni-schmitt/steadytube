@@ -42,7 +42,6 @@ describe("resolved video records", () => {
           reset() {},
         } as unknown as AnonymousInnertubeProvider,
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
             const myCall = ++extractIdx;
             if (myCall === 1) {
@@ -155,7 +154,6 @@ describe("resolved video records", () => {
           reset() {},
         } as unknown as AnonymousInnertubeProvider,
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
             if (useAuth) {
               slowStarted();
@@ -248,7 +246,6 @@ describe("resolved video records", () => {
           reset() {},
         } as unknown as AnonymousInnertubeProvider,
         ytDlp: {
-          async isBgutilAvailable() { return false; },
           async extractVideoInfo(videoId, { useAuth }): Promise<YtDlpVideoInfo> {
             if (useAuth) {
               t2InFlightStarted();

@@ -88,7 +88,6 @@ describe("DASH audio languages", () => {
       } as unknown as AnonymousInnertubeProvider;
 
       const unusedYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo() { throw new Error("should not call yt-dlp"); },
         async downloadFormat() { throw new Error("unused"); },
       };
@@ -148,7 +147,6 @@ describe("DASH audio languages", () => {
       } as unknown as AnonymousInnertubeProvider;
 
       const multiLangYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,
@@ -315,7 +313,6 @@ describe("DASH audio languages", () => {
       } as unknown as AnonymousInnertubeProvider;
 
       const hintSafetyYtDlp: YtDlpRunner = {
-        async isBgutilAvailable() { return false; },
         async extractVideoInfo(videoId): Promise<YtDlpVideoInfo> {
           return {
             id: videoId,

@@ -19,9 +19,6 @@ test("a ?host= request forwards only its range and identity encoding, and answer
     logger: noopLogger,
     innertube: makeMockInnertube(),
     ytDlp: {
-      async isBgutilAvailable() {
-        return false;
-      },
       async extractVideoInfo() {
         throw new Error("a ?host= request must not resolve the video");
       },
