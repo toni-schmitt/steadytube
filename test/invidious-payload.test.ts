@@ -33,6 +33,7 @@ describe("collectCaptions", () => {
         live_chat: [{ ext: "json", url: "https://example.test/live_chat.json" }],
         fr: [{ ext: "srv3", url: "https://example.test/fr.srv3" }],
       },
+      automatic_captions: { en: [{ ext: "vtt", url: "https://example.test/en-auto.vtt" }] },
     };
 
     expect(collectCaptions(ytInfo, makeHints())).toEqual([
@@ -40,9 +41,10 @@ describe("collectCaptions", () => {
     ]);
   });
 
-  test("falls back to the WebVTT auto captions of the common languages only", () => {
+  test("falls back to the WebVTT auto captions of the common languages when no subtitle is WebVTT", () => {
     const ytInfo: YtDlpVideoInfo = {
       id: "abc123XYZ99",
+      subtitles: { live_chat: [{ ext: "json", url: "https://example.test/live_chat.json" }] },
       automatic_captions: {
         "en-orig": [{ ext: "vtt", url: "https://example.test/en-orig.vtt" }],
         de: [
