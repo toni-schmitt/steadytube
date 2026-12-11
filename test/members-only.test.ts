@@ -237,7 +237,8 @@ describe("members-only videos", () => {
       expect(res.status).toBe(200);
       expect(res.headers.get("x-steadytube-tier")).toBe("3");
       expect(downloadedSelectors).toEqual(["232", "234"]);
-      expect(extractCalls.every((u) => u === true)).toBe(true);
+      // Tier 2 extracts signed in and finds only HLS formats; Tier 3 extracts signed in again to download.
+      expect(extractCalls).toEqual([true, true]);
 
       app.stop();
     } finally {
