@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import type { Innertube } from "youtubei.js";
-import { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
+import { AnonymousInnertubeProvider, createGuardedInnertubeFetch } from "../src/innertube/client.ts";
 
 const fakeClient = (clientCtx: Record<string, unknown> = {}) =>
   ({ session: { context: { client: clientCtx } } }) as unknown as Innertube;
@@ -75,5 +75,44 @@ describe("AnonymousInnertubeProvider", () => {
 
     expect(clientCtx).toEqual({ timeZone: "UTC", utcOffsetMinutes: 0 });
     expect(config).toMatchObject({ lang: "en", timezone: "UTC" });
+  });
+
+  test("the session fetches through the InnerTube guard", async () => {
+    let sessionFetch: typeof fetch | undefined;
+    const provider = new AnonymousInnertubeProvider(undefined, async (options) => {
+      sessionFetch = options?.fetch;
+      return fakeClient();
+    });
+
+    await provider.getClient();
+
+    // Loopback is outside the InnerTube host allowlist, so the guard refuses it before connecting.
+    await expect(sessionFetch!("https://127.0.0.1/youtubei/v1/config")).rejects.toThrow(
+      "Refusing disallowed upstream host: 127.0.0.1",
+    );
+  });
+});
+
+describe("createGuardedInnertubeFetch", () => {
+  test("a JSON string body has its client time zone forced to UTC", async () => {
+    let forwarded: RequestInit | undefined;
+    const guarded = createGuardedInnertubeFetch(async (_input, init) => {
+      forwarded = init;
+      return new Response("{}");
+    });
+
+    await guarded("https://www.youtube.com/youtubei/v1/browse", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        context: { client: { clientName: "WEB", timeZone: "Europe/Berlin", utcOffsetMinutes: 120 } },
+      }),
+    });
+
+    expect(JSON.parse(forwarded!.body as string).context.client).toEqual({
+      clientName: "WEB",
+      timeZone: "UTC",
+      utcOffsetMinutes: 0,
+    });
   });
 });
