@@ -1,3 +1,4 @@
+import { parseByteRangeSpec, parseHttpRangeHeader } from "../cache/http-range.ts";
 import type { Logger } from "../logger.ts";
 import { MAX_DASH_HEADER_PROBE_BYTES } from "../media/container-probe.ts";
 import { ALLOWED_GOOGLEVIDEO_HOST } from "../media/remote-dash-probe.ts";
@@ -6,6 +7,7 @@ import type { FetchLike } from "../net/ipv4-fetch.ts";
 import {
   getEffectiveOutboundRange,
   parseContentRangeHeader,
+  type UpstreamValidationResult,
   validateUpstreamSegmentResponse,
 } from "./playback-range.ts";
 import { tapStreamHash, withStallWatchdog } from "./stream-guards.ts";
@@ -18,28 +20,116 @@ export interface PlaybackUpstreamDeps {
   logger: Logger;
 }
 
+// Large single ranges can trickle past the player's request deadline without ever stalling.
+// Only split explicit start-end ranges when the exact stream size is known.
+const PART_BYTES = 8 * 1024 * 1024;
+
+function largeSegment(range: string | null, total: number) {
+  if (!range || !Number.isSafeInteger(total) || total <= PART_BYTES) return null;
+  const spec = parseByteRangeSpec(range);
+  if (!spec?.rawStart || !spec.rawEnd) return null;
+  const parsed = parseHttpRangeHeader(range, total);
+  if (parsed === "unsatisfiable" || parsed.end - parsed.start + 1 <= PART_BYTES) return null;
+  return parsed;
+}
+
 export async function fetchUpstreamSegment(
   deps: PlaybackUpstreamDeps,
   req: Request,
   target: StreamTargetRemote,
   outboundRange: string | null,
-): Promise<Response> {
-  const headers = new Headers(target.httpHeaders);
-  // Strip any extractor-provided Range/If-Range (case-insensitive) so only our
-  // validated single outboundRange (or none for HEAD/If-Range) is forwarded.
-  headers.delete("range");
-  headers.delete("if-range");
-  headers.set("Accept-Encoding", "identity");
-  if (outboundRange) {
-    headers.set("Range", outboundRange);
+  expectedTotal: number,
+): Promise<{ res: Response; validation: UpstreamValidationResult }> {
+  const fetchRange = (range: string | null, signal: AbortSignal) => {
+    const headers = new Headers(target.httpHeaders);
+    headers.delete("range");
+    headers.delete("if-range");
+    headers.set("Accept-Encoding", "identity");
+    if (range) headers.set("Range", range);
+    return deps.fetchRaw(target.url, {
+      method: req.method,
+      headers,
+      signal,
+      httpsOnly: true,
+      publicIpv4Only: true,
+      allowedHost: (h) => ALLOWED_GOOGLEVIDEO_HOST.test(h),
+    });
+  };
+
+  const segment = largeSegment(outboundRange, expectedTotal);
+  const firstRange = segment ? `bytes=${segment.start}-${segment.start + PART_BYTES - 1}` : outboundRange;
+  const res = await fetchRange(firstRange, req.signal);
+  const validation = validateUpstreamSegmentResponse(firstRange, res, expectedTotal);
+  if (!segment || !validation.ok) return { res, validation };
+  if (res.status !== 206 || !res.body) {
+    return { res, validation: { ok: false, reason: "recoverable_protocol" } };
   }
-  return await deps.fetchRaw(target.url, {
-    method: req.method,
-    headers,
-    signal: req.signal,
-    httpsOnly: true,
-    publicIpv4Only: true,
-    allowedHost: (h) => ALLOWED_GOOGLEVIDEO_HOST.test(h),
+
+  const { start, end } = segment;
+  const headers = new Headers(res.headers);
+  headers.set("Content-Range", `bytes ${start}-${end}/${expectedTotal}`);
+  headers.set("Content-Length", String(end - start + 1));
+  const body = joinSegmentParts(res.body, start, end, expectedTotal, req.signal, fetchRange);
+  return {
+    res: new Response(body, { status: 206, headers }),
+    validation: { ok: true, expectedBodyBytes: end - start + 1 },
+  };
+}
+
+// Keep one upstream request active. The outer stall watchdog covers both body reads and
+// waits for the next part's headers. A late failure marks the target stale through that guard.
+function joinSegmentParts(
+  first: ReadableStream<Uint8Array>,
+  start: number,
+  end: number,
+  total: number,
+  client: AbortSignal,
+  fetchRange: (range: string, signal: AbortSignal) => Promise<Response>,
+): ReadableStream<Uint8Array> {
+  const stop = new AbortController();
+  const signal = AbortSignal.any([client, stop.signal]);
+  let reader = first.getReader();
+  let cursor = start;
+  let partEnd = start + PART_BYTES - 1;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      for (;;) {
+        signal.throwIfAborted();
+        const { done, value } = await reader.read();
+        signal.throwIfAborted();
+        if (!done) {
+          cursor += value.byteLength;
+          if (cursor > partEnd + 1) {
+            void reader.cancel().catch(() => {});
+            throw new Error("Upstream range exceeded its declared length");
+          }
+          controller.enqueue(value);
+          return;
+        }
+        if (cursor !== partEnd + 1) throw new Error("Upstream range truncated");
+        if (cursor > end) {
+          controller.close();
+          return;
+        }
+        partEnd = Math.min(end, cursor + PART_BYTES - 1);
+        const range = `bytes=${cursor}-${partEnd}`;
+        const next = await fetchRange(range, signal);
+        if (
+          signal.aborted ||
+          next.status !== 206 ||
+          !next.body ||
+          !validateUpstreamSegmentResponse(range, next, total).ok
+        ) {
+          void next.body?.cancel().catch(() => {});
+          throw new Error(`Invalid upstream range response (${next.status})`);
+        }
+        reader = next.body.getReader();
+      }
+    },
+    cancel(reason) {
+      stop.abort(reason);
+      return reader.cancel(reason).catch(() => {});
+    },
   });
 }
 
