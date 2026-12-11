@@ -376,12 +376,21 @@ describe("MP4 box headers and sidx on edge-case input", () => {
 
   test("hasValidGlobalMp4Sidx starts a fragment at the styp right before its moof", () => {
     const styp = makeMp4Box("styp", 12);
-    const stypFrag1 = concatBytes(styp, moof, mdat1);
+    const free = makeMp4Box("free", 8);
+    // The free box keeps the second styp off the end of the first mdat, which is a fragment
+    // boundary on its own: the first reference can only end there if that styp counts.
+    const stypFrag1 = concatBytes(styp, moof, mdat1, free);
     const stypFrag2 = concatBytes(styp, moof, mdat2);
     const sidx = makeSidxBox([stypFrag1.byteLength, stypFrag2.byteLength]);
     expect(isGlobalSidx(ftyp, moov, sidx, stypFrag1, stypFrag2)).toBe(true);
     // The first reference may also start at the moof and leave the styp before it out.
-    const fromFirstMoof = makeSidxBox([frag1.byteLength, stypFrag2.byteLength], { firstOffset: styp.byteLength });
+    const fromFirstMoof = makeSidxBox([stypFrag1.byteLength - styp.byteLength, stypFrag2.byteLength], {
+      firstOffset: styp.byteLength,
+    });
     expect(isGlobalSidx(ftyp, moov, fromFirstMoof, stypFrag1, stypFrag2)).toBe(true);
+    // A box between the styp and the moof moves the fragment start to the moof.
+    const gapFrag1 = concatBytes(styp, free, moof, mdat1);
+    const gapSidx = makeSidxBox([gapFrag1.byteLength, stypFrag2.byteLength]);
+    expect(isGlobalSidx(ftyp, moov, gapSidx, gapFrag1, stypFrag2)).toBe(false);
   });
 });
