@@ -54,6 +54,8 @@ interface FastInnertubeState {
   refreshed: boolean;
   // Metadata lookups (getInfo) made after `refreshed` was set.
   refreshGetInfoCalls: number;
+  // The InnerTube clients asked for basic info after `refreshed` was set.
+  refreshBasicInfoClients: string[];
 }
 
 // The first resolution sees `initialInfo`; every later getBasicInfo call sees `refreshInfo`.
@@ -62,7 +64,8 @@ function makeFastInnertube(state: FastInnertubeState): AnonymousInnertubeProvide
   return {
     async getClient() {
       return {
-        async getBasicInfo() {
+        async getBasicInfo(_videoId: string, opts?: { client?: string }) {
+          if (state.refreshed) state.refreshBasicInfoClients.push(opts?.client ?? "");
           return state.refreshed ? state.refreshInfo : initialInfo;
         },
         async getInfo() {
@@ -110,6 +113,7 @@ describe("Mid-playback recovery of an aged InnerTube target", () => {
         refreshInfo: { playability_status: { status: "ERROR" }, streaming_data: {} },
         refreshed: false,
         refreshGetInfoCalls: 0,
+        refreshBasicInfoClients: [],
       };
       const extractCalls: boolean[] = [];
       let downloadCalls = 0;
@@ -156,6 +160,8 @@ describe("Mid-playback recovery of an aged InnerTube target", () => {
       state.refreshed = true;
       const segRes = await app.fetch(new Request(audioUrl, { headers: { Range: "bytes=0-99" } }));
       expect(segRes.status).toBe(206);
+      // Only the fast refresh asks the VISIONOS client, and it runs only for a target older than 20 s.
+      expect(state.refreshBasicInfoClients).toContain("VISIONOS");
       expect(extractCalls).toEqual([false]);
       expect(state.refreshGetInfoCalls).toBe(1);
       expect(downloadCalls).toBe(0);
@@ -169,7 +175,12 @@ describe("Mid-playback recovery of an aged InnerTube target", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-fast-refresh-hit-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
-      const state: FastInnertubeState = { refreshInfo: fastInnertubeInfo("rr2---new"), refreshed: false, refreshGetInfoCalls: 0 };
+      const state: FastInnertubeState = {
+        refreshInfo: fastInnertubeInfo("rr2---new"),
+        refreshed: false,
+        refreshGetInfoCalls: 0,
+        refreshBasicInfoClients: [],
+      };
       let extractCalls = 0;
 
       app = createApp(makeTestConfig(tmpDir, { authEnabled: false }), {
