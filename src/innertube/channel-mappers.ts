@@ -234,7 +234,8 @@ export function mapChannelHeaderAndMeta(
     // `keywords` arrives as one space-separated string; the microformat carries them split.
     tags: Array.isArray(meta.tags) ? meta.tags : [],
     authorVerified:
-      Boolean(header.author?.is_verified) || hasVerifiedAttachment(header.content?.title?.text),
+      Boolean(header.author?.is_verified || header.author?.is_verified_artist) ||
+      hasVerifiedAttachment(header.content?.title?.text),
     latestVideos: [],
     relatedChannels: [],
   };

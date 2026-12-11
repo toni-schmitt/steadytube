@@ -234,7 +234,7 @@ export function hasVerifiedAttachment(textNode: any): boolean {
     const sources: any[] = run?.attachment?.element?.type?.imageType?.image?.sources || [];
     for (const src of sources) {
       const name = String(src?.clientResource?.imageName || "");
-      if (/CHECK_CIRCLE|VERIFIED|MUSIC_FILLED|OFFICIAL_ARTIST/i.test(name)) {
+      if (/CHECK_CIRCLE|VERIFIED|MUSIC_FILLED|OFFICIAL_ARTIST|AUDIO_BADGE/i.test(name)) {
         return true;
       }
     }

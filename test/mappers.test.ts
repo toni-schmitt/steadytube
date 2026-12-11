@@ -83,7 +83,7 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
   });
 
   test("mapChannelHeaderAndMeta reads the verified flag, regions and tags of a C4TabbedHeader channel", () => {
-    const channel = new YT.Channel(undefined as any, {
+    const c4Channel = (badgeStyle: string) => new YT.Channel(undefined as any, {
       data: {
         header: {
           c4TabbedHeaderRenderer: {
@@ -95,7 +95,7 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
               {
                 metadataBadgeRenderer: {
                   icon: { iconType: "CHECK_CIRCLE_THICK" },
-                  style: "BADGE_STYLE_TYPE_VERIFIED",
+                  style: badgeStyle,
                   tooltip: "Verified",
                 },
               },
@@ -120,16 +120,19 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
       },
     } as any);
 
-    const mapped = mapChannelHeaderAndMeta(channel, "UCfallback", "http://127.0.0.1:8787");
+    const origin = "http://127.0.0.1:8787";
+    const mapped = mapChannelHeaderAndMeta(c4Channel("BADGE_STYLE_TYPE_VERIFIED"), "UCfallback", origin);
     expect(mapped.author).toBe("C4 Creator");
     expect(mapped.authorId).toBe("UCc4header00000000000001");
     expect(mapped.authorVerified).toBe(true);
     expect(mapped.allowedRegions).toEqual(["DE", "US"]);
     expect(mapped.tags).toEqual(["music", "live sessions"]);
+    const artist = mapChannelHeaderAndMeta(c4Channel("BADGE_STYLE_TYPE_VERIFIED_ARTIST"), "UCfallback", origin);
+    expect(artist.authorVerified).toBe(true);
   });
 
   test("mapChannelHeaderAndMeta reads the verified badge from a PageHeader title", () => {
-    const pageHeaderChannel = (verified: boolean) =>
+    const pageHeaderChannel = (badgeIcon?: string) =>
       new YT.Channel(undefined as any, {
         data: {
           header: {
@@ -141,7 +144,7 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
                     dynamicTextViewModel: {
                       text: {
                         content: "Page Creator",
-                        attachmentRuns: verified
+                        attachmentRuns: badgeIcon
                           ? [
                               {
                                 startIndex: 12,
@@ -150,7 +153,7 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
                                   type: {
                                     imageType: {
                                       image: {
-                                        sources: [{ clientResource: { imageName: "CHECK_CIRCLE_FILLED" } }],
+                                        sources: [{ clientResource: { imageName: badgeIcon } }],
                                       },
                                     },
                                   },
@@ -172,8 +175,10 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
       } as any);
 
     const origin = "http://127.0.0.1:8787";
-    expect(mapChannelHeaderAndMeta(pageHeaderChannel(true), "UCfallback", origin).authorVerified).toBe(true);
-    const unverified = mapChannelHeaderAndMeta(pageHeaderChannel(false), "UCfallback", origin);
+    expect(mapChannelHeaderAndMeta(pageHeaderChannel("CHECK_CIRCLE_FILLED"), "UCfallback", origin).authorVerified).toBe(true);
+    // Official artist channels carry this icon in place of the check mark.
+    expect(mapChannelHeaderAndMeta(pageHeaderChannel("AUDIO_BADGE"), "UCfallback", origin).authorVerified).toBe(true);
+    const unverified = mapChannelHeaderAndMeta(pageHeaderChannel(), "UCfallback", origin);
     expect(unverified.authorVerified).toBe(false);
     expect(unverified.allowedRegions).toEqual([]);
     expect(unverified.tags).toEqual([]);
