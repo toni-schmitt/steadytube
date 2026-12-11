@@ -96,7 +96,6 @@ export async function tryFastInnertubeDirect(
   const basic = info.basic_info || {};
   const durationSec = Math.max(1, Math.round(Number(basic.duration || hints.durationSec || 0)));
   const targetsByFid = new Map<string, StreamTarget>();
-  const targetsByItag = new Map<number, StreamTarget>();
   const adaptiveFormats: AdaptiveFormatOutput[] = [];
   const recordGen = deps.nextRecordGen();
   let earliestExpireSec = Math.floor(Date.now() / 1000) + 6 * 3600;
@@ -232,9 +231,6 @@ export async function tryFastInnertubeDirect(
       resolvedAt: Date.now(),
     };
     targetsByFid.set(formatId, target);
-    if (!targetsByItag.has(itag) || !fmt.is_drc) {
-      targetsByItag.set(itag, target);
-    }
   }
 
   applyDefaultAudioSelection(fastAudioEntries);
@@ -298,7 +294,6 @@ export async function tryFastInnertubeDirect(
       resolvedAt: Date.now(),
     };
     targetsByFid.set(formatId, target);
-    targetsByItag.set(itag, target);
   }
 
   // Merge captions from basic_info + hints
@@ -358,7 +353,6 @@ export async function tryFastInnertubeDirect(
     adaptiveFormats,
     durationSec,
     targetsByFid,
-    targetsByItag,
     captions,
     storyboards,
   };

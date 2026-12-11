@@ -94,9 +94,6 @@ export function attachProgressiveBinding(
     const rec = cache.get(ctx.videoId);
     if (rec && rec.targetsByFid.get(ctx.cacheFormatId) === ctx.failedTarget) {
       rec.targetsByFid.set(ctx.cacheFormatId, existingBinding.progressiveTarget);
-      if (ctx.itag > 0 && rec.targetsByItag.get(ctx.itag) === ctx.failedTarget) {
-        rec.targetsByItag.set(ctx.itag, existingBinding.progressiveTarget);
-      }
     }
     return existingBinding.progressiveTarget;
   }
