@@ -274,6 +274,44 @@ describe("EphemeralStore & HTTP Range parsing", () => {
     }
   });
 
+  test("serveFile answers 499 for an aborted request and releases its pin on abort or cancel mid-stream", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-serve-abort-"));
+    try {
+      const store = new EphemeralStore(tmpDir, 10 * 1024 * 1024, 60_000);
+      const p1 = store.getPathFor("vidServe", "137", "mp4");
+      // Four 64 KiB reads, so the body is still open after the first chunk
+      fs.writeFileSync(p1, new Uint8Array(256 * 1024));
+      const entry = store.register("vidServe", "137", p1, "video/mp4");
+      const url = "http://127.0.0.1/videoplayback";
+
+      expect(store.serveFile(entry, new Request(url, { signal: AbortSignal.abort() })).status).toBe(499);
+      expect(store.isPinned(entry.key)).toBe(false);
+
+      const abort = new AbortController();
+      const aborted = store.serveFile(entry, new Request(url, { signal: abort.signal }));
+      const reader = aborted.body!.getReader();
+      expect((await reader.read()).value?.byteLength).toBe(64 * 1024);
+      abort.abort();
+      expect(store.isPinned(entry.key)).toBe(false);
+      // A chunk read ahead before the abort may still arrive; then the body fails with the abort
+      let drained: unknown = null;
+      try {
+        while (!(await reader.read()).done) {}
+      } catch (err) {
+        drained = err;
+      }
+      expect(drained).toMatchObject({ name: "AbortError" });
+
+      const cancelled = store.serveFile(entry, new Request(url));
+      expect(store.isPinned(entry.key)).toBe(true);
+      await cancelled.body!.cancel();
+      expect(store.isPinned(entry.key)).toBe(false);
+      store.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   test("makeKey matches sanitized filenames across restart scan and serveFile pins active streams", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-keynorm-"));
     try {
