@@ -101,8 +101,13 @@ describe("createGuardedInnertubeFetch", () => {
       return new Response("{}");
     });
 
-    // youtubei.js's call shape: the method on a Request, the JSON as a string in init.
-    await guarded(new Request("https://www.youtube.com/youtubei/v1/browse", { method: "POST" }), {
+    // youtubei.js's call shape: a POST Request carrying the caller's payload, and the JSON with the
+    // session context, the one that holds the time zone, as a string in init.
+    const request = new Request("https://www.youtube.com/youtubei/v1/browse", {
+      method: "POST",
+      body: JSON.stringify({ browseId: "FEwhat_to_watch" }),
+    });
+    await guarded(request, {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         context: { client: { clientName: "WEB", timeZone: "Europe/Berlin", utcOffsetMinutes: 120 } },
