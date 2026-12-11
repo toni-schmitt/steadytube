@@ -120,4 +120,37 @@ describe("createGuardedInnertubeFetch", () => {
       utcOffsetMinutes: 0,
     });
   });
+
+  test("a JSON POST Request body has its client time zone forced to UTC with a zero UTC offset", async () => {
+    let capturedBody = "";
+    const guarded = createGuardedInnertubeFetch(async (_input, init) => {
+      capturedBody = typeof init?.body === "string" ? init.body : "";
+      return new Response("{}", { status: 200 });
+    });
+    const cfgReq = new Request("https://www.youtube.com/youtubei/v1/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: "PREF=tz=Europe.Berlin" },
+      body: JSON.stringify({
+        context: { client: { clientName: "WEB", timeZone: "Europe/Berlin", utcOffsetMinutes: 120 } },
+      }),
+    });
+    await guarded(cfgReq);
+    const parsedBody = JSON.parse(capturedBody);
+    expect(parsedBody.context.client.timeZone).toBe("UTC");
+    expect(parsedBody.context.client.utcOffsetMinutes).toBe(0);
+  });
+
+  test("forwards an allowedHost check that accepts www.youtube.com, youtubei.googleapis.com and suggestqueries-clients6.google.com and rejects an unrelated host", async () => {
+    let capturedInnertubeAllowedHost: ((h: string) => boolean) | undefined;
+    const guardedFetch = createGuardedInnertubeFetch(async (_input, init) => {
+      capturedInnertubeAllowedHost = init?.allowedHost;
+      return new Response("{}", { status: 200 });
+    });
+    await guardedFetch("https://www.youtube.com/youtubei/v1/browse");
+    expect(typeof capturedInnertubeAllowedHost).toBe("function");
+    expect(capturedInnertubeAllowedHost!("www.youtube.com")).toBe(true);
+    expect(capturedInnertubeAllowedHost!("youtubei.googleapis.com")).toBe(true);
+    expect(capturedInnertubeAllowedHost!("suggestqueries-clients6.google.com")).toBe(true);
+    expect(capturedInnertubeAllowedHost!("evil.example.com")).toBe(false);
+  });
 });
