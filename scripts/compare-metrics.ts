@@ -30,7 +30,10 @@ export class PlaybackWindow {
   sample(ms: number, position: number | null, frames = 0, reloadTimes: number[] = []) {
     const delta = position !== null && this.lastPosition !== null ? position - this.lastPosition : 0;
     const interval = ms - this.lastSampleMs;
-    const gap = ms - this.lastAdvance;
+    const advancing = delta > 0 && delta <= interval / 1000 + 0.25;
+    // A delayed sample can show uninterrupted playback. Only count the
+    // interval through the last observation without progress.
+    const gap = (advancing ? this.lastSampleMs : ms) - this.lastAdvance;
     let stalledMs = this.completedStallMs;
     if (this.latencyMs !== null) {
       this.timeline.durationMs = ms - this.latencyMs;
@@ -46,8 +49,7 @@ export class PlaybackWindow {
         stalledMs += gap;
       }
     }
-    // Exclude jumps and the frame counter reset when a SABR reload replaces the player.
-    if (delta > 0 && delta <= interval / 1000 + 0.25) {
+    if (advancing) {
       this.firstPosition ??= this.lastPosition;
       this.latencyMs ??= ms;
       this.played += delta;

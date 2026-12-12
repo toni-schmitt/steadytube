@@ -63,7 +63,7 @@ describe("FreeTube comparison", () => {
     expect(timer.stalls).toBe(1);
     timer.sample(1900, null);
     timer.sample(3200, 0.2);
-    expect(timer.sample(3300, 0.3).stalledMs).toBe(3100);
+    expect(timer.sample(3300, 0.3).stalledMs).toBe(2900);
     expect(timer.stalls).toBe(2);
     expect(timer.played).toBeCloseTo(0.3);
   });
@@ -80,7 +80,7 @@ describe("FreeTube comparison", () => {
     timer.sample(5300, 0.2);
     expect(timer.timeline).toEqual({
       durationMs: 2200,
-      stalls: [{ atMs: 300, durationMs: 1800 }],
+      stalls: [{ atMs: 300, durationMs: 1700 }],
       reloads: [{ atMs: 350, positionSec: 0.4 }, { atMs: 910, positionSec: 0.4 }],
     });
   });
@@ -98,10 +98,28 @@ describe("FreeTube comparison", () => {
     expect(result.timedOut).toBe(true);
     expect(timer.timeline).toEqual({
       durationMs: 46_200,
-      stalls: [{ atMs: 0, durationMs: 1100 }, { atMs: 1100, durationMs: 45_100 }],
+      stalls: [{ atMs: 0, durationMs: 1000 }, { atMs: 1100, durationMs: 45_100 }],
       reloads: [],
     });
-    expect(result.stalledMs).toBe(46_200);
+    expect(result.stalledMs).toBe(46_100);
+  });
+
+  test("a late sample with continuous progress does not count as a freeze", () => {
+    const timer = new PlaybackWindow();
+    timer.sample(100, 0);
+    timer.sample(200, 0.1, 6);
+    expect(timer.sample(2200, 2.1, 126).stalledMs).toBe(0);
+    expect(timer.fps).toBe(60);
+    expect(timer.timeline.stalls).toEqual([]);
+  });
+
+  test("the sample that resumes playback cannot push a short pause over the stall threshold", () => {
+    const timer = new PlaybackWindow();
+    timer.sample(100, 0);
+    timer.sample(200, 0.1);
+    timer.sample(1100, 0.1);
+    expect(timer.sample(1200, 0.2).stalledMs).toBe(0);
+    expect(timer.stalls).toBe(0);
   });
 
   test("a jump in the media clock cannot satisfy a long playback window", () => {
