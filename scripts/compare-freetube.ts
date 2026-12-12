@@ -100,16 +100,24 @@ async function measure(opts: Options, backend: Trial["backend"], video: string |
       stdout: "pipe", stderr: "inherit",
     });
     // Let Playwright close its own app before the temporary profile is removed.
-    const stop = () => child.kill("SIGTERM");
-    process.once("SIGINT", stop);
-    process.once("SIGTERM", stop);
+    let interrupted = false;
+    const stop = (code: number) => {
+      interrupted = true;
+      process.exitCode = code;
+      child.kill("SIGTERM");
+    };
+    const interrupt = () => stop(130);
+    const terminate = () => stop(143);
+    process.once("SIGINT", interrupt);
+    process.once("SIGTERM", terminate);
     try {
       const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      if (interrupted) return null;
       if (code !== 0) throw Error("FreeTube driver failed. Check the executable and Node version.");
       return JSON.parse(output);
     } finally {
-      process.off("SIGINT", stop);
-      process.off("SIGTERM", stop);
+      process.off("SIGINT", interrupt);
+      process.off("SIGTERM", terminate);
     }
   } finally {
     server?.stop();
@@ -140,6 +148,7 @@ async function compare(opts: Options) {
         const item = video ?? "RSS (" + opts.channels.length + ")";
         console.error("Round", round, item, name);
         const result = await measure(opts, backend, video);
+        if (result === null) return;
         const row = { round, item, backend: name, ...result };
         if (opts.json) {
           console.log(JSON.stringify({ ...row, steadyVersion: version, isolated: !opts.instance,
