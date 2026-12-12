@@ -1,0 +1,163 @@
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import { loadConfig } from "../src/config.ts";
+import { noopLogger } from "../src/logger.ts";
+import { APP_VERSION } from "../src/routes/stats.ts";
+import { startServer } from "../src/server.ts";
+
+const usage = `Usage: bun run compare [options] VIDEO_ID ...
+  --app PATH         FreeTube executable (default: /Applications/FreeTube.app/Contents/MacOS/FreeTube)
+  --seconds N        Continuous playback before seeking (default: 90)
+  --quality N        Requested video height (default: 2160)
+  --seek N           Seek position in seconds (default: halfway through each video)
+  --channel UC...    Include a Videos tab RSS refresh (repeat for more channels)
+  --rounds N         Repeat each pair, reversing the order (default: 1)
+  --show-window      Show the muted FreeTube window (hidden by default)
+  --instance URL     Use an existing localhost SteadyTube, including its cache and auth settings
+  --json             Print one JSON record per trial instead of a table`;
+
+export function options(args: string[]) {
+  const { values, positionals: videos } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      app: { type: "string", default: "/Applications/FreeTube.app/Contents/MacOS/FreeTube" },
+      seconds: { type: "string", default: "90" },
+      quality: { type: "string", default: "2160" },
+      seek: { type: "string" },
+      rounds: { type: "string", default: "1" },
+      channel: { type: "string", multiple: true },
+      "show-window": { type: "boolean", default: false },
+      instance: { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  const channels = [...new Set(values.channel)];
+  if (values.help || (!videos.length && !channels.length)) return null;
+  if (videos.some(id => !/^[\w-]{11}$/.test(id))) throw Error("Expected 11-character video IDs");
+  if (channels.some(id => !/^UC[\w-]{22}$/.test(id))) throw Error("Expected UC… channel IDs");
+
+  function positive(name: string, value: string) {
+    if (!/^\d+$/.test(value) || !Number.isSafeInteger(+value) || +value < 1) {
+      throw Error("--" + name + " requires a positive integer");
+    }
+    return +value;
+  }
+  let instance: string | undefined;
+  if (values.instance !== undefined) {
+    const url = new URL(values.instance);
+    if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/.test(values.instance)) {
+      throw Error("--instance requires an HTTP loopback origin");
+    }
+    instance = url.origin;
+  }
+  return {
+    app: values.app, channels, videos, instance, json: values.json, showWindow: values["show-window"],
+    seconds: positive("seconds", values.seconds),
+    quality: positive("quality", values.quality),
+    seek: values.seek === undefined ? undefined : positive("seek", values.seek),
+    rounds: positive("rounds", values.rounds),
+  };
+}
+
+type Options = NonNullable<ReturnType<typeof options>>;
+export type Trial = Pick<Options, "app" | "quality" | "seek" | "seconds" | "channels" | "showWindow"> & {
+  backend: "local" | "invidious";
+  video: string | null;
+  profile: string;
+  instance: string;
+};
+
+function isolatedServer(dir: string) {
+  const config = loadConfig(join(dir, "config.json"));
+  config.playback.authFallback.enabled = false;
+  config.playback.enableBgutilPot = false;
+  return startServer({
+    ...config, host: "127.0.0.1", port: 0, allowRemoteBind: false,
+    cacheDir: join(dir, "cache"), cacheDirIsDefault: false, logDir: join(dir, "logs"),
+  }, { logger: noopLogger });
+}
+
+async function measure(opts: Options, backend: Trial["backend"], video: string | null) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "steadytube-compare-")));
+  let server: ReturnType<typeof startServer> | undefined;
+  try {
+    if (backend === "invidious" && !opts.instance) server = isolatedServer(dir);
+    const trial: Trial = {
+      backend, video, app: opts.app, showWindow: opts.showWindow,
+      quality: opts.quality, seconds: opts.seconds, seek: opts.seek,
+      channels: video ? [] : opts.channels, profile: join(dir, "profile"),
+      instance: opts.instance ?? "http://127.0.0.1:" + (server?.server.port ?? 8787),
+    };
+
+    // Playwright's Electron driver needs Node. Keep Bun's server alive for the entire trial.
+    const child = Bun.spawn(["node", join(import.meta.dir, "measure-freetube.ts"), JSON.stringify(trial)], {
+      stdout: "pipe", stderr: "inherit",
+    });
+    // Let Playwright close its own app before the temporary profile is removed.
+    const stop = () => child.kill("SIGTERM");
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    try {
+      const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      if (code !== 0) throw Error("FreeTube driver failed. Check the executable and Node version.");
+      return JSON.parse(output);
+    } finally {
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
+    }
+  } finally {
+    server?.stop();
+    await server?.awaitShutdown();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function compare(opts: Options) {
+  let version = APP_VERSION;
+  if (opts.instance) {
+    const res = await fetch(opts.instance + "/api/v1/stats", {
+      signal: AbortSignal.timeout(5000), redirect: "error",
+    });
+    const stats = await res.json() as { software?: { name: string; version: string } };
+    if (stats.software?.name !== "steadytube") throw Error("No SteadyTube at --instance");
+    version = stats.software.version;
+  }
+  const cases: (string | null)[] = [...opts.videos];
+  if (opts.channels.length) cases.push(null);
+  const rows = [];
+  for (let round = 1; round <= opts.rounds; round++) {
+    for (const [i, video] of cases.entries()) {
+      const pair: Trial["backend"][] = ["local", "invidious"];
+      if ((round + i) % 2 === 0) pair.reverse();
+      for (const backend of pair) {
+        const name = backend === "local" ? "FreeTube" : "SteadyTube";
+        const item = video ?? "RSS (" + opts.channels.length + ")";
+        console.error("Round", round, item, name);
+        const result = await measure(opts, backend, video);
+        const row = { round, item, backend: name, ...result };
+        if (opts.json) {
+          console.log(JSON.stringify({ ...row, steadyVersion: version, isolated: !opts.instance,
+            requestedHeight: opts.quality, requestedSeconds: opts.seconds }));
+        } else {
+          const { timeline, ...summary } = row;
+          rows.push(summary);
+        }
+        if (result.status !== "ok") process.exitCode = 1;
+      }
+    }
+  }
+  if (!opts.json) {
+    console.log("SteadyTube", version, opts.instance ?? "(isolated)", "• requested", opts.quality + "p");
+    console.table(rows);
+  }
+}
+
+if (import.meta.main) {
+  const opts = options(process.argv.slice(2));
+  if (opts) await compare(opts);
+  else console.log(usage);
+}
