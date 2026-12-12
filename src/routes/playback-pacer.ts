@@ -66,11 +66,12 @@ export class VideoBurstPacer {
     for (const [i, candidate] of chains.entries()) {
       const last = candidate.segments.at(-1)!;
       const gap = start - last.end - 1;
-      // FreeTube can prefetch the next range while a paced one is still
-      // in flight. Once its deadline passes, revisiting an older range is a seek.
+      // FreeTube can retry overlapping requests together. Keep exact matches
+      // on the active playhead even after the first deadline expires, or its
+      // retry would start a new chain and lose the next request's deadline.
       const retry = candidate.segments.find(s =>
         s.start === start && s.end === end &&
-        ((i === 0 && s === last) || startedAt < s.startedAt + s.plan.targetDurationMs));
+        (i === 0 || startedAt < s.startedAt + s.plan.targetDurationMs));
       if (!retry && (gap < 0 || gap > CONTIGUOUS_GAP_TOLERANCE_BYTES)) continue;
       chains.splice(i, 1);
       chains.unshift(candidate);

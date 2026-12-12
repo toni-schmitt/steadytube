@@ -59,6 +59,14 @@ function planBurst(pacer: VideoBurstPacer) {
   return BURST.slice(1).map((next, i) => pacer.planSegment(TRACK, BURST[i]!, next - 1).targetDurationMs);
 }
 
+function activeBurst() {
+  const clock = makeVirtualClock();
+  const pacer = new VideoBurstPacer(clock.now);
+  warmUp(pacer, BURST[0]!);
+  const plan = (i: number) => pacer.planSegment(TRACK, BURST[i]!, BURST[i + 1]! - 1).targetDurationMs;
+  return { clock, plan };
+}
+
 test("continuous playback skips the soft wait following the peak at 39:41", () => {
   const pacer = new VideoBurstPacer();
   warmUp(pacer, BURST[0]!);
@@ -149,10 +157,7 @@ test("retries, header probes and interleaved tabs preserve the plan until the ch
 });
 
 test("retries share the initial deadline even when the next segment is already in flight", () => {
-  const clock = makeVirtualClock();
-  const pacer = new VideoBurstPacer(clock.now);
-  warmUp(pacer, BURST[0]!);
-  const plan = (i: number) => pacer.planSegment(TRACK, BURST[i]!, BURST[i + 1]! - 1).targetDurationMs;
+  const { clock, plan } = activeBurst();
   expect([0, 1, 2, 3].map(plan)).toEqual([0, 0, SOFT_PACE_MS, HARD_PACE_MS]);
   clock.advance(10_000);
   expect(plan(3)).toBe(1_000);
@@ -161,6 +166,35 @@ test("retries share the initial deadline even when the next segment is already i
   expect(plan(3)).toBe(500);
   clock.advance(1_000);
   expect(plan(3)).toBe(0);
+});
+
+test("retrying an unpaced range keeps the prefetched range's deadline and the next peak", () => {
+  const { clock, plan } = activeBurst();
+  expect([0, 1, 2].map(plan)).toEqual([0, 0, SOFT_PACE_MS]);
+  clock.advance(1_300);
+  expect(plan(1)).toBe(0);
+  clock.advance(100);
+  expect(plan(2)).toBe(5_600);
+  expect([3, 4].map(plan)).toEqual([HARD_PACE_MS, 0]);
+});
+
+test("retrying an expired range preserves the remaining wait on the overlapping peak", () => {
+  const { clock, plan } = activeBurst();
+  expect([0, 1, 2].map(plan)).toEqual([0, 0, SOFT_PACE_MS]);
+  clock.advance(6_000);
+  expect(plan(3)).toBe(HARD_PACE_MS);
+  clock.advance(1_500);
+  expect(plan(2)).toBe(0);
+  clock.advance(100);
+  expect(plan(3)).toBe(9_400);
+  expect(plan(4)).toBe(0);
+});
+
+test("a short backward seek within the active three ranges reuses expired deadlines", () => {
+  const { clock, plan } = activeBurst();
+  expect([0, 1, 2, 3].map(plan)).toEqual([0, 0, SOFT_PACE_MS, HARD_PACE_MS]);
+  clock.advance(12_000);
+  expect([1, 2, 3, 4].map(plan)).toEqual([0, 0, 0, 0]);
 });
 
 test("paceResponseStream delivers exact bytes at targetDurationMs without exceeding 500ms gaps", async () => {
