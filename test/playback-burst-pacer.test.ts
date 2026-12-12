@@ -59,10 +59,10 @@ function planBurst(pacer: VideoBurstPacer) {
   return BURST.slice(1).map((next, i) => pacer.planSegment(TRACK, BURST[i]!, next - 1).targetDurationMs);
 }
 
-test("continuous playback paces the three overlapping windows around 39:41", () => {
+test("continuous playback skips the soft wait following the peak at 39:41", () => {
   const pacer = new VideoBurstPacer();
   warmUp(pacer, BURST[0]!);
-  expect(planBurst(pacer)).toEqual([0, 0, SOFT_PACE_MS, HARD_PACE_MS, SOFT_PACE_MS]);
+  expect(planBurst(pacer)).toEqual([0, 0, SOFT_PACE_MS, HARD_PACE_MS, 0]);
   const start = BURST.at(-1)!;
   expect(pacer.planSegment(TRACK, start, start + 18 * MIB - 1).targetDurationMs).toBe(0);
 });
@@ -81,7 +81,7 @@ test("a direct start or a seek into the burst skips soft waits and shares the ha
 test("seeking back into a recent burst follows the new playhead instead of retrying the old one", () => {
   const pacer = new VideoBurstPacer(makeVirtualClock().now);
   warmUp(pacer, BURST[0]!);
-  expect(planBurst(pacer)).toEqual([0, 0, SOFT_PACE_MS, HARD_PACE_MS, SOFT_PACE_MS]);
+  expect(planBurst(pacer)).toEqual([0, 0, SOFT_PACE_MS, HARD_PACE_MS, 0]);
   expect(planBurst(pacer)).toEqual([0, 0, 0, 5_300, 0]);
 });
 

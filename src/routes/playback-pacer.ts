@@ -84,7 +84,10 @@ export class VideoBurstPacer {
       targetDurationMs = chain.count <= REFILL_SEGMENTS
         ? Math.max(0, REFILL_BUDGET_MS - Math.max(0, startedAt - previous.startedAt))
         : HARD_PACE_MS;
-    } else if (chain.count > REFILL_SEGMENTS && windowBytes > SOFT_BURST_BYTES) {
+    } else if (chain.count > REFILL_SEGMENTS && windowBytes > SOFT_BURST_BYTES &&
+               previous?.plan.targetDurationMs !== HARD_PACE_MS) {
+      // The window following a hard wait still includes the peak. Let
+      // playback catch up instead of adding another seven seconds for it.
       targetDurationMs = SOFT_PACE_MS;
     }
 
