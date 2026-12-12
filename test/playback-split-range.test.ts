@@ -185,6 +185,40 @@ test("pacing follows the same representation through a cache refresh and a first
   }
 });
 
+test.each(["delayed EOF", "extra byte"])("the declared length advances pacing unless invalidated by a late part (%s)", async mode => {
+  const waits = spyOn(abort, "sleepWithAbort").mockResolvedValue(undefined);
+  let tail!: ReadableStreamDefaultController<Uint8Array>;
+  const { get, read } = videoFixture((start, end) => {
+    if (end !== PEAK - 1) return;
+    return partial(start, end, new ReadableStream<Uint8Array>({
+      start(controller) {
+        tail = controller;
+        controller.enqueue(new Uint8Array(end - start + 1));
+      },
+    }), VIDEO_SIZE);
+  });
+  try {
+    await read(FIRST, SECOND);
+    const second = await get(`bytes=${SECOND}-${PEAK - 1}`);
+    const reader = second.body!.getReader();
+    let remaining = PEAK - SECOND;
+    while (remaining > 0) remaining -= (await reader.read()).value!.byteLength;
+    if (mode === "delayed EOF") {
+      await read(PEAK, AFTER_PEAK);
+      tail.close();
+      expect((await reader.read()).done).toBe(true);
+      expect(waits).toHaveBeenCalled();
+    } else {
+      tail.enqueue(new Uint8Array([1]));
+      await expect(reader.read()).rejects.toThrow();
+      await read(PEAK, AFTER_PEAK);
+      expect(waits).not.toHaveBeenCalled();
+    }
+  } finally {
+    waits.mockRestore();
+  }
+});
+
 test("a seek, a different target, an idle gap and audio do not inherit video pacing", async () => {
   let now = 0;
   const clock = spyOn(Date, "now").mockImplementation(() => now);

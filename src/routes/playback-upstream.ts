@@ -72,6 +72,12 @@ function beginVideoRange(
     complete() {
       deps.videoRanges.set(key, current);
     },
+    discard() {
+      // A late extra byte invalidates this range, never a newer completion.
+      if (deps.videoRanges.get(key) !== current) return;
+      if (previous) deps.videoRanges.set(key, previous);
+      else deps.videoRanges.delete(key);
+    },
   };
 }
 
@@ -181,6 +187,7 @@ function joinSegmentParts(
         if (!done) {
           cursor += value.byteLength;
           if (cursor > partEnd + 1) {
+            video?.discard();
             void reader.cancel().catch(() => {});
             throw partFailure("Upstream range exceeded its declared length", 206);
           }
@@ -193,11 +200,11 @@ function joinSegmentParts(
             signal.throwIfAborted();
           }
           controller.enqueue(value);
+          if (cursor === end + 1 && value.byteLength > 0) video?.complete();
           return;
         }
         if (cursor !== partEnd + 1) throw partFailure("Upstream range truncated", 206);
         if (cursor > end) {
-          video?.complete();
           controller.close();
           return;
         }
