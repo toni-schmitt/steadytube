@@ -134,6 +134,21 @@ test("retries, header probes and interleaved tabs preserve the plan until the ch
   expect(peak().targetDurationMs).toBe(0);
 });
 
+test("retries share the initial deadline even when the next segment is already in flight", () => {
+  const clock = makeVirtualClock();
+  const pacer = new VideoBurstPacer(clock.now);
+  warmUp(pacer, BURST[0]!);
+  const plan = (i: number) => pacer.planSegment(TRACK, BURST[i]!, BURST[i + 1]! - 1).targetDurationMs;
+  expect([0, 1, 2, 3].map(plan)).toEqual([0, 0, SOFT_PACE_MS, HARD_PACE_MS]);
+  clock.advance(10_000);
+  expect(plan(3)).toBe(1_000);
+  expect(plan(4)).toBe(0);
+  clock.advance(500);
+  expect(plan(3)).toBe(500);
+  clock.advance(1_000);
+  expect(plan(3)).toBe(0);
+});
+
 test("paceResponseStream delivers exact bytes at targetDurationMs without exceeding 500ms gaps", async () => {
   const clock = makeVirtualClock();
   const payload = new Uint8Array(512 * 1024);

@@ -71,7 +71,10 @@ export class VideoBurstPacer {
       chains.splice(i, 1);
       chains.unshift(candidate);
       candidate.lastActivity = now;
-      if (retry) return retry.plan;
+      if (retry) {
+        const elapsed = Math.max(0, startedAt - retry.startedAt);
+        return { ...retry.plan, targetDurationMs: Math.max(0, retry.plan.targetDurationMs - elapsed) };
+      }
       chain = candidate;
       break;
     }
