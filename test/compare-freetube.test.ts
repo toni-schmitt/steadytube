@@ -112,6 +112,20 @@ describe("FreeTube comparison", () => {
     expect(timer.played).toBeCloseTo(0.1);
   });
 
+  test("loading and buffering do not make a seek or reload jump count as playback", () => {
+    const timer = new PlaybackWindow();
+    timer.sample(4000, 300);
+    timer.sample(4100, 303.5);
+    expect(timer.latencyMs).toBeNull();
+    expect(timer.played).toBe(0);
+
+    timer.sample(4200, 303.6);
+    timer.sample(13_100, 303.6);
+    timer.sample(13_200, 311.6);
+    expect(timer.played).toBeCloseTo(0.1);
+    expect(timer.sample(49_400, null).timedOut).toBe(true);
+  });
+
   test("SABR reloads can rewind playback without invalidating the initial landing or frame rate", () => {
     const timer = new PlaybackWindow();
     timer.sample(100, 311.3, 10);

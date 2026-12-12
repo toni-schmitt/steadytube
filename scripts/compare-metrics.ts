@@ -8,6 +8,7 @@ export type PlaybackTimeline = {
 // Each deliberate navigation or seek gets a new window so it cannot count as buffering.
 export class PlaybackWindow {
   private lastPosition: number | null = null;
+  private lastSampleMs = 0;
   private lastFrames = 0;
   private frames = 0;
   private lastAdvance = 0;
@@ -28,6 +29,7 @@ export class PlaybackWindow {
 
   sample(ms: number, position: number | null, frames = 0, reloadTimes: number[] = []) {
     const delta = position !== null && this.lastPosition !== null ? position - this.lastPosition : 0;
+    const interval = ms - this.lastSampleMs;
     const gap = ms - this.lastAdvance;
     let stalledMs = this.completedStallMs;
     if (this.latencyMs !== null) {
@@ -45,7 +47,7 @@ export class PlaybackWindow {
       }
     }
     // Exclude jumps and the frame counter reset when a SABR reload replaces the player.
-    if (delta > 0 && delta <= gap / 1000 + 0.25) {
+    if (delta > 0 && delta <= interval / 1000 + 0.25) {
       this.firstPosition ??= this.lastPosition;
       this.latencyMs ??= ms;
       this.played += delta;
@@ -54,6 +56,7 @@ export class PlaybackWindow {
       this.lastPlayedPosition = position;
       this.lastAdvance = ms;
     }
+    this.lastSampleMs = ms;
     this.lastPosition = position;
     this.lastFrames = frames;
     return {
