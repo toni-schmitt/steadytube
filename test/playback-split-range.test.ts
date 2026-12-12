@@ -244,31 +244,39 @@ test("a seek, a different target, an idle gap and audio do not inherit video pac
   }
 });
 
-test("cancelling while paced aborts the wait without starting another part or marking the target stale", async () => {
+test.each(["cancel", "abort"])("a paced %s interrupts the wait without another part or a stale target", async action => {
+  const client = new AbortController();
   let calls = 0;
   const { get, read, target, warnings } = videoFixture(() => { calls++; });
   await read(FIRST, SECOND);
   await read(SECOND, PEAK);
   const before = calls;
   const waiting = Promise.withResolvers<AbortSignal>();
-  const sleep = abort.sleepWithAbort;
-  const waits = spyOn(abort, "sleepWithAbort").mockImplementation((ms, signal) => {
-    waiting.resolve(signal!);
-    return sleep(ms, signal);
-  });
+  const clock = spyOn(performance, "now").mockReturnValue(0);
+  const waits = spyOn(abort, "sleepWithAbort").mockImplementation((_, signal) =>
+    new Promise<void>((_, reject) => {
+      signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+      waiting.resolve(signal!);
+    }));
   try {
-    const res = await get(`bytes=${PEAK}-${AFTER_PEAK - 1}`);
+    const res = await get(`bytes=${PEAK}-${AFTER_PEAK - 1}`, client.signal);
     const reader = res.body!.getReader();
     const first = reader.read();
     const signal = await Promise.race([waiting.promise, first.then(() => null)]);
-    await reader.cancel();
+    if (action === "abort") {
+      client.abort();
+      await expect(first).rejects.toThrow();
+    } else {
+      await reader.cancel();
+      expect((await first).done).toBe(true);
+    }
     expect(signal?.aborted).toBe(true);
-    expect((await first).done).toBe(true);
     expect(calls).toBe(before + 1);
     expect(target.stale).toBeFalsy();
     expect(warnings).toBeEmpty();
   } finally {
     waits.mockRestore();
+    clock.mockRestore();
   }
 });
 
