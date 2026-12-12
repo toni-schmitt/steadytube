@@ -55,14 +55,13 @@ const SECOND = 7_131_650_064;
 const PEAK = 7_188_226_425;
 const AFTER_PEAK = 7_257_892_906;
 
-function videoFixture(onPart?: () => void) {
+function videoFixture(onPart?: (start: number, end: number) => Response | void) {
   const bytes = new Uint8Array(PART);
   const fx = fixture(async (_, init) => {
-    onPart?.();
     const range = new Headers(init?.headers).get("range")!;
     const [, a, b] = /^bytes=(\d+)-(\d+)$/.exec(range)!;
     const start = Number(a), end = Number(b);
-    return partial(start, end, new ReadableStream({
+    return onPart?.(start, end) ?? partial(start, end, new ReadableStream({
       start(controller) {
         controller.enqueue(bytes.subarray(0, end - start + 1));
         controller.close();
@@ -160,9 +159,35 @@ test("retries, an interrupted request and DASH header probes preserve the last c
   }
 });
 
+test("pacing follows the same representation through a cache refresh and a first-part 403", async () => {
+  const waits = spyOn(abort, "sleepWithAbort").mockResolvedValue(undefined);
+  try {
+    let attempts = 0;
+    const { read, target, record, resolver } = videoFixture(start => {
+      if (start === PEAK && ++attempts === 1) return new Response(null, { status: 403 });
+    });
+    await read(FIRST, SECOND);
+    record.targetsByFid.set(target.formatId, { ...target });
+    await read(SECOND, PEAK);
+    resolver.recoverFormatMidPlayback = async () => ({
+      ...target, tier: 2, resolvedBy: "ytdlp", url: "https://rr2.googlevideo.com/videoplayback",
+    });
+    await read(PEAK, AFTER_PEAK);
+    expect(attempts).toBe(2);
+    expect(waits).toHaveBeenCalled();
+
+    waits.mockClear();
+    record.targetsByFid.set(target.formatId, { ...target, rev: "new" });
+    await read(PEAK, AFTER_PEAK);
+    expect(waits).not.toHaveBeenCalled();
+  } finally {
+    waits.mockRestore();
+  }
+});
+
 test("a seek, a different target, an idle gap and audio do not inherit video pacing", async () => {
   let now = 0;
-  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
   const waits = spyOn(abort, "sleepWithAbort").mockResolvedValue(undefined);
   try {
     const { read, target } = videoFixture();

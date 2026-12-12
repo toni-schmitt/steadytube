@@ -3,6 +3,7 @@ import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
 import { KNOWN_WEBM_AUDIO_ITAGS } from "../cache/disk-scan.ts";
 import type { EphemeralStore } from "../cache/ephemeral-store.ts";
+import { TtlLruCache } from "../cache/memory-cache.ts";
 import {
   MAX_DASH_HEADER_PROBE_BYTES,
   probeLocalFileDashRanges,
@@ -26,6 +27,7 @@ import { classifyRequestedRange, getEffectiveOutboundRange } from "./playback-ra
 import {
   ALLOWED_GOOGLEVIDEO_HOST,
   buildStreamResponse,
+  type CompletedVideoRange,
   fetchUpstreamSegment,
   type PlaybackUpstreamDeps,
   proxyDirectUpstream,
@@ -81,6 +83,8 @@ function parsePlaybackQuery(url: URL): PlaybackQuery {
 }
 
 export class VideoPlaybackRoute {
+  private readonly videoRanges = new TtlLruCache<string, CompletedVideoRange>(64, 30_000);
+
   constructor(
     private readonly config: AppConfig,
     private readonly resolver: VideoResolver,
@@ -488,6 +492,7 @@ export class VideoPlaybackRoute {
   private upstreamDeps(): PlaybackUpstreamDeps {
     return {
       fetchRaw: this.fetchRaw,
+      videoRanges: this.videoRanges,
       streamStallTimeoutMs: this.config.playback.streamStallTimeoutMs,
       logger: this.logger,
     };

@@ -1,4 +1,5 @@
 import { parseByteRangeSpec, parseHttpRangeHeader, type ParsedByteRange } from "../cache/http-range.ts";
+import type { TtlLruCache } from "../cache/memory-cache.ts";
 import type { Logger } from "../logger.ts";
 import { MAX_DASH_HEADER_PROBE_BYTES } from "../media/container-probe.ts";
 import { ALLOWED_GOOGLEVIDEO_HOST } from "../media/remote-dash-probe.ts";
@@ -18,6 +19,7 @@ export { ALLOWED_GOOGLEVIDEO_HOST };
 export interface PlaybackUpstreamDeps {
   fetchRaw: FetchLike;
   streamStallTimeoutMs: number;
+  videoRanges: TtlLruCache<string, CompletedVideoRange>;
   logger: Logger;
 }
 
@@ -33,43 +35,42 @@ const VIDEO_BUFFER_BYTES = 150 * 1024 * 1024;
 // Stay below Shaka's reduced buffering goal in FreeTube 0.26 (4% of 180 s).
 const MAX_PACING_MS = 6_000;
 
-interface VideoRange {
+export interface CompletedVideoRange {
   start: number;
   end: number;
   pairStart: number;
   paced: boolean;
-  completedAt: number;
 }
 
 // Only completed large ranges advance the window. An init/index probe or a
 // failed attempt must not displace the segment immediately before a retry.
-const lastVideoRange = new WeakMap<StreamTargetRemote, VideoRange>();
-
 function beginVideoRange(
+  deps: PlaybackUpstreamDeps,
   target: StreamTargetRemote,
   segment: ParsedByteRange | null,
-  stallTimeoutMs: number,
 ) {
   if (!segment || !target.dashRanges || !target.mimeType.startsWith("video/")) return;
   const { start, end } = segment;
   const startedAt = performance.now();
-  const previous = lastVideoRange.get(target);
-  let pairStart = start;
-  let paced = false;
-  if (previous && startedAt - previous.completedAt < 30_000) {
-    if (previous.start === start && previous.end === end) {
-      pairStart = previous.pairStart;
-      paced = previous.paced;
-    } else if (previous.end + 1 === start) {
-      pairStart = previous.start;
-      paced = end - previous.pairStart + 1 > VIDEO_BUFFER_BYTES && end - start + 1 > VIDEO_BUFFER_BYTES / 3;
-    }
+  // A URL refresh or a tier change can replace the target without changing the bytes.
+  const key = JSON.stringify([
+    target.videoId, target.itag, target.clen, target.dashRanges.init, target.dashRanges.index,
+    target.rev, target.xtags,
+  ]);
+  const previous = deps.videoRanges.get(key);
+  const current: CompletedVideoRange = { start, end, pairStart: start, paced: false };
+  if (previous?.start === start && previous.end === end) {
+    current.pairStart = previous.pairStart;
+    current.paced = previous.paced;
+  } else if (previous && previous.end + 1 === start) {
+    current.pairStart = previous.start;
+    current.paced = end - previous.pairStart + 1 > VIDEO_BUFFER_BYTES && end - start + 1 > VIDEO_BUFFER_BYTES / 3;
   }
   return {
     startedAt,
-    paceMs: paced ? Math.min(MAX_PACING_MS, stallTimeoutMs / 2) : 0,
+    paceMs: current.paced ? Math.min(MAX_PACING_MS, deps.streamStallTimeoutMs / 2) : 0,
     complete() {
-      lastVideoRange.set(target, { start, end, pairStart, paced, completedAt: performance.now() });
+      deps.videoRanges.set(key, current);
     },
   };
 }
@@ -108,7 +109,7 @@ export async function fetchUpstreamSegment(
   };
 
   const segment = largeSegment(outboundRange, expectedTotal);
-  const video = beginVideoRange(target, segment, deps.streamStallTimeoutMs);
+  const video = beginVideoRange(deps, target, segment);
   const firstRange = segment ? `bytes=${segment.start}-${segment.start + PART_BYTES - 1}` : outboundRange;
   const res = await fetchRange(firstRange, req.signal);
   const validation = validateUpstreamSegmentResponse(firstRange, res, expectedTotal);
