@@ -78,6 +78,20 @@ test("a direct start or a seek into the burst skips soft waits and shares the ha
   }
 });
 
+test("small contiguous video ranges preserve playback history without slowing probes or hiding a seek", () => {
+  const pacer = new VideoBurstPacer(makeVirtualClock().now);
+  const start = BURST[0]!;
+  warmUp(pacer, start - MIB);
+  expect(pacer.planSegment(TRACK, start - MIB, start - MIB / 2 - 1).targetDurationMs).toBe(0);
+  expect(pacer.planSegment(TRACK, start - MIB / 2, start - 1).targetDurationMs).toBe(0);
+  expect(pacer.planSegment(TRACK, 0, 219).targetDurationMs).toBe(0);
+  expect(planBurst(pacer)).toEqual([0, 0, SOFT_PACE_MS, HARD_PACE_MS, 0]);
+
+  const jump = new VideoBurstPacer(makeVirtualClock().now);
+  warmUp(jump, start - MIB / 2);
+  expect(planBurst(jump)).toEqual([0, 0, 0, 5_300, 0]);
+});
+
 test("seeking back into a recent burst follows the new playhead instead of retrying the old one", () => {
   const pacer = new VideoBurstPacer(makeVirtualClock().now);
   warmUp(pacer, BURST[0]!);

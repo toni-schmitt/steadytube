@@ -48,10 +48,14 @@ export class VideoBurstPacer {
 
   planSegment(key: string, start: number, end: number, startedAt = this.now()): BurstPlan {
     const bytes = end - start + 1;
-    if (bytes < MIB) return { targetDurationMs: 0, windowBytes: bytes };
-
     const now = this.now();
     const chains = (this.tracks.get(key) ?? []).filter(c => now - c.lastActivity < CHAIN_IDLE_TTL_MS);
+    // Tiny media segments can continue a playhead. Standalone init/index
+    // probes should neither start a playhead nor evict an active one.
+    const small = bytes < MIB;
+    if (small && !chains.some(c => c.segments.at(-1)!.end + 1 === start)) {
+      return { targetDurationMs: 0, windowBytes: bytes };
+    }
     this.tracks.delete(key);
     this.tracks.set(key, chains);
     if (this.tracks.size > MAX_TRACKS) this.tracks.delete(this.tracks.keys().next().value!);
@@ -88,12 +92,14 @@ export class VideoBurstPacer {
     const windowBytes = chain.segments.slice(-2).reduce((sum, s) => sum + s.end - s.start + 1, bytes);
     chain.count++;
     let targetDurationMs = 0;
-    if (previous && windowBytes > HARD_BURST_BYTES) {
+    if (!small && previous && windowBytes > HARD_BURST_BYTES) {
       targetDurationMs = chain.count <= REFILL_SEGMENTS
         ? Math.max(0, REFILL_BUDGET_MS - Math.max(0, startedAt - previous.startedAt))
         : HARD_PACE_MS;
-    } else if (chain.count > REFILL_SEGMENTS && windowBytes > SOFT_BURST_BYTES &&
-               previous?.plan.targetDurationMs !== HARD_PACE_MS) {
+    } else if (
+      !small && chain.count > REFILL_SEGMENTS && windowBytes > SOFT_BURST_BYTES &&
+      previous?.plan.targetDurationMs !== HARD_PACE_MS
+    ) {
       // The window following a hard wait still includes the peak. Let
       // playback catch up instead of adding another seven seconds for it.
       targetDurationMs = SOFT_PACE_MS;
