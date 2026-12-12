@@ -22,7 +22,16 @@ import {
 import { VALID_VIDEO_ID_RE } from "../media/ytdlp.ts";
 import { raceWithAbort } from "../net/abort.ts";
 import { ipv4FetchRaw, type FetchLike } from "../net/ipv4-fetch.ts";
-import { classifyRequestedRange, getEffectiveOutboundRange } from "./playback-range.ts";
+import {
+  classifyRequestedRange,
+  getEffectiveOutboundRange,
+  parseContentRangeHeader,
+} from "./playback-range.ts";
+import {
+  paceResponseStream,
+  type PaceStreamDeps,
+  VideoBurstPacer,
+} from "./playback-pacer.ts";
 import {
   ALLOWED_GOOGLEVIDEO_HOST,
   buildStreamResponse,
@@ -81,19 +90,27 @@ function parsePlaybackQuery(url: URL): PlaybackQuery {
 }
 
 export class VideoPlaybackRoute {
+  private readonly burstPacer: VideoBurstPacer;
+  private readonly now: () => number;
+
   constructor(
     private readonly config: AppConfig,
     private readonly resolver: VideoResolver,
     private readonly ephemeralStore: EphemeralStore,
     private readonly fetchRaw: FetchLike = ipv4FetchRaw,
     private readonly logger: Logger = noopLogger,
-  ) {}
+    private readonly paceStreamDeps: PaceStreamDeps = {},
+  ) {
+    this.now = paceStreamDeps.now ?? (() => performance.now());
+    this.burstPacer = new VideoBurstPacer(this.now);
+  }
 
   async handle(req: Request, url: URL, origin: string): Promise<Response> {
     if (req.method !== "GET" && req.method !== "HEAD") {
       return new Response("Method Not Allowed", { status: 405 });
     }
 
+    const reqStartMs = this.now();
     const query = parsePlaybackQuery(url);
     const { videoId, formatId, itag, expectedIdentity } = query;
 
@@ -115,7 +132,9 @@ export class VideoPlaybackRoute {
 
       if (!target && !cachedRecord) {
         const diskResponse = this.serveCompatibleDiskEntry(req, videoId, query);
-        if (diskResponse) return diskResponse;
+        if (diskResponse) {
+          return this.maybePaceVideoResponse(req, diskResponse, query, null, reqStartMs);
+        }
 
         try {
           const rec = await this.resolveAfterMiss(req, videoId, origin, query);
@@ -137,7 +156,8 @@ export class VideoPlaybackRoute {
         return Response.json({ error: "Stream format not found" }, { status: 404 });
       }
 
-      return await this.serveTarget(req, target, origin, expectedIdentity);
+      const res = await this.serveTarget(req, target, origin, expectedIdentity);
+      return this.maybePaceVideoResponse(req, res, query, target.mimeType, reqStartMs);
     }
 
     // Case 2: Invidious-style ?host=rrX.googlevideo.com fallback proxy (strictly validated host)
@@ -483,6 +503,61 @@ export class VideoPlaybackRoute {
     }
     this.resolver.invalidateVideoIfTargetMatches(target.videoId, target.formatId, target);
     return new Response("Cached stream expired; reload required", { status: 503 });
+  }
+
+  private maybePaceVideoResponse(
+    req: Request,
+    res: Response,
+    query: PlaybackQuery,
+    mimeTypeHint: string | null,
+    reqStartMs: number,
+  ): Response {
+    if (req.method !== "GET" || res.status !== 206 || !res.body) {
+      return res;
+    }
+    const contentType = (mimeTypeHint ?? res.headers.get("content-type") ?? "").toLowerCase();
+    if (!contentType.startsWith("video/")) {
+      return res;
+    }
+    const parsedCr = parseContentRangeHeader(res.headers.get("content-range"));
+    if (!parsedCr || !("start" in parsedCr)) {
+      return res;
+    }
+
+    // Keep the issued identity across tier changes, even when recovery
+    // learns a revision that was absent from the original playback URL.
+    const { videoId, formatId, urlLayout, urlRev, urlXtags } = query;
+    const trackKey = JSON.stringify([videoId, formatId, parsedCr.total, urlLayout, urlRev, urlXtags]);
+    const plan = this.burstPacer.planSegment(trackKey, parsedCr.start, parsedCr.end, reqStartMs);
+    if (plan.targetDurationMs <= 0) {
+      return res;
+    }
+
+    const expectedBytes = parsedCr.end - parsedCr.start + 1;
+    this.logger.debug("Pacing large video segments", {
+      videoId,
+      formatId,
+      range: `bytes=${parsedCr.start}-${parsedCr.end}`,
+      windowBytes: plan.windowBytes,
+      targetDurationMs: plan.targetDurationMs,
+    });
+
+    const pacedBody = paceResponseStream(
+      res.body,
+      expectedBytes,
+      reqStartMs,
+      plan.targetDurationMs,
+      req.signal,
+      this.paceStreamDeps,
+    );
+    const headers = new Headers(res.headers);
+    // A cached replay would bypass pacing on a retry or seek.
+    headers.set("Cache-Control", "no-store");
+    return new Response(pacedBody, {
+      status: res.status,
+      statusText: res.statusText,
+      headers,
+    });
   }
 
   private upstreamDeps(): PlaybackUpstreamDeps {
