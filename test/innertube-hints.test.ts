@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { Parser } from "youtubei.js";
 import { Semaphore } from "../src/cache/memory-cache.ts";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import { noopLogger } from "../src/logger.ts";
@@ -232,6 +233,55 @@ describe("InnerTube hints", () => {
     expect(premiere.premiereTimestamp).toBe(expectedPremiereSec);
     expect(premiere.published).toBe("2026-12-20T15:00:00Z");
     expect(premiere.publishedText).toBe("Premieres Dec 20, 2026, 3:00 PM");
+  });
+
+  test("hints omit published on recommended videos whose date text cannot be parsed", async () => {
+    const parsedCompact = Parser.parseItem({
+      compactVideoRenderer: {
+        videoId: "badDate0001",
+        title: { simpleText: "Unrecognized Date Video" },
+        thumbnail: { thumbnails: [{ url: "https://i.ytimg.com/vi/badDate0001/hqdefault.jpg", width: 480, height: 360 }] },
+        longBylineText: { runs: [{ text: "Mystery Channel", navigationEndpoint: { browseEndpoint: { browseId: "UCmyst000000000000000001" } } }] },
+        shortBylineText: { runs: [{ text: "Mystery Channel" }] },
+        publishedTimeText: { simpleText: "Jan 15" },
+        shortViewCountText: { simpleText: "10K views" },
+        lengthText: { simpleText: "5:00" },
+      },
+    });
+    const unparseablePremiereLockup = {
+      type: "LockupView",
+      content_type: "VIDEO",
+      content_id: "badPrem0002",
+      metadata: {
+        title: { text: "Unparseable Premiere" },
+        metadata: {
+          metadata_rows: [
+            { metadata_parts: [{ text: { text: "Premiere Channel" } }] },
+            { metadata_parts: [{ text: { text: "Premieres soon" } }] },
+          ],
+        },
+      },
+      content_image: { overlays: [{ badges: [{ text: "UPCOMING" }] }] },
+    };
+    const client = {
+      async getInfo() {
+        return {
+          ...INFO_WITHOUT_FORMATS,
+          watch_next_feed: [parsedCompact, unparseablePremiereLockup],
+        };
+      },
+    };
+
+    const hints = await fetchInnertubeHints("abc123XYZ99", ORIGIN, hintsDeps(client));
+    expect(hints.recommendedVideos.map((v) => v.videoId)).toEqual(["badDate0001", "badPrem0002"]);
+
+    const compactRec = hints.recommendedVideos[0]!;
+    expect("published" in compactRec).toBe(false);
+    expect(compactRec.publishedText).toBe("Jan 15");
+
+    const lockupRec = hints.recommendedVideos[1]!;
+    expect("published" in lockupRec).toBe(false);
+    expect(lockupRec.publishedText).toBe("Premieres soon");
   });
 
   test.each(["getInfo", "getBasicInfo"] as const)(

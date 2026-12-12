@@ -1,8 +1,8 @@
 import type { InvidiousVideoCard } from "./invidious-types.ts";
 import { mapLockupVideoNode } from "./lockup-video-card.ts";
 import {
-  parseRelativeTimeToUnixSec,
   parseScheduledTimeToUnixSec,
+  tryParseRelativeTimeToUnixSec,
 } from "./mapper-dates.ts";
 import {
   buildVideoThumbnails,
@@ -108,7 +108,7 @@ function mapReelItemVideoNode(
     node.published,
     node.published_time,
   );
-  const published = publishedText ? parseRelativeTimeToUnixSec(publishedText) : 0;
+  const published = publishedText ? (tryParseRelativeTimeToUnixSec(publishedText) ?? 0) : 0;
   const a11yLabel = textOf(node.label || node.accessibility?.accessibility_data?.label);
   const lengthSeconds = parseAccessibilityDurationSeconds(a11yLabel);
   return {
@@ -189,7 +189,7 @@ function mapStandardVideoNode(
   const published = isUpcoming
     ? upcomingTimestamp!
     : publishedText
-      ? parseRelativeTimeToUnixSec(publishedText)
+      ? (tryParseRelativeTimeToUnixSec(publishedText) ?? 0)
       : 0;
 
   return {
