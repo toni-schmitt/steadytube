@@ -90,7 +90,9 @@ async function measure(opts: Options, backend: Trial["backend"], video: string |
       backend, video, app: opts.app, showWindow: opts.showWindow,
       quality: opts.quality, seconds: opts.seconds, seek: opts.seek,
       channels: video ? [] : opts.channels, profile: join(dir, "profile"),
-      instance: opts.instance ?? "http://127.0.0.1:" + (server?.server.port ?? 8787),
+      // The Local API profile needs a placeholder, never the running daemon.
+      instance: backend === "local" ? "http://127.0.0.1:9"
+        : opts.instance ?? "http://127.0.0.1:" + server!.server.port,
     };
 
     // Playwright's Electron driver needs Node. Keep Bun's server alive for the entire trial.
@@ -157,6 +159,10 @@ async function compare(opts: Options) {
 }
 
 if (import.meta.main) {
+  // Keep the user's daemon settings out of this CLI process and its workers.
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("STEADYTUBE_")) delete process.env[key];
+  }
   const opts = options(process.argv.slice(2));
   if (opts) await compare(opts);
   else console.log(usage);
