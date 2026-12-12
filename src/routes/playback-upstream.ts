@@ -29,15 +29,15 @@ const PART_BYTES = 8 * 1024 * 1024;
 // consecutive 4K segments can exceed its ~150 MiB budget even after splitting the
 // upstream requests. Give playback time to evict older frames before the next append.
 const VIDEO_BUFFER_BYTES = 150 * 1024 * 1024;
-// In FreeTube 0.26, Shaka can reduce its 180 s buffering goal to 4% (7.2 s).
-const MAX_PACING_MS = 7_000;
+// Allow one ~5.3 s segment to play even when the requests arrive back-to-back.
+// Stay below Shaka's reduced buffering goal in FreeTube 0.26 (4% of 180 s).
+const MAX_PACING_MS = 6_000;
 
 interface VideoRange {
   start: number;
   end: number;
   pairStart: number;
-  startedAt: number;
-  paceMs: number;
+  paced: boolean;
   completedAt: number;
 }
 
@@ -55,22 +55,21 @@ function beginVideoRange(
   const startedAt = performance.now();
   const previous = lastVideoRange.get(target);
   let pairStart = start;
-  let paceMs = 0;
+  let paced = false;
   if (previous && startedAt - previous.completedAt < 30_000) {
     if (previous.start === start && previous.end === end) {
       pairStart = previous.pairStart;
-      paceMs = previous.paceMs;
+      paced = previous.paced;
     } else if (previous.end + 1 === start) {
       pairStart = previous.start;
-      if (end - previous.pairStart + 1 > VIDEO_BUFFER_BYTES && end - start + 1 > VIDEO_BUFFER_BYTES / 3) {
-        paceMs = Math.min(MAX_PACING_MS, startedAt - previous.startedAt + 500, stallTimeoutMs / 2);
-      }
+      paced = end - previous.pairStart + 1 > VIDEO_BUFFER_BYTES && end - start + 1 > VIDEO_BUFFER_BYTES / 3;
     }
   }
   return {
-    startedAt, paceMs,
+    startedAt,
+    paceMs: paced ? Math.min(MAX_PACING_MS, stallTimeoutMs / 2) : 0,
     complete() {
-      lastVideoRange.set(target, { start, end, pairStart, startedAt, paceMs, completedAt: performance.now() });
+      lastVideoRange.set(target, { start, end, pairStart, paced, completedAt: performance.now() });
     },
   };
 }

@@ -104,15 +104,15 @@ test("paces the 69.7 MB append across its nine parts and credits time already sp
     await read(PEAK, AFTER_PEAK);
     expect(waits).toHaveBeenCalledTimes(9);
     expect(waits.mock.calls.every(([ms]) => ms > 0 && ms < 1_000)).toBe(true);
-    expect(now - started).toBeCloseTo(5_800);
+    expect(now - started).toBeCloseTo(6_000);
     expect(target.stale).toBeFalsy();
 
-    for (const [timeout, cap] of [[15_000, 7_000], [2_000, 1_000]] as const) {
+    // On a fast link all three segments can be requested back-to-back.
+    for (const [timeout, cap] of [[15_000, 6_000], [2_000, 1_000]] as const) {
       config.playback.streamStallTimeoutMs = timeout;
       fetchMs = 0;
       await read(FIRST, SECOND);
       await read(SECOND, PEAK);
-      now += 10_000;
       const before = now;
       await read(PEAK, AFTER_PEAK);
       expect(now - before).toBeCloseTo(cap);
