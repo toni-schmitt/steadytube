@@ -132,8 +132,10 @@ async function compare(opts: Options) {
     const res = await fetch(opts.instance + "/api/v1/stats", {
       signal: AbortSignal.timeout(5000), redirect: "error",
     });
-    const stats = await res.json() as { software?: { name: string; version: string } };
-    if (stats.software?.name !== "steadytube") throw Error("No SteadyTube at --instance");
+    const stats = res.ok
+      ? await res.json().catch(() => null) as { software?: { name: string; version: string } } | null
+      : null;
+    if (stats?.software?.name !== "steadytube") throw Error("No SteadyTube at --instance");
     version = stats.software.version;
   }
   const cases: (string | null)[] = [...opts.videos];

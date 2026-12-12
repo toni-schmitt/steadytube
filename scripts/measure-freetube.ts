@@ -34,14 +34,15 @@ async function rss(page: Page, trial: Trial) {
   });
   const start = performance.now();
   await page.evaluate(() => { location.hash = "/subscriptions"; });
+  let refreshMs: number | null = null;
   try {
     await page.locator("#subscriptionsPanel .lastRefreshTimestamp").waitFor({ timeout: 90_000 });
+    refreshMs = Math.round(performance.now() - start);
   } catch (error) {
-    if (error instanceof errors.TimeoutError) return { status: "RSS timeout", refreshMs: null };
-    throw error;
+    if (!(error instanceof errors.TimeoutError)) throw error;
   }
-  const refreshMs = Math.round(performance.now() - start);
   const successful = trial.channels.filter(id => feeds.has("UULF" + id.slice(2))).length;
+  if (refreshMs === null) return { status: "RSS timeout", refreshMs, successful };
   return { refreshMs, successful, status: successful === trial.channels.length ? "ok" : "incomplete RSS" };
 }
 
