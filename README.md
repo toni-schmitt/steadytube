@@ -17,10 +17,28 @@ SteadyTube is a tiny background helper on your computer that keeps **FreeTube** 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/usage-stats-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/usage-stats-light.svg" />
-  <img alt="SteadyTube Real-World Usage Stats (Nov 21 – Dec 5, 2026): 176 of 177 playback attempts succeeded (99.4%), 76 of 77 mid-video drops recovered silently (98.7%, 17 of 17 since v0.2.0), ~1.0 s typical start, and 0 mid-video stalls across 13,903 chunks after the Nov 28 v0.2.0 release (down from 58 before)." src="docs/usage-stats-light.svg" />
+  <img alt="From Nov 21 to Dec 11, 2026, 206 of 207 playback attempts succeeded (99.5%). SteadyTube silently recovered from 80 of 81 drops (98.8%). Typical stream setup took about one second. Since v0.2.0 on Nov 28, SteadyTube recovered from all 21 drops and logged no stream stalls across 19,440 chunks, down from 58 stalls before." src="docs/usage-stats-light.svg" />
 </picture>
 
-> Note: This is my **own usage** derived from the logs. SteadyTube **never sends any usage statistics anywhere**.
+> These figures come from my own local logs. SteadyTube **never sends usage statistics anywhere**.
+
+<details>
+<summary><strong>Is SteadyTube still needed after the 0.26.1 fix?</strong></summary>
+
+**On my connection, yes.** Across four videos on December 12, 2026, FreeTube reloaded 46 times. SteadyTube played 90 seconds of each video without a stall or reload.
+
+I replayed *Big Buck Bunny* to time each pause from the start of playback.
+
+<picture>
+  <source media="(max-width: 620px)" srcset="docs/playback-comparison-compact.svg" />
+  <img alt="In a separate 4K test of Big Buck Bunny, FreeTube reloaded at 0:35, 0:47, 1:00, 1:08, 1:14, 1:20, 1:25, 1:29, 1:36 and 1:41. It spent 45 seconds waiting. SteadyTube played for 90 seconds without a reload or a stall." src="docs/playback-comparison.svg" />
+</picture>
+
+After 1 minute and 46 seconds, FreeTube was 58 seconds into the video and still waiting for playback to resume.
+
+[See the results for each video](docs/compare-freetube.md#december-2026-results) · [Try it on your connection](docs/compare-freetube.md#quick-start)
+
+</details>
 
 ## How It Works
 
@@ -243,6 +261,10 @@ Run checks:
 bun run typecheck
 bun test
 ```
+
+To compare FreeTube and SteadyTube on the same videos, run
+`bun run compare --help`. The [playback comparison guide](docs/compare-freetube.md)
+explains the temporary profiles, timings, and optional RSS check.
 
 </details>
 
