@@ -25,16 +25,16 @@ SteadyTube is a tiny background helper on your computer that keeps **FreeTube** 
 <details>
 <summary><strong>Is SteadyTube still needed after the 0.26.1 fix?</strong></summary>
 
-**On my connection, yes.** Across four videos on December 12, 2026, FreeTube reloaded 46 times and stalled for a total of 3 minutes and 4 seconds. SteadyTube played 90 seconds of each video without a stall or reload.
+**On my connection, yes.** Across four videos on December 12, 2026, FreeTube reloaded 46 times. SteadyTube played 90 seconds of each video without a stall or reload.
 
 I replayed *Big Buck Bunny* to time each pause from the start of playback.
 
 <picture>
   <source media="(max-width: 620px)" srcset="docs/playback-comparison-compact.svg" />
-  <img alt="In a separate 4K test of Big Buck Bunny, FreeTube reloaded at 0:36, 0:50, 1:03, 1:12, 1:23, 1:30, 1:35 and 1:41. It spent 48.6 seconds waiting. SteadyTube played for 90 seconds without a reload or a stall." src="docs/playback-comparison.svg" />
+  <img alt="In a separate 4K test of Big Buck Bunny, FreeTube reloaded at 0:35, 0:47, 1:00, 1:08, 1:14, 1:20, 1:25, 1:29, 1:36 and 1:41. It spent 45 seconds waiting. SteadyTube played for 90 seconds without a reload or a stall." src="docs/playback-comparison.svg" />
 </picture>
 
-After 1 minute and 43 seconds, FreeTube was 58 seconds into the video and still waiting for playback to resume.
+After 1 minute and 46 seconds, FreeTube was 58 seconds into the video and still waiting for playback to resume.
 
 [See the results for each video](docs/compare-freetube.md#december-2026-results) · [Try it on your connection](docs/compare-freetube.md#quick-start)
 

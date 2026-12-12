@@ -41,7 +41,7 @@ bun run compare --rounds 2 --seconds 120 --quality 2160 --seek 300 --json aqz-KE
 | `sabrReloads`, `media403s` | FreeTube SABR reload notifications and HTTP 403 responses the player saw on media requests. SteadyTube may recover an upstream failure before it reaches the player. |
 | `timeline` | The initial playback window in the JSON output. The clock starts when the video first advances and ends before the seek or when the test stops. |
 
-Use `timeline.durationMs` for elapsed time, including stalls. Each entry in `timeline.stalls` gives the start (`atMs`) and length (`durationMs`) of a pause in milliseconds. If a pause is still in progress when the test stops, its duration covers only the time observed.
+Use `timeline.durationMs` for elapsed time, including stalls. Each entry in `timeline.stalls` gives the start (`atMs`) and length (`durationMs`) of a pause in milliseconds. The runner counts from the last observed progress through the last sample without progress. A pause still in progress at the end of the test may last longer.
 
 Each entry in `timeline.reloads` gives the time FreeTube displayed a reload notice (`atMs`) and the last observed position in the video (`positionSec`). A single pause can include several reloads, and a pause can also happen without a reload.
 
@@ -60,13 +60,13 @@ On December 12, I compared FreeTube 0.26.1 and SteadyTube 2026.12.1 on one Mac a
 | [Vectors](https://www.youtube.com/watch?v=fNk_zzaMoSs) | 1080p · 30 fps | 50.1 s | 8 | Passed |
 | [Sintel](https://www.youtube.com/watch?v=eRsGyueVLvQ) | 872p · 24 fps | 59.9 s | 20 | Passed |
 
-The runner stopped each FreeTube trial after 45 seconds of accumulated delay. The table shows the last position in the video. Repeated reloads sometimes replayed the same section. Across the four trials, FreeTube reloaded 46 times and stalled 47 times for a total of 3 minutes and 4 seconds. SteadyTube completed 90 seconds of playback, a seek and a resume on all four videos without stalls or reloads. Neither setup returned a media HTTP 403 error to the player.
+The runner stopped each FreeTube trial after 45 seconds of accumulated delay. The table shows the last position in the video. Repeated reloads sometimes replayed the same section. SteadyTube completed 90 seconds of playback, a seek and a resume on all four videos without stalls or reloads. Neither setup returned a media HTTP 403 error to the player.
 
 ### Playback timeline
 
-The [README timeline](../README.md#real-world-results-from-my-own-usage) comes from a separate run of *Big Buck Bunny* on December 12. The original four tests recorded totals only. Both runs for the timeline used hidden windows at 2160p and 60 fps.
+The original four tests counted reloads but could overestimate waiting time when a sample arrived late. For the [README timeline](../README.md#real-world-results-from-my-own-usage), I repeated *Big Buck Bunny* on December 12 with the corrected timer. Both runs used hidden windows at 2160p and 60 fps.
 
-The clock shows elapsed time from the start of playback. The triangles mark reload notices. The orange intervals show how long playback stopped. FreeTube spent 48.6 seconds waiting across nine pauses. The last pause included two reloads and lasted at least 7.8 seconds. When the test stopped after 1 minute and 43 seconds, FreeTube was 58 seconds into the video. SteadyTube reached 90 seconds without a pause.
+The clock shows elapsed time from the start of playback. The triangles mark reload notices. The orange intervals show how long playback stopped. FreeTube reloaded 10 times and spent 45 seconds waiting across nine pauses. The last pause included two reloads and lasted at least 9.6 seconds. When the test stopped after 1 minute and 46 seconds, FreeTube was 58 seconds into the video. SteadyTube reached 90 seconds without a pause.
 
 ```sh
 bun run compare --json aqz-KE-bpKQ
