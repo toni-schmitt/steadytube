@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { EphemeralStore } from "../src/cache/ephemeral-store.ts";
 import { noopLogger } from "../src/logger.ts";
 import type { ResolvedVideoRecord, StreamTargetRemote, VideoResolver } from "../src/media/video-resolver.ts";
+import * as abort from "../src/net/abort.ts";
 import type { FetchLike } from "../src/net/ipv4-fetch.ts";
 import { VideoPlaybackRoute } from "../src/routes/videoplayback.ts";
 import { makeTestConfig } from "./helpers/app.ts";
@@ -45,6 +46,143 @@ function partial(start: number, end: number, body: BodyInit, total = TOTAL) {
     headers: { "Content-Range": `bytes ${start}-${end}/${total}`, "Content-Length": String(end - start + 1) },
   });
 }
+
+// Three adjacent 4K60 VP9 segments at 39:31–39:47. The last append exhausted
+// Shaka's quota retries even when every upstream request succeeded.
+const VIDEO_SIZE = 7_605_531_094;
+const FIRST = 7_073_544_826;
+const SECOND = 7_131_650_064;
+const PEAK = 7_188_226_425;
+const AFTER_PEAK = 7_257_892_906;
+
+function videoFixture(onPart?: () => void) {
+  const bytes = new Uint8Array(PART);
+  const fx = fixture(async (_, init) => {
+    onPart?.();
+    const range = new Headers(init?.headers).get("range")!;
+    const [, a, b] = /^bytes=(\d+)-(\d+)$/.exec(range)!;
+    const start = Number(a), end = Number(b);
+    return partial(start, end, new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, end - start + 1));
+        controller.close();
+      },
+    }), VIDEO_SIZE);
+  }, VIDEO_SIZE);
+  fx.config.playback.streamStallTimeoutMs = 15_000;
+  fx.target.dashRanges = { init: "0-219", index: "220-8923" };
+  const read = async (start: number, next: number) => {
+    const res = await fx.get(`bytes=${start}-${next - 1}`);
+    expect(res.status).toBe(206);
+    expect(res.headers.get("content-range")).toBe(`bytes ${start}-${next - 1}/${VIDEO_SIZE}`);
+    const reader = res.body!.getReader();
+    let received = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+    }
+    expect(received).toBe(next - start);
+  };
+  return { ...fx, read };
+}
+
+test("paces the 69.7 MB append across its nine parts and credits time already spent fetching", async () => {
+  let now = 0;
+  let fetchMs = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  const waits = spyOn(abort, "sleepWithAbort").mockImplementation(async (ms) => { now += ms; });
+  try {
+    const { read, target, config } = videoFixture(() => { now += fetchMs; });
+    await read(FIRST, SECOND);
+    now += 5_300;
+    await read(SECOND, PEAK);
+    expect(waits).not.toHaveBeenCalled();
+    now += 5_300;
+    const started = now;
+    fetchMs = 100;
+    await read(PEAK, AFTER_PEAK);
+    expect(waits).toHaveBeenCalledTimes(9);
+    expect(waits.mock.calls.every(([ms]) => ms > 0 && ms < 1_000)).toBe(true);
+    expect(now - started).toBeCloseTo(5_800);
+    expect(target.stale).toBeFalsy();
+
+    for (const [timeout, cap] of [[15_000, 7_000], [2_000, 1_000]] as const) {
+      config.playback.streamStallTimeoutMs = timeout;
+      fetchMs = 0;
+      await read(FIRST, SECOND);
+      await read(SECOND, PEAK);
+      now += 10_000;
+      const before = now;
+      await read(PEAK, AFTER_PEAK);
+      expect(now - before).toBeCloseTo(cap);
+    }
+
+    waits.mockClear();
+    config.playback.streamStallTimeoutMs = 15_000;
+    fetchMs = 1_000;
+    await read(FIRST, SECOND);
+    await read(SECOND, PEAK);
+    await read(PEAK, AFTER_PEAK);
+    expect(waits).not.toHaveBeenCalled();
+  } finally {
+    waits.mockRestore();
+    clock.mockRestore();
+  }
+});
+
+test("a seek, a different target, an idle gap and audio do not inherit video pacing", async () => {
+  let now = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  const waits = spyOn(abort, "sleepWithAbort").mockResolvedValue(undefined);
+  try {
+    const { read, target } = videoFixture();
+    await read(FIRST, SECOND);
+    await read(SECOND, PEAK);
+    await videoFixture().read(PEAK, AFTER_PEAK);
+    await read(PEAK + 1, AFTER_PEAK);
+    await read(FIRST, SECOND);
+    await read(SECOND, PEAK);
+    now += 31_000;
+    await read(PEAK, AFTER_PEAK);
+    target.mimeType = "audio/webm";
+    await read(FIRST, SECOND);
+    await read(SECOND, PEAK);
+    await read(PEAK, AFTER_PEAK);
+    expect(waits).not.toHaveBeenCalled();
+  } finally {
+    waits.mockRestore();
+    clock.mockRestore();
+  }
+});
+
+test("cancelling while paced aborts the wait without starting another part or marking the target stale", async () => {
+  let calls = 0;
+  const { get, read, target, warnings } = videoFixture(() => { calls++; });
+  await read(FIRST, SECOND);
+  await read(SECOND, PEAK);
+  const before = calls;
+  const waiting = Promise.withResolvers<AbortSignal>();
+  const sleep = abort.sleepWithAbort;
+  const waits = spyOn(abort, "sleepWithAbort").mockImplementation((ms, signal) => {
+    waiting.resolve(signal!);
+    return sleep(ms, signal);
+  });
+  try {
+    const res = await get(`bytes=${PEAK}-${AFTER_PEAK - 1}`);
+    const reader = res.body!.getReader();
+    const first = reader.read();
+    const signal = await Promise.race([waiting.promise, first.then(() => null)]);
+    await reader.cancel();
+    expect(signal?.aborted).toBe(true);
+    expect((await first).done).toBe(true);
+    expect(calls).toBe(before + 1);
+    expect(target.stale).toBeFalsy();
+    expect(warnings).toBeEmpty();
+  } finally {
+    waits.mockRestore();
+  }
+});
 
 test("the 42.85 MB segment streams as one 206 from six contiguous bounded requests", async () => {
   const requests: string[] = [];

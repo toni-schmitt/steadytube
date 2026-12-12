@@ -1,8 +1,9 @@
-import { parseByteRangeSpec, parseHttpRangeHeader } from "../cache/http-range.ts";
+import { parseByteRangeSpec, parseHttpRangeHeader, type ParsedByteRange } from "../cache/http-range.ts";
 import type { Logger } from "../logger.ts";
 import { MAX_DASH_HEADER_PROBE_BYTES } from "../media/container-probe.ts";
 import { ALLOWED_GOOGLEVIDEO_HOST } from "../media/remote-dash-probe.ts";
 import { parseRangeBounds, type StreamTargetRemote } from "../media/video-resolver.ts";
+import { sleepWithAbort } from "../net/abort.ts";
 import type { FetchLike } from "../net/ipv4-fetch.ts";
 import {
   getEffectiveOutboundRange,
@@ -23,6 +24,56 @@ export interface PlaybackUpstreamDeps {
 // Large single ranges can trickle past the player's request deadline without ever stalling.
 // Only split explicit start-end ranges when the exact stream size is known.
 const PART_BYTES = 8 * 1024 * 1024;
+
+// Shaka appends a complete segment to Chromium's video SourceBuffer at once. Three
+// consecutive 4K segments can exceed its ~150 MiB budget even after splitting the
+// upstream requests. Give playback time to evict older frames before the next append.
+const VIDEO_BUFFER_BYTES = 150 * 1024 * 1024;
+// In FreeTube 0.26, Shaka can reduce its 180 s buffering goal to 4% (7.2 s).
+const MAX_PACING_MS = 7_000;
+
+interface VideoRange {
+  start: number;
+  end: number;
+  pairStart: number;
+  startedAt: number;
+  paceMs: number;
+  completedAt?: number;
+}
+
+// Keep only offsets and times, scoped to the cached representation. A seek, an
+// unfinished response or an idle gap breaks the run of adjacent large segments.
+const lastVideoRange = new WeakMap<StreamTargetRemote, VideoRange>();
+
+function beginVideoRange(
+  target: StreamTargetRemote,
+  segment: ParsedByteRange | null,
+  stallTimeoutMs: number,
+): VideoRange | undefined {
+  if (!target.dashRanges || !target.mimeType.startsWith("video/")) return;
+  if (!segment) {
+    lastVideoRange.delete(target);
+    return;
+  }
+  const { start, end } = segment;
+  const startedAt = performance.now();
+  const previous = lastVideoRange.get(target);
+  const current: VideoRange = { start, end, pairStart: start, startedAt, paceMs: 0 };
+  lastVideoRange.set(target, current);
+  if (
+    previous?.completedAt === undefined ||
+    previous.end + 1 !== start ||
+    startedAt - previous.completedAt >= 30_000
+  ) return current;
+
+  current.pairStart = previous.start;
+  if (end - previous.pairStart + 1 > VIDEO_BUFFER_BYTES && end - start + 1 > VIDEO_BUFFER_BYTES / 3) {
+    // Follow the player's request cadence (including its half-second polling
+    // interval), without adding a full delay during startup or after a seek.
+    current.paceMs = Math.min(MAX_PACING_MS, startedAt - previous.startedAt + 500, stallTimeoutMs / 2);
+  }
+  return current;
+}
 
 function largeSegment(range: string | null, total: number) {
   if (!range || !Number.isSafeInteger(total) || total <= PART_BYTES) return null;
@@ -58,6 +109,7 @@ export async function fetchUpstreamSegment(
   };
 
   const segment = largeSegment(outboundRange, expectedTotal);
+  const video = beginVideoRange(target, segment, deps.streamStallTimeoutMs);
   const firstRange = segment ? `bytes=${segment.start}-${segment.start + PART_BYTES - 1}` : outboundRange;
   const res = await fetchRange(firstRange, req.signal);
   const validation = validateUpstreamSegmentResponse(firstRange, res, expectedTotal);
@@ -70,7 +122,7 @@ export async function fetchUpstreamSegment(
   const headers = new Headers(res.headers);
   headers.set("Content-Range", `bytes ${start}-${end}/${expectedTotal}`);
   headers.set("Content-Length", String(end - start + 1));
-  const body = joinSegmentParts(res.body, start, end, expectedTotal, req.signal, fetchRange, deps.logger);
+  const body = joinSegmentParts(res.body, start, end, expectedTotal, req.signal, fetchRange, deps.logger, video);
   return {
     res: new Response(body, { status: 206, headers }),
     validation: { ok: true, expectedBodyBytes: end - start + 1 },
@@ -87,6 +139,7 @@ function joinSegmentParts(
   client: AbortSignal,
   fetchRange: (range: string, signal: AbortSignal) => Promise<Response>,
   logger: Logger,
+  video?: VideoRange,
 ): ReadableStream<Uint8Array> {
   const stop = new AbortController();
   const signal = AbortSignal.any([client, stop.signal]);
@@ -131,11 +184,20 @@ function joinSegmentParts(
             void reader.cancel().catch(() => {});
             throw partFailure("Upstream range exceeded its declared length", 206);
           }
+          // Credit time spent fetching. Pace the final byte too, since Shaka
+          // can append as soon as it receives the declared Content-Length.
+          if (video?.paceMs && cursor === partEnd + 1) {
+            const due = video.startedAt + video.paceMs * (cursor - start) / (end - start + 1);
+            const wait = due - performance.now();
+            if (wait > 0) await sleepWithAbort(wait, signal);
+            signal.throwIfAborted();
+          }
           controller.enqueue(value);
           return;
         }
         if (cursor !== partEnd + 1) throw partFailure("Upstream range truncated", 206);
         if (cursor > end) {
+          if (video) video.completedAt = performance.now();
           controller.close();
           return;
         }
