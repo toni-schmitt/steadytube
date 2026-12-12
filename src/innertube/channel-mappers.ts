@@ -156,8 +156,8 @@ function pageHeaderSubscriberCount(text: any): number {
   if (value.startsWith("@")) return 0;
   if (/\bsubscribers?\b/i.test(value)) return parseCompactNumber(value);
 
-  // In icon-only headers youtubei.js joins the counts ("46.9M1.7K"). The video
-  // icon's position still marks where the subscriber count ends.
+  // YouTube sends both counts as one string in icon-only headers ("46.9M1.7K").
+  // The video icon's position marks where the subscriber count ends.
   if (!Array.isArray(text?.runs)) return 0;
   for (const run of text.runs) {
     const attachment = run?.attachment;
