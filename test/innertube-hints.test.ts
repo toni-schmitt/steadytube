@@ -61,6 +61,179 @@ describe("InnerTube hints", () => {
     ]);
   });
 
+  test("hints include RFC 3339 published dates, live flags, and premiere timestamps on recommended videos", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const client = {
+      async getInfo() {
+        return {
+          ...INFO_WITHOUT_FORMATS,
+          watch_next_feed: [
+            // Self video should be filtered out
+            {
+              type: "CompactVideo",
+              id: "abc123XYZ99",
+              title: { text: "Current Video" },
+              author: { name: "Self", id: "UCself000000000000000000" },
+              duration: { seconds: 60 },
+              view_count: { text: "100 views" },
+              published: { text: "1 day ago" },
+            },
+            // Recent LockupView uploaded minutes ago
+            {
+              type: "LockupView",
+              content_type: "VIDEO",
+              content_id: "recentMin01",
+              metadata: {
+                title: { text: "Just Uploaded" },
+                metadata: {
+                  metadata_rows: [
+                    { metadata_parts: [{ text: { text: "Fresh Channel", endpoint: { payload: { browseId: "UCfresh00000000000000001" } } } }] },
+                    { metadata_parts: [{ text: { text: "1.2K" } }, { text: { text: "5m ago" } }] },
+                  ],
+                },
+              },
+              content_image: { overlays: [{ badges: [{ text: "8:15" }] }] },
+            },
+            // Older LockupView uploaded days ago
+            {
+              type: "LockupView",
+              content_type: "VIDEO",
+              content_id: "olderDay002",
+              metadata: {
+                title: { text: "Older Video" },
+                metadata: {
+                  metadata_rows: [
+                    { metadata_parts: [{ text: { text: "Archive Channel", endpoint: { payload: { browseId: "UCarch000000000000000002" } } } }] },
+                    { metadata_parts: [{ text: { text: "45K" } }, { text: { text: "3d ago" } }] },
+                  ],
+                },
+              },
+              content_image: { overlays: [{ badges: [{ text: "14:02" }] }] },
+            },
+            // Legacy CompactVideo uploaded weeks ago
+            {
+              type: "CompactVideo",
+              id: "oldestWk003",
+              title: { text: "Oldest Video" },
+              author: { name: "Legacy Channel", id: "UCleg0000000000000000003" },
+              duration: { seconds: 320 },
+              short_view_count: { text: "900K views" },
+              published: { text: "2 weeks ago" },
+            },
+            // Undated LockupView (must omit published instead of emitting "" -> Date.parse("") === NaN)
+            {
+              type: "LockupView",
+              content_type: "VIDEO",
+              content_id: "undated0004",
+              metadata: {
+                title: { text: "Undated Video" },
+                metadata: {
+                  metadata_rows: [
+                    { metadata_parts: [{ text: { text: "No Date Channel" } }] },
+                    { metadata_parts: [{ text: { text: "200 views" } }] },
+                  ],
+                },
+              },
+              content_image: { overlays: [{ badges: [{ text: "3:10" }] }] },
+            },
+            // Active livestream (must mark liveNow and omit published)
+            {
+              type: "LockupView",
+              content_type: "VIDEO",
+              content_id: "liveRec0005",
+              metadata: {
+                title: { text: "Live Broadcast" },
+                metadata: {
+                  metadata_rows: [
+                    { metadata_parts: [{ text: { text: "Live Channel" } }] },
+                    { metadata_parts: [{ text: { text: "12K watching" } }], badges: [{ text: "LIVE", style: "BADGE_LIVE" }] },
+                  ],
+                },
+              },
+              content_image: { overlays: [{ badges: [{ text: "LIVE", style: "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE" }] }] },
+            },
+            // Upcoming premiere
+            {
+              type: "LockupView",
+              content_type: "VIDEO",
+              content_id: "premRec0006",
+              metadata: {
+                title: { text: "Upcoming Premiere" },
+                metadata: {
+                  metadata_rows: [
+                    { metadata_parts: [{ text: { text: "Premiere Channel" } }] },
+                    { metadata_parts: [{ text: { text: "450 waiting" } }] },
+                    { metadata_parts: [{ text: { text: "Premieres Dec 20, 2026, 3:00 PM" } }] },
+                  ],
+                },
+              },
+              content_image: { overlays: [{ badges: [{ text: "UPCOMING" }] }] },
+            },
+          ],
+        };
+      },
+    };
+
+    const hints = await fetchInnertubeHints("abc123XYZ99", ORIGIN, hintsDeps(client));
+    expect(hints.recommendedVideos.map((v) => v.videoId)).toEqual([
+      "recentMin01",
+      "olderDay002",
+      "oldestWk003",
+      "undated0004",
+      "liveRec0005",
+      "premRec0006",
+    ]);
+
+    const recs = hints.recommendedVideos as Array<Record<string, any>>;
+    const recent = recs[0]!;
+    const older = recs[1]!;
+    const oldest = recs[2]!;
+    const undated = recs[3]!;
+    const live = recs[4]!;
+    const premiere = recs[5]!;
+    const rfc3339UtcRe = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+    for (const [video, expectedText, expectedAgeSec] of [
+      [recent, "5m ago", 5 * 60],
+      [older, "3d ago", 3 * 86400],
+      [oldest, "2 weeks ago", 14 * 86400],
+    ] as const) {
+      expect(typeof video.published).toBe("string");
+      expect(video.published).toMatch(rfc3339UtcRe);
+      expect(video.publishedText).toBe(expectedText);
+      expect(video.liveNow).toBe(false);
+      expect(video.isUpcoming).toBe(false);
+      expect("premiereTimestamp" in video).toBe(false);
+      const parsedSec = Math.floor(Date.parse(video.published) / 1000);
+      expect(nowSec - parsedSec).toBeGreaterThanOrEqual(expectedAgeSec - 5);
+      expect(nowSec - parsedSec).toBeLessThanOrEqual(expectedAgeSec + 10);
+    }
+
+    // FreeTube parses recommendedVideos[].published with Date.parse() into ms and sorts oldest first
+    const sortedOldestFirst = [recent, oldest, older]
+      .map((v) => ({ videoId: v.videoId, published: Date.parse(v.published) }))
+      .sort((a, b) => a.published - b.published)
+      .map((v) => v.videoId);
+    expect(sortedOldestFirst).toEqual(["oldestWk003", "olderDay002", "recentMin01"]);
+
+    expect("published" in undated).toBe(false);
+    expect(undated.publishedText).toBe("");
+    expect(undated.liveNow).toBe(false);
+    expect(undated.isUpcoming).toBe(false);
+
+    expect("published" in live).toBe(false);
+    expect("premiereTimestamp" in live).toBe(false);
+    expect(live.liveNow).toBe(true);
+    expect(live.isUpcoming).toBe(false);
+
+    const expectedPremiereSec = Math.floor(Date.UTC(2026, 11, 20, 15, 0, 0) / 1000);
+    expect(premiere.liveNow).toBe(false);
+    expect(premiere.isUpcoming).toBe(true);
+    expect(premiere.premiereTimestamp).toBe(expectedPremiereSec);
+    expect(premiere.published).toBe("2026-12-20T15:00:00Z");
+    expect(premiere.publishedText).toBe("Premieres Dec 20, 2026, 3:00 PM");
+  });
+
   test.each(["getInfo", "getBasicInfo"] as const)(
     "a %s request that times out keeps the hints permit until it settles",
     async (slowCall) => {
