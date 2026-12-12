@@ -167,9 +167,18 @@ function mapStandardVideoNode(
   const publishedText = textOf(node.published) || textOf(node.published_time) || "";
   const description = textOf(node.description_snippet) || textOf(node.snippets?.[0]?.text) || "";
 
+  const scheduledText = /^(?:Scheduled\s+for|Premieres)\s+.+$/i.test(publishedText.trim())
+    ? publishedText
+    : "";
+  const isPremiereBadge =
+    Boolean(node.is_premiere) ||
+    (Array.isArray(node.badges) &&
+      node.badges.some((b: any) => String(b?.style || "").toUpperCase() === "PREMIERE"));
   const upcomingTimestamp = Boolean(node.is_upcoming)
-    ? parseScheduledTimeToUnixSec(node.upcoming ?? publishedText)
-    : null;
+    ? parseScheduledTimeToUnixSec(node.upcoming ?? scheduledText)
+    : isPremiereBadge && scheduledText
+      ? parseScheduledTimeToUnixSec(scheduledText)
+      : null;
   // youtubei.js's `is_live` getters are not usable here: Video.is_live is true whenever the card has
   // no time-status overlay (plain and upcoming videos included), and GridVideo has no getter at all.
   const isLive =

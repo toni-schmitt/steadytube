@@ -284,6 +284,79 @@ describe("InnerTube hints", () => {
     expect(lockupRec.publishedText).toBe("Premieres soon");
   });
 
+  test("hints parse scheduled premiere CompactVideo cards while giving live status precedence", async () => {
+    const scheduledCompact = Parser.parseItem({
+      compactVideoRenderer: {
+        videoId: "premCmp0001",
+        title: { simpleText: "Compact Scheduled Premiere" },
+        thumbnail: { thumbnails: [{ url: "https://i.ytimg.com/vi/premCmp0001/hqdefault.jpg", width: 480, height: 360 }] },
+        longBylineText: { runs: [{ text: "Premiere Creator", navigationEndpoint: { browseEndpoint: { browseId: "UCprem000000000000000001" } } }] },
+        shortBylineText: { runs: [{ text: "Premiere Creator" }] },
+        publishedTimeText: { simpleText: "Premieres Dec 20, 2026, 3:00 PM" },
+        badges: [{ metadataBadgeRenderer: { style: "PREMIERE", label: "PREMIERE" } }],
+      },
+    });
+    const livePremiereCompact = Parser.parseItem({
+      compactVideoRenderer: {
+        videoId: "liveCmp0002",
+        title: { simpleText: "Compact Live Premiere" },
+        thumbnail: { thumbnails: [{ url: "https://i.ytimg.com/vi/liveCmp0002/hqdefault.jpg", width: 480, height: 360 }] },
+        longBylineText: { runs: [{ text: "Premiere Creator" }] },
+        shortBylineText: { runs: [{ text: "Premiere Creator" }] },
+        publishedTimeText: { simpleText: "Premieres Dec 20, 2026, 3:00 PM" },
+        badges: [
+          { metadataBadgeRenderer: { style: "PREMIERE", label: "PREMIERE" } },
+          { metadataBadgeRenderer: { style: "BADGE_STYLE_TYPE_LIVE_NOW", label: "LIVE" } },
+        ],
+      },
+    });
+    const pastPremiereCompact = Parser.parseItem({
+      compactVideoRenderer: {
+        videoId: "pastCmp0003",
+        title: { simpleText: "Compact Past Premiere" },
+        thumbnail: { thumbnails: [{ url: "https://i.ytimg.com/vi/pastCmp0003/hqdefault.jpg", width: 480, height: 360 }] },
+        longBylineText: { runs: [{ text: "Premiere Creator" }] },
+        shortBylineText: { runs: [{ text: "Premiere Creator" }] },
+        publishedTimeText: { simpleText: "Premiered 15 Aug 2025" },
+        badges: [{ metadataBadgeRenderer: { style: "PREMIERE", label: "PREMIERE" } }],
+      },
+    });
+    const client = {
+      async getInfo() {
+        return {
+          ...INFO_WITHOUT_FORMATS,
+          watch_next_feed: [scheduledCompact, livePremiereCompact, pastPremiereCompact],
+        };
+      },
+    };
+
+    const hints = await fetchInnertubeHints("abc123XYZ99", ORIGIN, hintsDeps(client));
+    expect(hints.recommendedVideos.map((v) => v.videoId)).toEqual([
+      "premCmp0001",
+      "liveCmp0002",
+      "pastCmp0003",
+    ]);
+
+    const scheduled = hints.recommendedVideos[0]!;
+    expect(scheduled.isUpcoming).toBe(true);
+    expect(scheduled.liveNow).toBe(false);
+    expect(scheduled.premiereTimestamp).toBe(Math.floor(Date.UTC(2026, 11, 20, 15, 0, 0) / 1000));
+    expect(scheduled.published).toBe("2026-12-20T15:00:00Z");
+
+    const live = hints.recommendedVideos[1]!;
+    expect(live.liveNow).toBe(true);
+    expect(live.isUpcoming).toBe(false);
+    expect("premiereTimestamp" in live).toBe(false);
+    expect("published" in live).toBe(false);
+
+    const past = hints.recommendedVideos[2]!;
+    expect(past.liveNow).toBe(false);
+    expect(past.isUpcoming).toBe(false);
+    expect("premiereTimestamp" in past).toBe(false);
+    expect(typeof past.published).toBe("string");
+    expect(Date.parse(past.published as string)).toBe(Date.parse("15 Aug 2025"));
+  });
+
   test.each(["getInfo", "getBasicInfo"] as const)(
     "a %s request that times out keeps the hints permit until it settles",
     async (slowCall) => {
