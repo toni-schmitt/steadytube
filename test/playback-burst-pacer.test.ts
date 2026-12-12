@@ -85,6 +85,21 @@ test("seeking back into a recent burst follows the new playhead instead of retry
   expect(planBurst(pacer)).toEqual([0, 0, 0, 5_300, 0]);
 });
 
+test("jumping away and back into the middle of a burst starts a fresh refill", () => {
+  const clock = makeVirtualClock();
+  const pacer = new VideoBurstPacer(clock.now);
+  warmUp(pacer, BURST[0]!);
+  const plan = (i: number) => {
+    const { targetDurationMs } = pacer.planSegment(TRACK, BURST[i]!, BURST[i + 1]! - 1);
+    clock.advance(Math.max(500, targetDurationMs));
+    return targetDurationMs;
+  };
+  expect([0, 1, 2, 3].map(plan)).toEqual([0, 0, SOFT_PACE_MS, HARD_PACE_MS]);
+  pacer.planSegment(TRACK, 100 * MIB, 120 * MIB - 1);
+  clock.advance(20_000);
+  expect([1, 2, 3, 4].map(plan)).toEqual([0, 0, 4_800, 0]);
+});
+
 test("time already spent refilling after a seek reduces the target, down to zero", () => {
   for (const elapsed of [3_700, 6_000]) {
     const clock = makeVirtualClock();

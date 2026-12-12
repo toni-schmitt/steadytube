@@ -60,8 +60,13 @@ export class VideoBurstPacer {
     // forward step can also look like a retry on an older playhead.
     let chain: SegmentChain | undefined;
     for (const [i, candidate] of chains.entries()) {
-      const gap = start - candidate.segments.at(-1)!.end - 1;
-      const retry = candidate.segments.find(s => s.start === start && s.end === end);
+      const last = candidate.segments.at(-1)!;
+      const gap = start - last.end - 1;
+      // FreeTube can prefetch the next range while a paced one is still
+      // in flight. Once its deadline passes, revisiting an older range is a seek.
+      const retry = candidate.segments.find(s =>
+        s.start === start && s.end === end &&
+        ((i === 0 && s === last) || startedAt < s.startedAt + s.plan.targetDurationMs));
       if (!retry && (gap < 0 || gap > CONTIGUOUS_GAP_TOLERANCE_BYTES)) continue;
       chains.splice(i, 1);
       chains.unshift(candidate);
