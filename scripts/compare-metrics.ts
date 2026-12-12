@@ -28,6 +28,7 @@ export class PlaybackWindow {
   }
 
   sample(ms: number, position: number | null, frames = 0, reloadTimes: number[] = []) {
+    if (this.latencyMs === null && ms >= 60_000) return { stalledMs: 0, timedOut: true };
     const delta = position !== null && this.lastPosition !== null ? position - this.lastPosition : 0;
     const interval = ms - this.lastSampleMs;
     const advancing = delta > 0 && delta <= interval / 1000 + 0.25;
@@ -63,7 +64,7 @@ export class PlaybackWindow {
     this.lastFrames = frames;
     return {
       stalledMs,
-      timedOut: this.latencyMs === null ? ms >= 60_000 : ms - this.latencyMs - 1000 * this.played >= 45_000,
+      timedOut: this.latencyMs !== null && ms - this.latencyMs - 1000 * this.played >= 45_000,
     };
   }
 }

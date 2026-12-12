@@ -161,6 +161,10 @@ describe("FreeTube comparison", () => {
 
   test("times out both a missing player and a player that stops after startup", () => {
     expect(new PlaybackWindow().sample(60_000, null).timedOut).toBe(true);
+    const late = new PlaybackWindow();
+    late.sample(59_950, 0);
+    expect(late.sample(60_050, 0.1).timedOut).toBe(true);
+    expect(late.latencyMs).toBeNull();
     const timer = new PlaybackWindow();
     timer.sample(1000, 0);
     timer.sample(1100, 0.1);
