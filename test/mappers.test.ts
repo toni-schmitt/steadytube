@@ -187,6 +187,35 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
     expect(unverified.tags).toEqual([]);
   });
 
+  test.each([
+    ["46.9M1.7K", 5, "YTICON_OUTLINE_VIDEO_S24", 46_900_000],
+    ["12345", 3, "YTICON_OUTLINE_VIDEO_S24", 123],
+    ["12345", 3, "CHECK_CIRCLE_FILLED", 0],
+  ])("reads the subscriber count in %s with an icon at offset %i (%s)", (content, startIndex, icon, expected) => {
+    const source = { customImageSource: { youtubeIconSource: { clientResource: { icon } } } };
+    const text = {
+      content,
+      attachmentRuns: [{
+        startIndex,
+        length: 0,
+        element: { type: { imageType: { image: { sources: [source] } } } },
+      }],
+    };
+    const header = new YTNodes.PageHeader({
+      content: {
+        pageHeaderViewModel: {
+          metadata: {
+            contentMetadataViewModel: {
+              metadataRows: [{ metadataParts: [{ text: { content: "@subscribers-42" } }, { text }] }],
+            },
+          },
+        },
+      },
+    });
+
+    expect(mapChannelHeaderAndMeta({ header }, "UCfallback", "http://127.0.0.1:8787").subCount).toBe(expected);
+  });
+
   test("helper parsers handle compact counts, durations, relative times, and HTML escaping", () => {
     expect(parseCompactNumber("1.25M subscribers")).toBe(1_250_000);
     expect(parseCompactNumber("45,678 views")).toBe(45_678);
