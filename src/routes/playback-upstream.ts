@@ -38,41 +38,41 @@ interface VideoRange {
   pairStart: number;
   startedAt: number;
   paceMs: number;
-  completedAt?: number;
+  completedAt: number;
 }
 
-// Keep only offsets and times, scoped to the cached representation. A seek, an
-// unfinished response or an idle gap breaks the run of adjacent large segments.
+// Only completed large ranges advance the window. An init/index probe or a
+// failed attempt must not displace the segment immediately before a retry.
 const lastVideoRange = new WeakMap<StreamTargetRemote, VideoRange>();
 
 function beginVideoRange(
   target: StreamTargetRemote,
   segment: ParsedByteRange | null,
   stallTimeoutMs: number,
-): VideoRange | undefined {
-  if (!target.dashRanges || !target.mimeType.startsWith("video/")) return;
-  if (!segment) {
-    lastVideoRange.delete(target);
-    return;
-  }
+) {
+  if (!segment || !target.dashRanges || !target.mimeType.startsWith("video/")) return;
   const { start, end } = segment;
   const startedAt = performance.now();
   const previous = lastVideoRange.get(target);
-  const current: VideoRange = { start, end, pairStart: start, startedAt, paceMs: 0 };
-  lastVideoRange.set(target, current);
-  if (
-    previous?.completedAt === undefined ||
-    previous.end + 1 !== start ||
-    startedAt - previous.completedAt >= 30_000
-  ) return current;
-
-  current.pairStart = previous.start;
-  if (end - previous.pairStart + 1 > VIDEO_BUFFER_BYTES && end - start + 1 > VIDEO_BUFFER_BYTES / 3) {
-    // Follow the player's request cadence (including its half-second polling
-    // interval), without adding a full delay during startup or after a seek.
-    current.paceMs = Math.min(MAX_PACING_MS, startedAt - previous.startedAt + 500, stallTimeoutMs / 2);
+  let pairStart = start;
+  let paceMs = 0;
+  if (previous && startedAt - previous.completedAt < 30_000) {
+    if (previous.start === start && previous.end === end) {
+      pairStart = previous.pairStart;
+      paceMs = previous.paceMs;
+    } else if (previous.end + 1 === start) {
+      pairStart = previous.start;
+      if (end - previous.pairStart + 1 > VIDEO_BUFFER_BYTES && end - start + 1 > VIDEO_BUFFER_BYTES / 3) {
+        paceMs = Math.min(MAX_PACING_MS, startedAt - previous.startedAt + 500, stallTimeoutMs / 2);
+      }
+    }
   }
-  return current;
+  return {
+    startedAt, paceMs,
+    complete() {
+      lastVideoRange.set(target, { start, end, pairStart, startedAt, paceMs, completedAt: performance.now() });
+    },
+  };
 }
 
 function largeSegment(range: string | null, total: number) {
@@ -139,7 +139,7 @@ function joinSegmentParts(
   client: AbortSignal,
   fetchRange: (range: string, signal: AbortSignal) => Promise<Response>,
   logger: Logger,
-  video?: VideoRange,
+  video?: ReturnType<typeof beginVideoRange>,
 ): ReadableStream<Uint8Array> {
   const stop = new AbortController();
   const signal = AbortSignal.any([client, stop.signal]);
@@ -197,7 +197,7 @@ function joinSegmentParts(
         }
         if (cursor !== partEnd + 1) throw partFailure("Upstream range truncated", 206);
         if (cursor > end) {
-          if (video) video.completedAt = performance.now();
+          video?.complete();
           controller.close();
           return;
         }

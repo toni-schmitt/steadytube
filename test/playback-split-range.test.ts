@@ -131,6 +131,35 @@ test("paces the 69.7 MB append across its nine parts and credits time already sp
   }
 });
 
+test("retries, an interrupted request and DASH header probes preserve the last completed ranges", async () => {
+  const waits = spyOn(abort, "sleepWithAbort").mockResolvedValue(undefined);
+  try {
+    const { get, read } = videoFixture();
+    await read(FIRST, SECOND);
+    await read(SECOND, PEAK);
+    await read(SECOND, PEAK);
+    expect(waits).not.toHaveBeenCalled();
+    await read(PEAK, AFTER_PEAK);
+    expect(waits).toHaveBeenCalled();
+
+    waits.mockClear();
+    await read(PEAK, AFTER_PEAK);
+    expect(waits).toHaveBeenCalled();
+
+    await read(FIRST, SECOND);
+    await read(SECOND, PEAK);
+    await read(0, 220);
+    await read(220, 8924);
+    const interrupted = await get(`bytes=${PEAK}-${AFTER_PEAK - 1}`);
+    await interrupted.body!.cancel();
+    waits.mockClear();
+    await read(PEAK, AFTER_PEAK);
+    expect(waits).toHaveBeenCalled();
+  } finally {
+    waits.mockRestore();
+  }
+});
+
 test("a seek, a different target, an idle gap and audio do not inherit video pacing", async () => {
   let now = 0;
   const clock = spyOn(performance, "now").mockImplementation(() => now);
