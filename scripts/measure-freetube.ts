@@ -89,10 +89,16 @@ async function playback(page: Page, trial: Trial) {
     // Use the renderer clock for actions, reload notifications and media samples.
     const start = await page.evaluate(({ phase, target, video }) => {
       const time = Math.round(performance.now());
-      if (phase === "seek") document.querySelector<HTMLVideoElement>("video.player")!.currentTime = target;
-      else location.hash = "/watch/" + video;
+      if (phase === "seek") {
+        const player = document.querySelector<HTMLVideoElement>("video.player");
+        if (!player) return null;
+        player.currentTime = target;
+      } else {
+        location.hash = "/watch/" + video;
+      }
       return time;
     }, { phase, target, video: trial.video });
+    if (start === null) return { ...metrics, status: "seek: missing player" };
 
     const priorStalls = metrics.stalls;
     const priorStallMs = metrics.stallMs;
