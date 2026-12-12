@@ -1,8 +1,8 @@
 import type { InvidiousVideoCard } from "./invidious-types.ts";
 import { mapLockupVideoNode } from "./lockup-video-card.ts";
 import {
-  parseRelativeTimeToUnixSec,
   parseScheduledTimeToUnixSec,
+  tryParseRelativeTimeToUnixSec,
 } from "./mapper-dates.ts";
 import {
   buildVideoThumbnails,
@@ -108,7 +108,7 @@ function mapReelItemVideoNode(
     node.published,
     node.published_time,
   );
-  const published = publishedText ? parseRelativeTimeToUnixSec(publishedText) : 0;
+  const published = publishedText ? (tryParseRelativeTimeToUnixSec(publishedText) ?? 0) : 0;
   const a11yLabel = textOf(node.label || node.accessibility?.accessibility_data?.label);
   const lengthSeconds = parseAccessibilityDurationSeconds(a11yLabel);
   return {
@@ -167,9 +167,18 @@ function mapStandardVideoNode(
   const publishedText = textOf(node.published) || textOf(node.published_time) || "";
   const description = textOf(node.description_snippet) || textOf(node.snippets?.[0]?.text) || "";
 
+  const scheduledText = /^(?:Scheduled\s+for|Premieres)\s+.+$/i.test(publishedText.trim())
+    ? publishedText
+    : "";
+  const isPremiereBadge =
+    Boolean(node.is_premiere) ||
+    (Array.isArray(node.badges) &&
+      node.badges.some((b: any) => String(b?.style || "").toUpperCase() === "PREMIERE"));
   const upcomingTimestamp = Boolean(node.is_upcoming)
-    ? parseScheduledTimeToUnixSec(node.upcoming ?? publishedText)
-    : null;
+    ? parseScheduledTimeToUnixSec(node.upcoming ?? scheduledText)
+    : isPremiereBadge && scheduledText
+      ? parseScheduledTimeToUnixSec(scheduledText)
+      : null;
   // youtubei.js's `is_live` getters are not usable here: Video.is_live is true whenever the card has
   // no time-status overlay (plain and upcoming videos included), and GridVideo has no getter at all.
   const isLive =
@@ -189,7 +198,7 @@ function mapStandardVideoNode(
   const published = isUpcoming
     ? upcomingTimestamp!
     : publishedText
-      ? parseRelativeTimeToUnixSec(publishedText)
+      ? (tryParseRelativeTimeToUnixSec(publishedText) ?? 0)
       : 0;
 
   return {

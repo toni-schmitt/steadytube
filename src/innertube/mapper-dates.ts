@@ -18,12 +18,12 @@ function relativeUnitSeconds(unit: string): number {
   return 0;
 }
 
-export function parseRelativeTimeToUnixSec(input: unknown, nowMs = Date.now()): number {
+export function tryParseRelativeTimeToUnixSec(input: unknown, nowMs = Date.now()): number | null {
   if (typeof input === "number" && Number.isFinite(input)) {
     return input > 1e12 ? Math.floor(input / 1000) : Math.floor(input);
   }
   const str = textOf(input).trim();
-  if (!str) return Math.floor(nowMs / 1000);
+  if (!str) return null;
 
   const stripped = str.replace(/^(?:Premiered|Streamed|Joined)\s+(?:live\s+)?(?:on\s+)?/i, "").trim();
   const lower = stripped.toLowerCase();
@@ -43,9 +43,13 @@ export function parseRelativeTimeToUnixSec(input: unknown, nowMs = Date.now()): 
   }
 
   const m = AGO_PATTERN.exec(str);
-  if (!m) return Math.floor(nowMs / 1000);
+  if (!m) return null;
 
   return Math.max(0, Math.floor(nowMs / 1000) - Number(m[1]) * relativeUnitSeconds(m[2]!));
+}
+
+export function parseRelativeTimeToUnixSec(input: unknown, nowMs = Date.now()): number {
+  return tryParseRelativeTimeToUnixSec(input, nowMs) ?? Math.floor(nowMs / 1000);
 }
 
 export function parseScheduledTimeToUnixSec(input: unknown, nowMs = Date.now()): number | null {

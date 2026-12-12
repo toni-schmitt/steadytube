@@ -357,6 +357,13 @@ function applyRangeHints(hints: InnertubeMetaHints, streaming: any): void {
   }
 }
 
+function formatRecommendedPublished(unixSec: number): string | undefined {
+  if (!Number.isFinite(unixSec) || unixSec <= 0) return undefined;
+  const date = new Date(unixSec * 1000);
+  if (Number.isNaN(date.getTime())) return undefined;
+  return date.toISOString().replace(".000Z", "Z");
+}
+
 function applyMetadataAndRecommendedVideos(
   hints: InnertubeMetaHints,
   info: unknown,
@@ -399,6 +406,9 @@ function applyMetadataAndRecommendedVideos(
   for (const item of watchNext.slice(0, 20)) {
     const mapped = mapYoutubeiVideoNode(item, origin);
     if (mapped && mapped.videoId !== videoId) {
+      // Invidious encodes recommendedVideos[].published as an RFC 3339 string (unlike the Unix
+      // seconds used elsewhere), and FreeTube's watch view only converts strings via Date.parse().
+      const published = !mapped.liveNow ? formatRecommendedPublished(mapped.published) : undefined;
       hints.recommendedVideos.push({
         videoId: mapped.videoId,
         title: mapped.title,
@@ -409,6 +419,13 @@ function applyMetadataAndRecommendedVideos(
         lengthSeconds: mapped.lengthSeconds,
         viewCountText: mapped.viewCountText,
         viewCount: mapped.viewCount,
+        ...(published !== undefined ? { published } : {}),
+        publishedText: mapped.publishedText,
+        liveNow: mapped.liveNow,
+        isUpcoming: mapped.isUpcoming,
+        ...(mapped.premiereTimestamp !== undefined
+          ? { premiereTimestamp: mapped.premiereTimestamp }
+          : {}),
       });
     }
   }

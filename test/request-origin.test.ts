@@ -146,6 +146,8 @@ describe("request origin rebinding", () => {
             t.url.startsWith(`${expectedOrigin}/vi/`),
           ),
         ).toBe(true);
+        expect(payload.recommendedVideos[0].published).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+        expect(payload.recommendedVideos[0].publishedText).toBe("2 days ago");
       };
 
       // Concurrent in-flight callers from two origins share ONE upstream extraction yet each gets its own origin

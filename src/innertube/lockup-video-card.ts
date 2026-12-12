@@ -1,8 +1,8 @@
 import type { InvidiousVideoCard } from "./invidious-types.ts";
 import {
   RELATIVE_TIME_UNITS,
-  parseRelativeTimeToUnixSec,
   parseScheduledTimeToUnixSec,
+  tryParseRelativeTimeToUnixSec,
 } from "./mapper-dates.ts";
 import {
   buildVideoThumbnails,
@@ -249,7 +249,7 @@ export function mapLockupVideoNode(
   const published = isUpcoming
     ? scheduledSec!
     : pubText
-      ? parseRelativeTimeToUnixSec(pubText)
+      ? (tryParseRelativeTimeToUnixSec(pubText) ?? 0)
       : 0;
 
   return {
