@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="896" height="240" viewBox="-8 -8 896 240" role="img" aria-labelledby="title" aria-describedby="description" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="14" class="main">
+  <title id="title">Big Buck Bunny in FreeTube 0.26.1 on December 12, 2026</title>
+  <desc id="description">FreeTube reloaded at 0:35, 0:47, 1:00, 1:08, 1:14, 1:20, 1:25, 1:29, 1:36, 1:41 and spent 45 seconds waiting. Its nine pauses lasted 5.0, 7.0, 4.7, 3.0, 3.2, 3.8, 3.9, 4.8 and at least 9.6 seconds. SteadyTube played for 90 seconds without a reload or a pause.</desc>
+  <style>
+    .background { fill: #ffffff; }
+    .main { fill: #1f2328; }
+    .muted { fill: #57606a; }
+    .playing { fill: #1f7a73; }
+    .waiting { fill: #c8553d; }
+    .rule { stroke: #d8dee4; }
+    .guide { stroke: #8c959f; }
+    @media (prefers-color-scheme: dark) {
+      .background { fill: #0d1117; }
+      .main { fill: #e6edf3; }
+      .muted { fill: #adbac7; }
+      .playing { fill: #4db6ac; }
+      .waiting { fill: #e07058; }
+      .rule { stroke: #30363d; }
+      .guide { stroke: #909dab; }
+    }
+  </style>
+  <rect x="-8" y="-8" width="100%" height="100%" rx="6" class="background" />
+  <text x="0" y="16" font-weight="600" font-size="16">Big Buck Bunny<tspan class="muted" font-size="14" font-weight="400">  ·  4K at 60 fps</tspan></text>
+  <g transform="translate(626 16)" font-size="13">
+    <rect x="0" y="-10" width="11" height="11" class="playing" />
+    <text x="18" y="0">Playing</text>
+    <rect x="90" y="-10" width="11" height="11" class="waiting" />
+    <text x="108" y="0">Waiting</text>
+    <path d="M182 0 l5 -10 5 10Z" />
+    <text x="199" y="0">Reload</text>
+  </g>
+  <line x2="880" y1="33" y2="33" class="rule" />
+  <text x="0" y="54" font-size="16" font-weight="600">FreeTube</text>
+  <text x="880" y="54" text-anchor="end"><tspan class="muted">10 reloads  ·  </tspan><tspan font-weight="600">45 s waiting</tspan></text>
+  <rect x="0" y="87" width="880" height="18" class="playing" />
+  <g class="waiting">
+    <rect x="293.6" y="87" width="41.57" height="18"><title>Waited 5.0 s starting at 35.3 s</title></rect>
+    <rect x="393.81" y="87" width="57.76" height="18"><title>Waited 7.0 s starting at 47.4 s</title></rect>
+    <rect x="500.86" y="87" width="38.7" height="18"><title>Waited 4.7 s starting at 60.3 s</title></rect>
+    <rect x="564.97" y="87" width="25.03" height="18"><title>Waited 3.0 s starting at 68.0 s</title></rect>
+    <rect x="613.76" y="87" width="26.36" height="18"><title>Waited 3.2 s starting at 73.9 s</title></rect>
+    <rect x="665.6" y="87" width="31.9" height="18"><title>Waited 3.8 s starting at 80.1 s</title></rect>
+    <rect x="703.46" y="87" width="32.4" height="18"><title>Waited 3.9 s starting at 84.7 s</title></rect>
+    <rect x="742.64" y="87" width="40.05" height="18"><title>Waited 4.8 s starting at 89.4 s</title></rect>
+    <rect x="799.69" y="87" width="80.31" height="18"><title>Waited at least 9.6 s starting at 96.3 s</title></rect>
+  </g>
+  <g text-anchor="middle" font-size="13" class="muted">
+    <text x="314.39" y="79">5.0 s</text>
+    <text x="422.69" y="79">7.0 s</text>
+    <text x="520.21" y="79">4.7 s</text>
+    <text x="577.48" y="79">3.0 s</text>
+    <text x="626.94" y="79">3.2 s</text>
+    <text x="681.55" y="79">3.8 s</text>
+    <text x="719.65" y="79">3.9 s</text>
+    <text x="762.67" y="79">4.8 s</text>
+    <text x="839.85" y="79">≥9.6 s</text>
+  </g>
+  <g>
+    <path d="M294.35 107 l5 9 h-10Z"><title>Reload at 35.4 s, 35.5 s into the video</title></path>
+    <path d="M394.18 107 l5 9 h-10Z"><title>Reload at 47.5 s, 42.0 s into the video</title></path>
+    <path d="M501.68 107 l5 9 h-10Z"><title>Reload at 60.4 s, 47.9 s into the video</title></path>
+    <path d="M565 107 l5 9 h-10Z"><title>Reload at 68.0 s, 51.1 s into the video</title></path>
+    <path d="M614 107 l5 9 h-10Z"><title>Reload at 73.9 s, 53.9 s into the video</title></path>
+    <path d="M666.44 107 l5 9 h-10Z"><title>Reload at 80.2 s, 56.1 s into the video</title></path>
+    <path d="M703.87 107 l5 9 h-10Z"><title>Reload at 84.7 s, 56.7 s into the video</title></path>
+    <path d="M742.94 107 l5 9 h-10Z"><title>Reload at 89.4 s, 56.9 s into the video</title></path>
+    <path d="M800.49 107 l5 9 h-10Z"><title>Reload at 96.4 s, 58.1 s into the video</title></path>
+    <path d="M834.95 107 l5 9 h-10Z"><title>Reload at 100.5 s, 58.1 s into the video</title></path>
+  </g>
+  <g class="muted" text-anchor="middle" font-size="12">
+    <text x="294.35" y="131">0:35</text>
+    <text x="394.18" y="131">0:47</text>
+    <text x="501.68" y="131">1:00</text>
+    <text x="565" y="131">1:08</text>
+    <text x="614" y="131">1:14</text>
+    <text x="666.44" y="131">1:20</text>
+    <text x="703.87" y="131">1:25</text>
+    <text x="742.94" y="131">1:29</text>
+    <text x="800.49" y="131">1:36</text>
+    <text x="834.95" y="131">1:41</text>
+  </g>
+  <text x="0" y="165" font-size="16" font-weight="600">SteadyTube</text>
+  <text x="880" y="165" text-anchor="end"><tspan class="muted">0 reloads  ·  </tspan><tspan font-weight="600">0 s waiting</tspan></text>
+  <rect x="0" y="177" width="747.24" height="18" class="playing" />
+  <text x="755.24" y="191" font-weight="600" font-size="14">Completed</text>
+  <g class="muted" text-anchor="middle" font-size="13">
+    <line x1="0" y1="197" x2="0" y2="203" class="guide" />
+    <text x="0" y="218" text-anchor="start">0:00</text>
+    <line x1="124.6" y1="197" x2="124.6" y2="203" class="guide" />
+    <text x="124.6" y="218">0:15</text>
+    <line x1="249.19" y1="197" x2="249.19" y2="203" class="guide" />
+    <text x="249.19" y="218">0:30</text>
+    <line x1="373.79" y1="197" x2="373.79" y2="203" class="guide" />
+    <text x="373.79" y="218">0:45</text>
+    <line x1="498.39" y1="197" x2="498.39" y2="203" class="guide" />
+    <text x="498.39" y="218">1:00</text>
+    <line x1="622.98" y1="197" x2="622.98" y2="203" class="guide" />
+    <text x="622.98" y="218">1:15</text>
+    <line x1="747.58" y1="197" x2="747.58" y2="203" class="guide" />
+    <text x="747.58" y="218">1:30</text>
+    <line x1="880" y1="197" x2="880" y2="203" class="guide" />
+    <text x="880" y="218" text-anchor="end">1:46</text>
+  </g>
+</svg>
