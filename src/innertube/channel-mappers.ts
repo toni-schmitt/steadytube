@@ -151,6 +151,27 @@ export function mapYoutubeiChannelCard(
   };
 }
 
+function pageHeaderSubscriberCount(text: any): number {
+  const value = textOf(text);
+  if (value.startsWith("@")) return 0;
+  if (/\bsubscribers?\b/i.test(value)) return parseCompactNumber(value);
+
+  // In icon-only headers youtubei.js joins the counts ("46.9M1.7K"). The video
+  // icon's position still marks where the subscriber count ends.
+  if (!Array.isArray(text?.runs)) return 0;
+  for (const run of text.runs) {
+    const attachment = run?.attachment;
+    const offset = attachment?.startIndex;
+    if (!Number.isInteger(offset) || offset <= 0 || offset >= value.length) continue;
+    const sources = attachment.element?.type?.imageType?.image?.sources;
+    const isVideoIcon = Array.isArray(sources) && sources.some(
+      (source) => source?.customImageSource?.youtubeIconSource?.clientResource?.icon === "YTICON_OUTLINE_VIDEO_S24",
+    );
+    if (isVideoIcon) return parseCompactNumber(value.slice(0, offset));
+  }
+  return 0;
+}
+
 export function mapChannelHeaderAndMeta(
   channel: Record<string, any>,
   fallbackId: string,
@@ -184,10 +205,7 @@ export function mapChannelHeaderAndMeta(
   } else if (Array.isArray(header.content?.metadata?.metadata_rows)) {
     for (const row of header.content.metadata.metadata_rows) {
       for (const part of row?.metadata_parts || []) {
-        const txt = textOf(part?.text);
-        if (/subscriber/i.test(txt)) {
-          subCount = parseCompactNumber(txt);
-        }
+        subCount ||= pageHeaderSubscriberCount(part?.text);
       }
     }
   }

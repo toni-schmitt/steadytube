@@ -92,10 +92,11 @@ export class ChannelRoutes {
       const channel: any = await client.getChannel(resolvedId);
       const base = mapChannelHeaderAndMeta(channel, resolvedId, origin);
 
-      // Enrich with About tab metadata (totalViews, joined date) when available
+      // Enrich with About tab metadata when available
       try {
         const about: any = await channel.getAbout();
         const details = about?.metadata || about;
+        if (!base.subCount && details?.subscriber_count) base.subCount = parseCompactNumber(details.subscriber_count);
         if (details?.view_count) base.totalViews = parseCompactNumber(details.view_count);
         if (details?.joined_date) base.joined = parseRelativeTimeToUnixSec(details.joined_date);
         if (details?.description && !base.description) {

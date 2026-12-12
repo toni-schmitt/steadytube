@@ -179,6 +179,22 @@ describe("channel playlists tab", () => {
 });
 
 describe("GET /api/v1/channels/:id", () => {
+  test.each([
+    ["1.25M subscribers", 1_250_000],
+    ["42 videos", 587_000],
+  ])("uses the About subscriber count only if the page header lacks one (%s)", async (label, expected) => {
+    const row = { metadata_parts: [{ text: { text: label } }] };
+    const { routes } = makeRoutes({
+      ...channelMeta,
+      header: { content: { metadata: { metadata_rows: [row] } } },
+      getAbout: async () => ({ metadata: { subscriber_count: "587K subscribers" } }),
+    });
+
+    const res = await routes.handleChannel(channelId, origin);
+
+    expect(await res.json()).toMatchObject({ subCount: expected });
+  });
+
   // The About tab arrives as ChannelAboutFullMetadata (Text fields) or, behind the header's
   // "more" link, as AboutChannel wrapping an AboutChannelView (plain strings).
   test.each([
