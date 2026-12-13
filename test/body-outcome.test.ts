@@ -72,6 +72,16 @@ describe("tapBodyOutcome", () => {
     expect(ended).toEqual([["aborted", 3, undefined]]);
   });
 
+  test("reports a body whose request was already aborted, even when nobody reads it", () => {
+    const ended: unknown[][] = [];
+    const abort = new AbortController();
+    abort.abort();
+
+    tapBodyOutcome(stalledAfter(new Uint8Array(3)), abort.signal, (...args) => ended.push(args));
+
+    expect(ended).toEqual([["aborted", 0, undefined]]);
+  });
+
   test("does not report a paced body as complete while the pacer holds bytes back", async () => {
     const ended: unknown[][] = [];
     const abort = new AbortController();

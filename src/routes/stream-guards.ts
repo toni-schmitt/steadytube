@@ -65,9 +65,11 @@ export function tapBodyOutcome(
     signal.removeEventListener("abort", onAbort);
     onEnd(outcome, bytes, error);
   };
-  // A player that gives up while no chunk is in flight triggers neither a read error nor a pull.
+  // A player that gives up while no chunk is in flight triggers neither a read error nor a pull,
+  // and one that left before this point fires no event either.
   const onAbort = () => end("aborted");
-  signal.addEventListener("abort", onAbort, { once: true });
+  if (signal.aborted) onAbort();
+  else signal.addEventListener("abort", onAbort, { once: true });
 
   return new ReadableStream<Uint8Array>(
     {
