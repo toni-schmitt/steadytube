@@ -10,7 +10,7 @@ import {
   type UpstreamValidationResult,
   validateUpstreamSegmentResponse,
 } from "./playback-range.ts";
-import { tapStreamHash, withStallWatchdog } from "./stream-guards.ts";
+import { tapBodyOutcome, tapStreamHash, withStallWatchdog } from "./stream-guards.ts";
 
 export { ALLOWED_GOOGLEVIDEO_HOST };
 
@@ -238,6 +238,26 @@ export function buildStreamResponse(
       }
     }
   }
+
+  const bodyStartedAt = performance.now();
+  guardedBody = tapBodyOutcome(guardedBody, req.signal, (outcome, bytesSent, error) => {
+    const meta = {
+      videoId: target.videoId,
+      formatId: target.formatId,
+      tier: target.tier,
+      // A full 200 answer to a range request carries no Content-Range.
+      range: contentRange ?? req.headers.get("range"),
+      outcome,
+      bytesSent,
+      expectedBytes: expectedBodyBytes,
+      bodyMs: Math.round(performance.now() - bodyStartedAt),
+      ...(error === undefined ? {} : { error: error instanceof Error ? error.message : String(error) }),
+    };
+    // An unfinished body is what explains a player that stops requesting, so it has to
+    // show at the default log level; a finished one is as routine as the access log.
+    if (outcome === "complete") deps.logger.debug("Playback body ended", meta);
+    else deps.logger.info("Playback body ended", meta);
+  });
 
   return new Response(guardedBody, {
     status: upstream.status,
