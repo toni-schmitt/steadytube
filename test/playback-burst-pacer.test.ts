@@ -475,7 +475,25 @@ function routeFixture() {
     };
   }
 
-  return { drain, record, videoTarget, useDisk: () => { disk = true; } };
+  async function drainRange(fid: string, rangeHeader: string) {
+    const url = new URL(`http://localhost/videoplayback?v=wlclo93UulA&fid=${fid}`);
+    const req = new Request(url, { headers: { Range: rangeHeader } });
+    const res = await route.handle(req, url, url.origin);
+    const reader = res.body!.getReader();
+    let totalRead = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalRead += value.byteLength;
+    }
+    return {
+      status: res.status,
+      contentRange: res.headers.get("content-range"),
+      totalRead,
+    };
+  }
+
+  return { drain, drainRange, record, videoTarget, useDisk: () => { disk = true; } };
 }
 
 test("remote video gets the refill budget and no-store, while audio stays unpaced", async () => {
@@ -547,4 +565,13 @@ test("a small-segment refill through the route paces the fourteenth segment", as
   expect(paced.cacheControl).toBe("no-store");
   const after = await drain("315", 14 * seg, 15 * seg - 1);
   expect(after.elapsedMs).toBe(0);
+});
+
+test("a suffix range is resolved against the known total instead of failing upstream", async () => {
+  const { drainRange } = routeFixture();
+  const total = 400 * MIB;
+  const res = await drainRange("315", `bytes=-${MIB}`);
+  expect(res.status).toBe(206);
+  expect(res.contentRange).toBe(`bytes ${total - MIB}-${total - 1}/${total}`);
+  expect(res.totalRead).toBe(MIB);
 });

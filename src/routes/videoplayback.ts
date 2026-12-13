@@ -25,6 +25,7 @@ import { ipv4FetchRaw, type FetchLike } from "../net/ipv4-fetch.ts";
 import {
   classifyRequestedRange,
   getEffectiveOutboundRange,
+  normalizeOutboundRange,
   parseContentRangeHeader,
 } from "./playback-range.ts";
 import {
@@ -322,7 +323,7 @@ export class VideoPlaybackRoute {
     }
 
     // Try current remote target over IPv4; transparently recover on 403/410/429/5xx/network/protocol error
-    const outboundRange = getEffectiveOutboundRange(req);
+    const outboundRange = normalizeOutboundRange(getEffectiveOutboundRange(req), knownTotal);
     for (let attempt = 0; attempt < MAX_RECOVERY_ATTEMPTS; attempt++) {
       try {
         const { res, validation } = await fetchUpstreamSegment(

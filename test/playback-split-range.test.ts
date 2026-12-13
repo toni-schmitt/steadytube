@@ -98,8 +98,8 @@ test("the split clamps the final part at EOF, including a one-byte tail", async 
   expect(ranges).toEqual([`bytes=${start}-${TOTAL - 2}`, `bytes=${TOTAL - 1}-${TOTAL - 1}`]);
 });
 
-test("leaves small, open, suffix and unknown-size requests alone", async () => {
-  for (const range of [`bytes=0-${PART - 1}`, "bytes=0-", `bytes=-${PART + 1}`, RANGE]) {
+test("leaves small, open and unknown-size requests alone; a suffix resolves to one exact range", async () => {
+  for (const range of [`bytes=0-${PART - 1}`, "bytes=0-", RANGE]) {
     const seen: Array<string | null> = [];
     const { get } = fixture(async (_, init) => {
       seen.push(new Headers(init?.headers).get("range"));
@@ -108,6 +108,17 @@ test("leaves small, open, suffix and unknown-size requests alone", async () => {
     expect((await get(range)).status).toBe(400);
     expect(seen).toEqual([range]);
   }
+
+  // googlevideo answers suffix syntax with 416 even when the interval exists, which the
+  // segment validation would misread as a broken upstream URL. The exact same bytes
+  // go out as one explicit interval instead, still a single unsplit part.
+  const seen: Array<string | null> = [];
+  const { get } = fixture(async (_, init) => {
+    seen.push(new Headers(init?.headers).get("range"));
+    return new Response(null, { status: 400 });
+  }, TOTAL);
+  expect((await get(`bytes=-${PART}`)).status).toBe(400);
+  expect(seen).toEqual([`bytes=${TOTAL - PART}-${TOTAL - 1}`]);
 });
 
 test("a changed total on the first part still requests a metadata refresh", async () => {

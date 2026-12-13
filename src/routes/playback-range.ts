@@ -31,6 +31,25 @@ export function getEffectiveOutboundRange(req: Request): string | null {
   return raw.trim();
 }
 
+/**
+ * Resolve an indeterminate suffix range (`bytes=-N`) against a known exact total before it is
+ * forwarded upstream: googlevideo answers suffix syntax with 416 even when the interval exists,
+ * which the segment validation would misread as a broken upstream URL and turn into a full
+ * mid-playback recovery (yt-dlp refresh, tier escalation) ending in 503. The explicit range
+ * describes the exact same bytes, so the 206 that comes back already matches what the player
+ * asked for.
+ */
+export function normalizeOutboundRange(range: string | null, total: number): string | null {
+  if (!range || !Number.isSafeInteger(total) || total <= 0) return range;
+  const spec = parseByteRangeSpec(range);
+  if (!spec || spec.rawStart !== "") return range;
+  const suffixDigits = spec.rawEnd.replace(/^0+/, "");
+  if (suffixDigits === "") return range;
+  const suffix = suffixDigits.length > 15 ? total : Number(suffixDigits);
+  if (!Number.isFinite(suffix) || suffix <= 0) return range;
+  return `bytes=${Math.max(0, total - suffix)}-${total - 1}`;
+}
+
 function compareUintStrings(a: string, b: string): number {
   const na = a.replace(/^0+/, "") || "0";
   const nb = b.replace(/^0+/, "") || "0";
