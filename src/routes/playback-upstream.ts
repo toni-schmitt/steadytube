@@ -245,7 +245,8 @@ export function buildStreamResponse(
       videoId: target.videoId,
       formatId: target.formatId,
       tier: target.tier,
-      range: contentRange,
+      // A full 200 answer to a range request carries no Content-Range.
+      range: contentRange ?? req.headers.get("range"),
       outcome,
       bytesSent,
       expectedBytes: expectedBodyBytes,
