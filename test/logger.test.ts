@@ -77,6 +77,28 @@ describe("createLogger", () => {
     expect(consoleLines.join("")).toContain("[INFO] after the log directory was removed");
   });
 
+  test("keeps logging when a console write throws", () => {
+    const logger = createLogger({ level: "info" });
+    spyOn(process.stdout, "write").mockImplementationOnce(() => {
+      throw new Error("broken pipe");
+    });
+
+    logger.info("dropped");
+    logger.warn("still running");
+
+    expect(consoleLines).toHaveLength(1);
+    expect(consoleLines[0]).toContain("[WARN] still running");
+  });
+
+  test("handles stream errors reported after console writes return", () => {
+    const logger = createLogger({ level: "info" });
+    logger.info("to stdout");
+    logger.warn("to stderr");
+
+    expect(() => process.stdout.emit("error", new Error("broken pipe"))).not.toThrow();
+    expect(() => process.stderr.emit("error", new Error("broken pipe"))).not.toThrow();
+  });
+
   test("rotates at 10 MiB by a size it tracks itself, after one stat", () => {
     setStdoutIsTty(false);
     const logPath = path.join(tmpDir, "daemon.log");
