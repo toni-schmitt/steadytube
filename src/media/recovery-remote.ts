@@ -263,7 +263,12 @@ function publishVerifiedCandidate(
       liveRec.expiresAt = freshRec.expiresAt;
     }
   }
-  deps.logger.info(successMessage, { videoId: ctx.videoId, formatId: ctx.cacheFormatId });
+  deps.logger.debug(successMessage, {
+    videoId: ctx.videoId,
+    formatId: ctx.cacheFormatId,
+    recordGen: merged.recordGen,
+    published: liveRec?.targetsByFid.get(ctx.cacheFormatId) === merged,
+  });
   return merged;
 }
 
@@ -342,13 +347,6 @@ async function executeRemotePhase(
   deps: RemoteRecoveryDeps,
 ): Promise<RemoteRecoveryOutcome> {
   deps.metrics.midPlaybackRecoveries++;
-  deps.logger.warn("Mid-playback upstream failure; attempting silent recovery", {
-    videoId: ctx.videoId,
-    formatId: ctx.cacheFormatId,
-    itag: ctx.itag,
-    currentTier: ctx.failedTarget.tier,
-  });
-
   const currentRec = deps.cache.get(ctx.videoId);
   const targetResolvedAt = ctx.failedTarget.resolvedAt || currentRec?.resolvedAt || 0;
   const ageMs = targetResolvedAt > 0 ? Date.now() - targetResolvedAt : Infinity;
@@ -405,7 +403,7 @@ async function executeRemotePhase(
             digestCheck,
             fresh,
             deps,
-            "Mid-playback recovery succeeded via Tier 1 fast refresh",
+            "Selected replacement target via Tier 1 fast refresh",
           );
           if (merged) {
             return { target: merged, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
@@ -416,8 +414,9 @@ async function executeRemotePhase(
         sawIncompatibleRefresh = true;
       }
     } catch (err) {
-      deps.logger.warn("Tier 1 fast refresh failed during mid-playback recovery", {
+      deps.logger.info("Tier 1 fast refresh failed during mid-playback recovery", {
         videoId: ctx.videoId,
+        formatId: ctx.cacheFormatId,
         kind: err instanceof YtDlpError ? err.kind : "unknown",
         error: err instanceof Error ? err.message : String(err),
       });
@@ -451,7 +450,7 @@ async function executeRemotePhase(
             digestCheck,
             fresh,
             deps,
-            "Mid-playback recovery succeeded via Tier 1 yt-dlp refresh",
+            "Selected replacement target via Tier 1 yt-dlp refresh",
           );
           if (merged) {
             return { target: merged, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
@@ -471,8 +470,9 @@ async function executeRemotePhase(
       if (err instanceof YtDlpError && err.kind === "timeout") {
         timedOut = true;
       }
-      deps.logger.warn("Tier 1 yt-dlp refresh failed during mid-playback recovery", {
+      deps.logger.info("Tier 1 yt-dlp refresh failed during mid-playback recovery", {
         videoId: ctx.videoId,
+        formatId: ctx.cacheFormatId,
         kind: err instanceof YtDlpError ? err.kind : "unknown",
         error: err instanceof Error ? err.message : String(err),
       });
@@ -509,8 +509,8 @@ async function executeRemotePhase(
             tier2Rec,
             deps,
             isTier2Refresh
-              ? "Mid-playback recovery succeeded via Tier 2 refresh"
-              : "Mid-playback recovery escalated to Tier 2",
+              ? "Selected replacement target via Tier 2 refresh"
+              : "Selected replacement target via Tier 2 escalation",
           );
           if (merged) {
             return { target: merged, anonSelector, authSelector, sawIncompatibleRefresh, timedOut };
@@ -530,12 +530,13 @@ async function executeRemotePhase(
       if (err instanceof YtDlpError && err.kind === "timeout") {
         timedOut = true;
       }
-      deps.logger.warn(
+      deps.logger.info(
         isTier2Refresh
           ? "Tier 2 refresh failed during mid-playback recovery"
           : "Tier 2 escalation failed during mid-playback recovery",
         {
           videoId: ctx.videoId,
+          formatId: ctx.cacheFormatId,
           kind: err instanceof YtDlpError ? err.kind : "unknown",
           error: err instanceof Error ? err.message : String(err),
         },
@@ -550,6 +551,18 @@ async function executeRemotePhase(
     sawIncompatibleRefresh,
     timedOut,
   };
+  deps.logger.debug("No remote replacement target", {
+    videoId: ctx.videoId,
+    formatId: ctx.cacheFormatId,
+    tier: ctx.failedTarget.tier,
+    source: ctx.failedTarget.resolvedBy,
+    ageMs,
+    attemptedRemoteStep,
+    sawIncompatibleRefresh,
+    timedOut,
+    anonymous: anonSelector.status,
+    authenticated: authSelector.status,
+  });
   if (attemptedRemoteStep) {
     if (deps.failedRemoteCooldownByKey.size >= 500) {
       const oldestKey = deps.failedRemoteCooldownByKey.keys().next().value;
@@ -572,13 +585,19 @@ export async function runRemotePhase(
   const cooled = deps.failedRemoteCooldownByKey.get(ctx.inflightKey);
   if (cooled) {
     if (Date.now() < cooled.expiresAt) {
+      deps.logger.debug("Remote refresh on cooldown", {
+        videoId: ctx.videoId, formatId: ctx.cacheFormatId, remainingMs: cooled.expiresAt - Date.now(),
+      });
       return cooled.outcome;
     }
     deps.failedRemoteCooldownByKey.delete(ctx.inflightKey);
   }
 
   const existingRemote = deps.remoteRecoveryInflight.get(ctx.inflightKey);
-  if (existingRemote) return existingRemote;
+  if (existingRemote) {
+    deps.logger.debug("Joining remote refresh", { videoId: ctx.videoId, formatId: ctx.cacheFormatId });
+    return existingRemote;
+  }
 
   const remotePromise = executeRemotePhase(ctx, deps);
 

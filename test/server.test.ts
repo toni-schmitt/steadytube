@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { EphemeralStore } from "../src/cache/ephemeral-store.ts";
 import { noopLogger } from "../src/logger.ts";
+import { APP_VERSION } from "../src/routes/stats.ts";
 import { createApp, startServer } from "../src/server.ts";
 import {
   makeMockInnertube,
@@ -12,6 +13,7 @@ import {
   ROUTER_INNERTUBE_OPTIONS,
 } from "./helpers/app.ts";
 import { spawnLockHolder } from "./helpers/lock-holder.ts";
+import { captureLogger } from "./helpers/capture-logger.ts";
 
 let cleanup: Array<() => void> = [];
 
@@ -41,6 +43,35 @@ const overrides = {
 };
 
 describe("startServer", () => {
+  test("a streamed segment through Bun has one final log entry and no premature access line", async () => {
+    const { logger, lines } = captureLogger();
+    const config = serverConfig(0);
+    const running = startServer(config, {
+      ...overrides, logger,
+      fetchRawFn: async () => new Response("abc", {
+        status: 206, headers: { "Content-Range": "bytes 0-2/10" },
+      }),
+    });
+    cleanup.push(() => running.stop());
+    const base = `http://127.0.0.1:${running.server.port}`;
+    const res = await fetch(`${base}/videoplayback?host=rr1.googlevideo.com&sig=SECRET`, {
+      headers: { Range: "bytes=0-2" },
+    });
+    expect(await res.text()).toBe("abc");
+    expect(lines.find(line => line.msg === "steadytube listening")?.meta).toMatchObject({
+      version: APP_VERSION, bun: Bun.version, logLevel: config.logLevel,
+      streamStallTimeoutMs: config.playback.streamStallTimeoutMs,
+    });
+    expect(lines.some(line => line.msg === "HTTP request")).toBe(false);
+    const segments = lines.filter(line => line.msg === "Playback body ended");
+    expect(segments).toHaveLength(1);
+    expect(segments[0]).toMatchObject({
+      level: "debug",
+      meta: { status: 206, outcome: "complete", source: "direct", bytesSent: 3, expectedBytes: 3 },
+    });
+    expect(JSON.stringify(lines)).not.toContain("SECRET");
+  });
+
   test("lifts the idle timeout for the video, manifest and playback routes only", async () => {
     const running = startServer(serverConfig(0), overrides);
     cleanup.push(() => running.stop());

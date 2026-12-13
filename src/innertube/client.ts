@@ -175,7 +175,7 @@ export class AnonymousInnertubeProvider {
         }
         this.instance = client;
         this.createdAt = Date.now();
-        this.logger.info("Initialized anonymous IPv4 InnerTube client");
+        this.logger.debug("Initialized anonymous IPv4 InnerTube client");
         return client;
       } finally {
         this.creating = null;

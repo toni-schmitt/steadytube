@@ -163,8 +163,11 @@ test("a later part retries a network error or 5xx once without repeating earlier
     }
     expect(Boolean(target.stale)).toBe(failure === "persistent");
     if (failure === "persistent") {
-      expect(warnings).toContainEqual({
-        range: `bytes=${PART}-${PART}`, status: 503, reason: "Invalid upstream range response",
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatchObject({
+        videoId: target.videoId, formatId: target.formatId, status: 206, outcome: "error",
+        partRange: `bytes=${PART}-${PART}`, partStatus: 503, partFailure: "Invalid upstream range response",
+        parts: 2, partRetries: 1, bytesSent: PART, expectedBytes: PART + 1,
       });
     } else {
       expect(warnings).toBeEmpty();

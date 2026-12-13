@@ -302,7 +302,6 @@ export async function startProgressiveDownload(
       ctx.logger.info("Tier 3 progressive download completed", {
         videoId,
         formatSelector: safeSelector,
-        outputPath,
         size: finalSize,
         elapsedMs: Date.now() - startedAt,
       });

@@ -100,10 +100,14 @@ describe("/videoplayback misses", () => {
     const res = await get(`v=${VIDEO_ID}&fid=137&itag=137`);
 
     expect(res.status).toBe(503);
-    expect(lines).toContainEqual({
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
       level: "warn",
-      msg: "Mid-playback recovery failed",
-      meta: { videoId: VIDEO_ID, formatId: "137", error: "every tier failed" },
+      msg: "Playback response",
+      meta: {
+        videoId: VIDEO_ID, formatId: "137", recoveryError: "every tier failed",
+        reason: "recovery_exhausted", status: 503,
+      },
     });
   });
 });

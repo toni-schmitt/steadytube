@@ -91,6 +91,7 @@ export class ChannelRoutes {
       const resolvedId = await this.normalizeChannelId(client, channelIdOrHandle);
       const channel: any = await client.getChannel(resolvedId);
       const base = mapChannelHeaderAndMeta(channel, resolvedId, origin);
+      let aboutFailed = false;
 
       // Enrich with About tab metadata when available
       try {
@@ -104,9 +105,14 @@ export class ChannelRoutes {
           base.descriptionHtml = descriptionToHtml(base.description);
         }
       } catch {
-        // Optional enrichment; non-fatal
+        aboutFailed = true;
       }
 
+      if (!base.subCount) {
+        this.logger.debug("Channel returned without a positive subscriber count", {
+          channelIdOrHandle, aboutFailed, headerType: channel.header?.type,
+        });
+      }
       return Response.json(base);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -176,11 +182,15 @@ export class ChannelRoutes {
       return this.serializeChannelTab(feed, channelIdOrHandle, tab, isPlaylistTab, channelAuthor, channelId, origin);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.logger.warn("Channel tab fetch failed", { channelIdOrHandle, tab, error: msg });
       if (/does not have|no videos|not found/i.test(msg)) {
         // youtubei.js throws "Search tab not found" for a channel without a search tab.
+        this.logger.debug("Channel tab unavailable", { channelIdOrHandle, tab });
         return emptyTabResponse(tab, isPlaylistTab);
       }
+      this.logger.warn("Channel tab fetch failed", {
+        channelIdOrHandle, tab, continuation: Boolean(continuationToken),
+        error: tab === "search" ? (err instanceof Error ? err.name : "unknown") : msg,
+      });
       return Response.json({ error: msg }, { status: 500 });
     }
   }

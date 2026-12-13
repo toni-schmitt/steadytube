@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { noopLogger } from "../src/logger.ts";
 import { createApp } from "../src/server.ts";
+import { captureLogger } from "./helpers/capture-logger.ts";
 import { makeMockInnertube, makeTestConfig, ROUTER_CONFIG_OVERRIDES, ROUTER_INNERTUBE_OPTIONS, unusedYtDlp } from "./helpers/app.ts";
 
 describe("RSS feed hedging", () => {
@@ -106,8 +107,9 @@ describe("RSS feed hedging", () => {
       const cfg = makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled: false });
       // Concurrency 2 gives 1 primary permit + 1 spare permit for hedging without exceeding the cap.
       cfg.rss.maxConcurrentUpstream = 2;
+      const { logger, lines } = captureLogger();
       app = createApp(cfg, {
-        logger: noopLogger,
+        logger,
         fetchFn: mockFetch,
         fetchRawFn: mockFetch,
         innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
@@ -195,6 +197,13 @@ describe("RSS feed hedging", () => {
       expect(abortCalls[0]!.signal?.aborted).toBe(true);
 
       expect(peakActiveUpstream).toBeLessThanOrEqual(2);
+      for (const [id, winner] of [["UULF_STALLED01", "hedge"], ["UULF_SLOWOK001", "primary"]]) {
+        const events = lines.filter(line => line.meta.id === id);
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({ level: "debug", msg: "RSS feed hedge finished", meta: { winner } });
+      }
+      expect(lines.find(line => line.level === "warn" && line.meta.id === "UULF_BOTH50301")?.meta)
+        .toMatchObject({ status: 503, queueMs: expect.any(Number), upstreamMs: expect.any(Number) });
     } finally {
       app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });

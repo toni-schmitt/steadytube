@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { loadConfig } from "../src/config.ts";
-import { noopLogger } from "../src/logger.ts";
+import { createLogger, noopLogger } from "../src/logger.ts";
 import { APP_VERSION } from "../src/routes/stats.ts";
 import { startServer } from "../src/server.ts";
 
@@ -15,6 +15,8 @@ const usage = `Usage: bun run compare [options] VIDEO_ID ...
   --channel UC...    Include a Videos tab RSS refresh (repeat for more channels)
   --rounds N         Repeat each pair, reversing the order (default: 1)
   --show-window      Show the muted FreeTube window (hidden by default)
+  --diagnostics      Log player events and isolated daemon requests to stderr
+  --interruption-limit N  Seconds of accumulated playback delay per phase (default: 45)
   --instance URL     Use an existing localhost SteadyTube, including its cache and auth settings
   --json             Print one JSON record per trial instead of a table`;
 
@@ -30,6 +32,8 @@ export function options(args: string[]) {
       rounds: { type: "string", default: "1" },
       channel: { type: "string", multiple: true },
       "show-window": { type: "boolean", default: false },
+      diagnostics: { type: "boolean", default: false },
+      "interruption-limit": { type: "string", default: "45" },
       instance: { type: "string" },
       json: { type: "boolean" },
       help: { type: "boolean", short: "h" },
@@ -56,6 +60,8 @@ export function options(args: string[]) {
   }
   return {
     app: values.app, channels, videos, instance, json: values.json, showWindow: values["show-window"],
+    diagnostics: values.diagnostics,
+    interruptionLimitSec: positive("interruption-limit", values["interruption-limit"]),
     seconds: positive("seconds", values.seconds),
     quality: positive("quality", values.quality),
     seek: values.seek === undefined ? undefined : positive("seek", values.seek),
@@ -64,31 +70,35 @@ export function options(args: string[]) {
 }
 
 type Options = NonNullable<ReturnType<typeof options>>;
-export type Trial = Pick<Options, "app" | "quality" | "seek" | "seconds" | "channels" | "showWindow"> & {
+export type Trial = Pick<Options,
+  "app" | "quality" | "seek" | "seconds" | "channels" | "showWindow" | "diagnostics" | "interruptionLimitSec"
+> & {
   backend: "local" | "invidious";
   video: string | null;
   profile: string;
   instance: string;
 };
 
-function isolatedServer(dir: string) {
+function isolatedServer(dir: string, diagnostics: boolean) {
   const config = loadConfig(join(dir, "config.json"));
   config.playback.authFallback.enabled = false;
   config.playback.enableBgutilPot = false;
+  if (diagnostics) config.logLevel = "debug";
   return startServer({
     ...config, host: "127.0.0.1", port: 0, allowRemoteBind: false,
     cacheDir: join(dir, "cache"), cacheDirIsDefault: false, logDir: join(dir, "logs"),
-  }, { logger: noopLogger });
+  }, { logger: diagnostics ? createLogger({ level: "debug", consoleStream: process.stderr }) : noopLogger });
 }
 
 async function measure(opts: Options, backend: Trial["backend"], video: string | null) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "steadytube-compare-")));
   let server: ReturnType<typeof startServer> | undefined;
   try {
-    if (backend === "invidious" && !opts.instance) server = isolatedServer(dir);
+    if (backend === "invidious" && !opts.instance) server = isolatedServer(dir, opts.diagnostics);
     const trial: Trial = {
       backend, video, app: opts.app, showWindow: opts.showWindow,
       quality: opts.quality, seconds: opts.seconds, seek: opts.seek,
+      diagnostics: opts.diagnostics, interruptionLimitSec: opts.interruptionLimitSec,
       channels: video ? [] : opts.channels, profile: join(dir, "profile"),
       // The Local API profile needs a placeholder, never the running daemon.
       instance: backend === "local" ? "http://127.0.0.1:9"
@@ -154,7 +164,7 @@ async function compare(opts: Options) {
         const row = { round, item, backend: name, ...result };
         if (opts.json) {
           console.log(JSON.stringify({ ...row, steadyVersion: version, isolated: !opts.instance,
-            requestedHeight: opts.quality, requestedSeconds: opts.seconds }));
+            requestedHeight: opts.quality, requestedSeconds: opts.seconds, interruptionLimitSec: opts.interruptionLimitSec }));
         } else {
           const { timeline, ...summary } = row;
           rows.push(summary);

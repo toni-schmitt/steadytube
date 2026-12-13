@@ -78,7 +78,7 @@ export function createRequestHandler(deps: RouterDeps) {
   const enforceLoopbackHost = deps.allowRemoteBind !== true;
 
   return async function handleRequest(req: Request): Promise<Response> {
-    const startMs = Date.now();
+    const startMs = performance.now();
     const url = new URL(req.url);
     const origin = url.origin;
     const method = req.method.toUpperCase();
@@ -117,11 +117,14 @@ export function createRequestHandler(deps: RouterDeps) {
       response = Response.json({ error: msg }, { status: 500 });
     }
 
-    const elapsedMs = Date.now() - startMs;
-    if (!pathname.startsWith("/vi/") && !pathname.startsWith("/ggpht/")) {
-      logger.debug("HTTP request", {
+    // Playback logs its final body outcome. A second 206 here would only mean
+    // headers are ready, even if the body fails or the player cancels it later.
+    const elapsedMs = Math.round(performance.now() - startMs);
+    if (pathname !== "/videoplayback" && !pathname.startsWith("/vi/") && !pathname.startsWith("/ggpht/")) {
+      const slow = elapsedMs >= 5_000;
+      logger[slow ? "info" : "debug"]("HTTP request", {
         method,
-        path: pathname,
+        path: pathname.slice(0, 256),
         status: response.status,
         elapsedMs,
       });

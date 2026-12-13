@@ -49,22 +49,30 @@ export async function tryFastInnertubeDirect(
 
   let info: any = null;
   let usedClient = "";
-  const startMs = Date.now();
+  const startMs = performance.now();
 
-  // Prefer VISIONOS first (no 60-second anonymous 403 cap; verified 206 across full multi-GB 4K60 VODs!),
-  // falling back to ANDROID_VR / IOS only if VISIONOS is unavailable.
   for (const clientName of ["VISIONOS", "ANDROID_VR", "IOS"] as const) {
+    const attemptStart = performance.now();
+    const skipped = (reason: string, extra?: Record<string, unknown>) => {
+      deps.logger.debug("InnerTube client skipped", {
+        videoId, client: clientName, reason, elapsedMs: Math.round(performance.now() - attemptStart), ...extra,
+      });
+    };
     try {
       const candidate: any = await withTimeoutNull(
         client.getBasicInfo(videoId, { client: clientName }),
         5000,
       );
-      if (!candidate) continue;
+      if (!candidate) {
+        skipped("no_response", { timeoutMs: 5000 });
+        continue;
+      }
       if (candidate.playability_status?.status !== "OK") {
         const membersOnlyReason = extractInnertubeMembersOnlyReason(candidate.playability_status);
         if (membersOnlyReason) {
           throw new YtDlpError(membersOnlyReason, "members_only", membersOnlyReason, null);
         }
+        skipped("playability", { status: candidate.playability_status?.status });
         continue;
       }
       const af: any[] = candidate.streaming_data?.adaptive_formats || [];
@@ -78,6 +86,7 @@ export async function tryFastInnertubeDirect(
         usedClient = clientName;
         break;
       }
+      skipped("incomplete_dash", { video: hasV, audio: hasA, adaptiveFormats: af.length });
     } catch (err) {
       if (err instanceof YtDlpError && err.kind === "members_only") {
         throw err;
@@ -86,7 +95,7 @@ export async function tryFastInnertubeDirect(
       if (membersOnlyReason) {
         throw new YtDlpError(membersOnlyReason, "members_only", membersOnlyReason, null);
       }
-      continue;
+      skipped("request_failed", { error: err instanceof Error ? err.message : String(err) });
     }
   }
 
@@ -336,9 +345,10 @@ export async function tryFastInnertubeDirect(
 
   deps.logger.info("Fast IPv4 InnerTube resolved video", {
     videoId,
+    recordGen,
     client: usedClient,
     adaptiveFormats: adaptiveFormats.length,
-    elapsedMs: Date.now() - startMs,
+    elapsedMs: Math.round(performance.now() - startMs),
   });
 
   return {

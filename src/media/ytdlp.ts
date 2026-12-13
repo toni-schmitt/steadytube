@@ -148,7 +148,7 @@ export async function isBgutilAvailable(ctx: BgutilCheckContext): Promise<boolea
 
   ctx.bgutilCheckCache = { available, expiresAt: now + 60_000 };
   if (available) {
-    ctx.logger.debug("bgutil PO-token provider detected", { url: ctx.config.playback.bgutilPotUrl });
+    ctx.logger.debug("bgutil PO-token provider detected");
   }
   return available;
 }
@@ -367,13 +367,12 @@ export function createYtDlpRunner(
 
         if (exitCode !== 0 || !stdout.trim()) {
           const exitErr = createYtDlpExitError(stderr, exitCode, `yt-dlp exited with code ${exitCode}`);
-          ctx.logger.warn("yt-dlp extraction failed", {
+          ctx.logger.debug("yt-dlp extraction failed", {
             videoId,
             useAuth: opts.useAuth,
             exitCode,
             kind: exitErr.kind,
             elapsedMs,
-            stderr: stderr.slice(0, 400),
           });
           throw exitErr;
         }
@@ -389,7 +388,6 @@ export function createYtDlpRunner(
             useAuth: opts.useAuth,
             stdoutBytes: Buffer.byteLength(stdout),
             elapsedMs,
-            stderr: stderr.slice(0, 400),
           });
           throw new YtDlpError(
             `yt-dlp returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
@@ -473,7 +471,7 @@ export function createYtDlpRunner(
         ctx.logger.info("Tier 3 ephemeral buffer download completed", {
           videoId,
           formatSelector,
-          outputPath,
+          size: finalSize,
           elapsedMs,
         });
         return outputPath;

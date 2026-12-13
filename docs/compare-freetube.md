@@ -29,6 +29,20 @@ bun run compare --rounds 2 --seconds 120 --quality 2160 --seek 300 --json aqz-KE
 - `--json` writes one JSON object per trial to standard output. Progress goes to standard error. Results contain the video IDs you provided. Keep them private if needed.
 - To test your usual daemon, add `--instance http://127.0.0.1:8787`. This uses the daemon's existing cache, logs, network settings and any configured signed-in fallback. For a members-only video you have access to, use this mode and evaluate it separately from public video reliability. The fresh Local API profile remains signed out.
 
+## Diagnose a playback stall
+
+Use `--diagnostics` to capture player events and the isolated daemon's debug logs together on stderr. JSON results stay on stdout. For example, to check 4K playback for a minute, run
+
+```sh
+bun run compare --quality 2160 --seconds 60 --diagnostics --json aqz-KE-bpKQ 2>playback.log
+```
+
+If earlier stalls end the trial before the timestamp you want to inspect, add `--interruption-limit 120` to allow two minutes of accumulated delay per phase. This keeps the 60-second startup deadline. Use `--quality 4320` for 8K and check the actual height in the results.
+
+In the disposable FreeTube profiles this records `waiting`, `playing`, media errors and rejected Media Source buffer appends. Each `[PLAYER]` line shows the playback position and, when available, buffered time ranges in seconds. A rejected append also includes the byte count and the exception name, even if the buffer has been detached. The diagnostic hook rethrows the original exception so the player handles it as usual. With `--instance`, check the existing daemon's own log for the server side.
+
+Match a player error to the preceding `Playback body ended` by UTC time and byte count. For example, `QuotaExceededError` on an append means the player could not fit that data in its media buffer. Repeated attempts to append the same bytes can happen without another network request. A stall with an unfinished transfer calls for checking `maxGapMs`, `phase`, `partRange` and any recovery for that request instead. The trace can include viewing IDs and local paths.
+
 ## Read the results
 
 | Field | Meaning |
@@ -45,7 +59,7 @@ Use `timeline.durationMs` for elapsed time, including stalls. Each entry in `tim
 
 Each entry in `timeline.reloads` gives the time FreeTube displayed a reload notice (`atMs`) and the last observed position in the video (`positionSec`). A single pause can include several reloads, and a pause can also happen without a reload.
 
-A clean trial reports `ok`. An `interrupted` trial completed with stalls, SABR reloads or media 403s. Other statuses identify an incomplete trial. Each phase allows 60 seconds for playback to begin. After that, the runner stops the phase if elapsed time exceeds measured playback by 45 seconds. This catches repeated reloads even if playback briefly resumes between them. The `start` phase includes the initial continuous playback window. Later phases that never ran have null timings.
+A clean trial reports `ok`. An `interrupted` trial completed with stalls, SABR reloads or media 403s. Other statuses identify an incomplete trial. Each phase allows 60 seconds for playback to begin. After that, the runner stops the phase if elapsed time exceeds measured playback by `interruptionLimitSec` (45 seconds by default). This catches repeated reloads even if playback briefly resumes between them. The `start` phase includes the initial continuous playback window. Later phases that never ran have null timings.
 
 The command exits nonzero if any trial was interrupted or incomplete. Look at interruptions and failures before comparing timings. A short run cannot establish week-long reliability.
 

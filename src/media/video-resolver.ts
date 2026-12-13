@@ -232,6 +232,9 @@ export class VideoResolver {
   getCached(videoId: string): ResolvedVideoRecord | undefined {
     const rec = this.cache.get(videoId);
     if (rec && Date.now() >= rec.expiresAt - 60_000) {
+      this.logger.debug("Video record expired or near expiry", {
+        videoId, recordGen: rec.recordGen, expiresInMs: rec.expiresAt - Date.now(),
+      });
       this.cache.delete(videoId);
       return undefined;
     }
@@ -321,6 +324,10 @@ export class VideoResolver {
       !cached!.needsMetadataRefresh &&
       (!requireDashPair || hasCompleteDashPair(cached!.adaptiveFormats));
     if (cachedUsable) {
+      this.logger.debug("Using cached video record", {
+        videoId, recordGen: cached!.recordGen, tier: cached!.tier, source: cached!.resolvedBy,
+        ageMs: Date.now() - cached!.resolvedAt,
+      });
       return rebindRecordOrigin(cached!, origin);
     }
 
@@ -340,7 +347,10 @@ export class VideoResolver {
     // `publishPrimaryRecord`. Assign `startedSeq`/`startedAt`/`producerForceRefresh`
     // inside the producer callback so late waiters joining an older in-flight resolution cannot
     // elevate its sequence past a newer record.
+    const started = performance.now();
+    let joined = true;
     const candidate = await this.cache.getOrCompute(inflightKey, async () => {
+      joined = false;
       const producerStartedAt = Date.now();
       const producerStartSeq = ++this.resolveSeq;
       const resolved = await this.executeEscalationLadder(
@@ -360,6 +370,13 @@ export class VideoResolver {
       startedAt: candidate.startedAt ?? candidate.resolvedAt,
       startSeq: candidate.startedSeq ?? 0,
       forceRefresh: Boolean(candidate.producerForceRefresh),
+    });
+    this.logger.debug("Video record selected", {
+      videoId, recordGen: published.recordGen, tier: published.tier, source: published.resolvedBy,
+      minTier, maxTier, requireDashPair, joined, forceRefresh: callerForceRefresh,
+      superseded: published !== candidate, adaptiveFormats: published.adaptiveFormats.length,
+      dashPair: hasCompleteDashPair(published.adaptiveFormats),
+      elapsedMs: Math.round(performance.now() - started),
     });
     return rebindRecordOrigin(published, origin);
   }
@@ -459,6 +476,9 @@ export class VideoResolver {
 
       // Phase 2: Step 3 Tier 3 ephemeral buffer — evaluate THIS caller's byte offset FIRST!
       if (!this.config.playback.ephemeralBuffer.enabled || this.diskWork.isStopped()) {
+        this.logger.debug("Skipping Tier 3 mid-playback buffer", {
+          videoId, formatId, reason: this.diskWork.isStopped() ? "shutdown" : "disabled",
+        });
         if (remoteOutcome.sawIncompatibleRefresh) {
           this.markNeedsMetadataRefresh(ctx.videoId, ctx.cacheFormatId, ctx.failedTarget);
         }
@@ -748,7 +768,7 @@ export class VideoResolver {
       if (err instanceof YtDlpError && err.kind === "members_only") {
         sawMembersOnly = true;
       }
-      this.logger.warn("Tier 1 extraction failed", {
+      this.logger.info("Tier 1 extraction failed", {
         videoId: ctx.videoId,
         kind: err instanceof YtDlpError ? err.kind : "unknown",
         error: err instanceof Error ? err.message : String(err),
@@ -778,14 +798,14 @@ export class VideoResolver {
           ? "Tier 2 returned incomplete DASH formats (missing video or audio)"
           : "Tier 2 returned no direct playable video DASH/MP4 formats",
       );
-      this.logger.warn("Tier 2 returned incomplete playable formats; escalating to Tier 3", {
+      this.logger.warn("Tier 2 returned incomplete playable formats", {
         videoId: ctx.videoId,
         requireDashPair: ctx.requireDashPair,
         adaptiveCount: record.adaptiveFormats.length,
       });
       return { record: null, error, threw: false };
     } catch (err) {
-      this.logger.warn("Tier 2 silent auth fallback failed", {
+      this.logger.info("Tier 2 silent auth fallback failed", {
         videoId: ctx.videoId,
         kind: err instanceof YtDlpError ? err.kind : "unknown",
         error: err instanceof Error ? err.message : String(err),
@@ -854,7 +874,7 @@ export class VideoResolver {
         });
         return { record };
       } catch (err) {
-        this.logger.error("Tier 3 ephemeral buffer fallback failed", {
+        this.logger.debug("Tier 3 ephemeral buffer fallback failed", {
           videoId: ctx.videoId,
           error: err instanceof Error ? err.message : String(err),
         });

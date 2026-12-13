@@ -64,7 +64,7 @@ async function playback(page: Page, trial: Trial) {
   });
 
   // Count each SABR toast once, even when the video element itself gets replaced.
-  const pendingReloads = await page.evaluateHandle(() => {
+  const pending = await page.evaluateHandle((diagnostics) => {
     const seen = new WeakSet<Element>();
     const times: number[] = [];
     new MutationObserver(() => {
@@ -75,8 +75,47 @@ async function playback(page: Page, trial: Trial) {
         }
       });
     }).observe(document.querySelector(".toast-holder") ?? document.body, { childList: true, subtree: true });
-    return times;
-  });
+    const events: { time: string; event: string; [key: string]: unknown }[] = [];
+    if (diagnostics) {
+      // Only in this disposable renderer. The daemon can't see a segment rejected
+      // after a full transfer, or a retry from the player's own memory.
+      function record(event: string, buffer?: SourceBuffer, bytes?: number) {
+        try {
+          const video = document.querySelector<HTMLVideoElement>("video.player");
+          if (!video || events.length >= 50) return;
+          let bufferedSec: number[][] | undefined;
+          try {
+            const ranges = (buffer ?? video).buffered;
+            bufferedSec = Array.from({ length: Math.min(5, ranges.length) }, (_, i) => [ranges.start(i), ranges.end(i)]);
+          } catch {
+            // A detached SourceBuffer can reject both the append and the range read.
+          }
+          events.push({
+            time: new Date().toISOString(), event, bytes,
+            positionSec: video.currentTime, height: video.videoHeight, readyState: video.readyState,
+            mediaError: video.error?.code, bufferedSec,
+          });
+        } catch {
+          // A diagnostic failure must never replace the player's original exception.
+        }
+      }
+      for (const name of ["waiting", "playing", "error"]) {
+        document.addEventListener(name, e => {
+          if (e.target instanceof HTMLVideoElement) record(name);
+        }, true);
+      }
+      const append = SourceBuffer.prototype.appendBuffer;
+      SourceBuffer.prototype.appendBuffer = function (data) {
+        try {
+          return append.call(this, data);
+        } catch (error) {
+          record(error instanceof DOMException ? error.name : "append failed", this, data?.byteLength);
+          throw error;
+        }
+      };
+    }
+    return { times, events };
+  }, trial.diagnostics);
 
   let target = 0;
   for (const phase of ["start", "seek", "resume"] as const) {
@@ -85,7 +124,7 @@ async function playback(page: Page, trial: Trial) {
       await page.evaluate(() => { location.hash = "/about"; });
       await page.locator(".brand .version").waitFor();
     }
-    const timer = new PlaybackWindow();
+    const timer = new PlaybackWindow(trial.interruptionLimitSec);
     if (phase === "start") metrics.timeline = timer.timeline;
     // Use the renderer clock for actions, reload notifications and media samples.
     const start = await page.evaluate(({ phase, target, video }) => {
@@ -105,7 +144,7 @@ async function playback(page: Page, trial: Trial) {
     const priorStallMs = metrics.stallMs;
     for (;;) {
       await sleep(100);
-      const sample = await page.evaluate(times => {
+      const sample = await page.evaluate(({ times, events }) => {
         const video = document.querySelector<HTMLVideoElement>("video.player");
         const message = document.querySelector(".videoPlayer .errorMessage")?.textContent?.trim();
         return {
@@ -114,9 +153,13 @@ async function playback(page: Page, trial: Trial) {
           height: video?.videoHeight ?? 0, duration: video?.duration ?? 0, ended: video?.ended,
           frames: video?.getVideoPlaybackQuality().totalVideoFrames,
           time: Math.round(performance.now()), reloads: times.splice(0),
+          events: events.splice(0),
           error: message ? (message.match(/\b(403|429)\b/)?.[0] ?? "player error") : video?.error ? "media error" : null,
         };
-      }, pendingReloads);
+      }, pending);
+      for (const { time, event, ...detail } of sample.events) {
+        console.error(time, "[PLAYER]", event, JSON.stringify(detail));
+      }
       const state = timer.sample(sample.time - start, sample.position, sample.frames,
         sample.reloads.map(time => time - start));
       metrics[`${phase}Ms`] = timer.latencyMs;
@@ -134,7 +177,7 @@ async function playback(page: Page, trial: Trial) {
       if (sample.error) return fail(sample.error);
       if (sample.ended) return fail("video ended early");
       if (state.timedOut) {
-        return fail(timer.latencyMs === null ? "no playback within 60s" : "45s interruption limit");
+        return fail(timer.latencyMs === null ? "no playback within 60s" : trial.interruptionLimitSec + "s interruption limit");
       }
       if (sample.position === null || timer.firstPosition === null) continue;
       // Check the landing point once per action. FreeTube rounds down to whole seconds

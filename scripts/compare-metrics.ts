@@ -18,6 +18,11 @@ export class PlaybackWindow {
   firstPosition: number | null = null;
   latencyMs: number | null = null;
   played = 0;
+  private readonly interruptionLimitMs: number;
+
+  constructor(interruptionLimitSec = 45) {
+    this.interruptionLimitMs = interruptionLimitSec * 1000;
+  }
 
   get stalls() {
     return this.timeline.stalls.length;
@@ -64,7 +69,7 @@ export class PlaybackWindow {
     this.lastFrames = frames;
     return {
       stalledMs,
-      timedOut: this.latencyMs !== null && ms - this.latencyMs - 1000 * this.played >= 45_000,
+      timedOut: this.latencyMs !== null && ms - this.latencyMs - 1000 * this.played >= this.interruptionLimitMs,
     };
   }
 }

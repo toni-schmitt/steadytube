@@ -124,6 +124,9 @@ export class MediaProxyRoutes {
         return new Response(null, { status: 499 });
       }
       if (err instanceof SemaphoreBusyError) {
+        this.logger.warn("RSS feed queue busy", {
+          kind, id, limit: this.config.rss.maxConcurrentUpstream, error: err.message,
+        });
         return new Response("Upstream feed proxy busy", {
           status: 503,
           headers: { "Content-Type": "text/plain; charset=utf-8" },
@@ -190,9 +193,21 @@ export class MediaProxyRoutes {
       `feed:${kind}:${id}`,
       reqSignal,
       async (sharedSignal) => {
+        const queuedAt = performance.now();
         return await this.feedSemaphore.run(
           async () => {
+            const startedAt = performance.now();
             const result = await this.feedUpstream.fetchFeedUpstream(kind, id, upstreamUrl, sharedSignal);
+            const end = performance.now();
+            if (end - queuedAt >= 1000 || (result.status !== 200 && result.status !== 404)) {
+              const level = result.status === 429 || result.status >= 500 ? "warn" : "debug";
+              this.logger[level]("RSS feed upstream response", {
+                kind, id, status: result.status,
+                queueMs: Math.round(startedAt - queuedAt),
+                upstreamMs: Math.round(end - startedAt),
+                attemptMs: result.attemptElapsedMs,
+              });
+            }
 
             if (result.status === 200) {
               this.feedFamilyHistory.recordFeedLatency(kind, id, result.attemptElapsedMs);

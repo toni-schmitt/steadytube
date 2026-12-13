@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createLogger } from "../src/logger.ts";
+import { createLogger, logError } from "../src/logger.ts";
 
 const MAX_LOG_FILE_BYTES = 10 * 1024 * 1024;
 
@@ -32,6 +32,41 @@ const setStdoutIsTty = (isTty: boolean) => {
 };
 
 describe("createLogger", () => {
+  test("diagnostics can leave the comparison runner's stdout free for JSON", () => {
+    const logger = createLogger({ level: "debug", consoleStream: process.stderr });
+    logger.debug("isolated request");
+    logger.info("isolated reply");
+    expect(process.stdout.write).not.toHaveBeenCalled();
+    expect(process.stderr.write).toHaveBeenCalledTimes(2);
+  });
+
+  test("keeps error context without recording signed URLs or header values", () => {
+    const logger = createLogger({ level: "warn", logDir: tmpDir });
+    logger.info("filtered");
+    logger.warn("upstream", {
+      error: new Error("Too many redirects fetching https://example.com/watch?sig=SECRET"),
+      stderr: "Cookie: SECRET\nAuthorization: Bearer SECRET",
+      bytes: 42n,
+    });
+    const file = fs.readFileSync(path.join(tmpDir, "daemon.log"), "utf8");
+    expect(file).toContain("Too many redirects fetching [url]");
+    expect(file).toContain('"bytes":"42"');
+    expect(file).not.toContain("SECRET");
+    expect(file).not.toContain("filtered");
+  });
+
+  test("unserializable metadata does not drop the event or break later writes", () => {
+    expect(logError(Object.create(null))).toBe("[unreadable error]");
+    const logger = createLogger({ level: "info", logDir: tmpDir });
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    logger.warn("unusual failure", cyclic);
+    logger.info("next event");
+    const file = fs.readFileSync(path.join(tmpDir, "daemon.log"), "utf8");
+    expect(file).toContain('[WARN] unusual failure {"metadataError":"unserializable"}');
+    expect(file).toContain("[INFO] next event");
+  });
+
   test("writes only to the log file when stdout is not a terminal", () => {
     setStdoutIsTty(false);
     const logger = createLogger({ level: "info", logDir: tmpDir });

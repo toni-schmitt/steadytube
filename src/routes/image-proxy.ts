@@ -130,11 +130,12 @@ export class ImageProxyRoutes {
         return new Response(null, { status: 499 });
       }
       if (err instanceof SemaphoreBusyError) {
+        this.logger.warn("Image proxy queue busy", { error: err.message });
         return new Response("Upstream image proxy busy", { status: 503 });
       }
       const errMsg = err instanceof Error ? err.message : String(err);
       this.logger.warn("Image IPv4 proxy error", {
-        cacheKey,
+        imageKind: cacheKey.startsWith("vi:") ? "thumbnail" : "ggpht",
         error: errMsg,
       });
       return new Response(null, { status: 502 });

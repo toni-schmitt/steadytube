@@ -1,8 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type Logger, noopLogger } from "../src/logger.ts";
-import type { StreamTargetRemote } from "../src/media/video-resolver.ts";
 import { paceResponseStream } from "../src/routes/playback-pacer.ts";
-import { buildStreamResponse, type PlaybackUpstreamDeps } from "../src/routes/playback-upstream.ts";
 import { tapBodyOutcome } from "../src/routes/stream-guards.ts";
 
 // Delivers the given chunk and then never closes, like an upstream that stalls mid-segment.
@@ -91,11 +88,11 @@ describe("tapBodyOutcome", () => {
         controller.close();
       },
     });
-    const tapped = tapBodyOutcome(source, abort.signal, (...args) => ended.push(args));
     // A pacing wait that only ends when the request is aborted.
     const sleep = (_ms: number, signal: AbortSignal) =>
       new Promise<void>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
-    const reader = paceResponseStream(tapped, 10, 0, 1000, abort.signal, { now: () => 0, sleep }).getReader();
+    const paced = paceResponseStream(source, 10, 0, 1000, abort.signal, { now: () => 0, sleep });
+    const reader = tapBodyOutcome(paced, abort.signal, (...args) => ended.push(args)).getReader();
 
     expect((await reader.read()).value?.byteLength).toBe(2);
     const held = reader.read();
@@ -104,7 +101,7 @@ describe("tapBodyOutcome", () => {
 
     abort.abort();
     await expect(held).rejects.toThrow();
-    expect(ended).toEqual([["aborted", 10, undefined]]);
+    expect(ended).toEqual([["aborted", 2, undefined]]);
   });
 
   test("reports an upstream failure as an error with its cause", async () => {
@@ -120,42 +117,5 @@ describe("tapBodyOutcome", () => {
 
     await expect(reader.read()).rejects.toThrow("stalled");
     expect(ended).toEqual([["error", 0, failure]]);
-  });
-});
-
-describe("buildStreamResponse", () => {
-  test("logs range and bytes sent at info level when the player drops a segment mid-body", async () => {
-    const lines: { msg: string; meta?: Record<string, unknown> }[] = [];
-    const logger: Logger = { ...noopLogger, info: (msg, meta) => lines.push({ msg, meta }) };
-    const deps: PlaybackUpstreamDeps = {
-      fetchRaw: (async () => new Response(null)) as PlaybackUpstreamDeps["fetchRaw"],
-      streamStallTimeoutMs: 15_000,
-      logger,
-    };
-    const abort = new AbortController();
-    const req = new Request("http://127.0.0.1:8787/videoplayback", { signal: abort.signal });
-    const upstream = new Response(stalledAfter(new Uint8Array(4)), {
-      status: 206,
-      headers: { "Content-Range": "bytes 100-109/5000", "Content-Length": "10" },
-    });
-    const target = { videoId: "dQw4w9WgXcQ", formatId: "315", tier: 1, mimeType: "video/webm" } as StreamTargetRemote;
-
-    const res = buildStreamResponse(deps, req, upstream, target, 10, () => {});
-    const reader = res.body?.getReader();
-    await reader?.read();
-    abort.abort();
-    await reader?.cancel().catch(() => {});
-
-    expect(lines).toHaveLength(1);
-    expect(lines[0]?.msg).toBe("Playback body ended");
-    expect(lines[0]?.meta).toMatchObject({
-      videoId: "dQw4w9WgXcQ",
-      formatId: "315",
-      tier: 1,
-      range: "bytes 100-109/5000",
-      outcome: "aborted",
-      bytesSent: 4,
-      expectedBytes: 10,
-    });
   });
 });

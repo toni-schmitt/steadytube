@@ -122,6 +122,7 @@ export function paceResponseStream(
   targetDurationMs: number,
   signal?: AbortSignal,
   deps: PaceStreamDeps = {},
+  timing?: { waitMs: number; waitingSince?: number },
 ): ReadableStream<Uint8Array> {
   if (targetDurationMs <= 0 || expectedBytes <= 0) return source;
   const now = deps.now ?? (() => performance.now());
@@ -157,8 +158,16 @@ export function paceResponseStream(
         const take = Math.min(maxChunk, pending.byteLength);
         const final = sent + take >= expectedBytes;
         const due = startedAtMs + targetDurationMs * (final ? 1 : sent / expectedBytes);
-        const wait = due - now();
-        if (wait > 0 && (final || wait >= 25)) await sleep(wait, stopped);
+        const before = now();
+        const wait = due - before;
+        if (wait > 0 && (final || wait >= 25)) {
+          if (timing) timing.waitingSince = before;
+          await sleep(wait, stopped);
+          if (timing) {
+            timing.waitMs += now() - before;
+            timing.waitingSince = undefined;
+          }
+        }
         stopped.throwIfAborted();
         controller.enqueue(pending.subarray(0, take));
         pending = pending.subarray(take);

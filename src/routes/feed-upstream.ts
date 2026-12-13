@@ -181,6 +181,7 @@ export class FeedUpstream {
       throw getAbortError(sharedSignal);
     }
 
+    const startedAt = performance.now();
     const feedFetch: FeedFetch = { kind, id, upstreamUrl, sharedSignal };
     const ctrl0 = new AbortController();
     const ctrl1 = new AbortController();
@@ -223,10 +224,15 @@ export class FeedUpstream {
         return await this.handleUnhedgedOutcome(feedFetch, ctrl1, await attempt0Promise);
       }
 
+      const hedgeAfterMs = Math.round(performance.now() - startedAt);
       const hedgeRace = this.raceHedgedAttempts(feedFetch, attempt0Promise, ctrl1, releaseHedgePermit);
       try {
         const { attemptIndex, outcome } = await hedgeRace;
         this.abortLosingAttempt(attemptIndex, attempt0Settled, ctrl0, ctrl1);
+        this.logger.debug("RSS feed hedge finished", {
+          kind, id, winner: attemptIndex === 0 ? "primary" : "hedge", hedgeAfterMs,
+          elapsedMs: Math.round(performance.now() - startedAt),
+        });
         return finishOutcome(outcome, sharedSignal);
       } catch (aggErr) {
         const outcomes =
@@ -349,11 +355,6 @@ export class FeedUpstream {
     ctrl1: AbortController,
     releaseHedgePermit: () => void,
   ): Promise<{ attemptIndex: 0 | 1; outcome: FeedAttemptOutcome }> {
-    this.logger.debug("RSS feed upstream attempt slow; hedging on fresh connection", {
-      kind: feedFetch.kind,
-      id: feedFetch.id,
-      elapsedMs: this.feedHedgeDelayMs,
-    });
     const attempt1Promise = this.runAttempt(feedFetch, ctrl1, {
       freshConnection: true,
       alternateIpv4: true,
@@ -361,19 +362,16 @@ export class FeedUpstream {
       releaseHedgePermit();
     });
 
-    let non200Count = 0;
+    let won = false;
     const toWinning200 = (attemptIndex: 0 | 1, promise: Promise<FeedAttemptOutcome>) =>
       promise.then((outcome) => {
         if (outcome.kind === "response" && outcome.status === 200) {
+          won = true;
           return { attemptIndex, outcome };
         }
-        if (++non200Count === 1 && !feedFetch.sharedSignal.aborted) {
-          this.logOutcome(
-            feedFetch,
-            "RSS feed upstream attempt failed; waiting on other attempt",
-            outcome,
-            attemptIndex,
-          );
+        // The winner deliberately cancels its peer. That cancellation isn't a failed attempt.
+        if (!won && !feedFetch.sharedSignal.aborted) {
+          this.logOutcome(feedFetch, "RSS feed hedge attempt returned no 200", outcome, attemptIndex);
         }
         throw outcome;
       });

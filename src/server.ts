@@ -8,6 +8,7 @@ import { ipv4Fetch, ipv4FetchRaw, type FetchLike } from "./net/ipv4-fetch.ts";
 import { BrowseRoutes } from "./routes/browse.ts";
 import { MediaProxyRoutes, type MediaProxyOptions } from "./routes/media-proxy.ts";
 import { createRequestHandler } from "./routes/router.ts";
+import { APP_VERSION } from "./routes/stats.ts";
 import { VideoRoutes } from "./routes/video.ts";
 import { VideoPlaybackRoute } from "./routes/videoplayback.ts";
 
@@ -189,15 +190,23 @@ export function startServer(config: AppConfig, overrides: AppOverrides = {}) {
   app.ephemeralStore.startPeriodicCleanup();
 
   app.logger.info("steadytube listening", {
+    version: APP_VERSION,
+    bun: Bun.version,
+    pid: process.pid,
+    logLevel: config.logLevel,
     url: `http://${server.hostname}:${server.port}`,
+    streamStallTimeoutMs: config.playback.streamStallTimeoutMs,
+    ytDlpTimeoutMs: config.playback.ytDlpTimeoutMs,
+    tier2AuthConfigured: config.playback.authFallback.enabled,
+    tier3BufferEnabled: config.playback.ephemeralBuffer.enabled,
+  });
+  app.logger.debug("Daemon paths", {
     configPath: config.configPath,
     cacheDir: config.cacheDir,
     logDir: config.logDir,
     ytDlp: config.binaries.ytDlp,
     deno: config.binaries.deno,
     ffmpeg: config.binaries.ffmpeg,
-    tier2AuthConfigured: config.playback.authFallback.enabled,
-    tier3BufferEnabled: config.playback.ephemeralBuffer.enabled,
   });
 
   return {

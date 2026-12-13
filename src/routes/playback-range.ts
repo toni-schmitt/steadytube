@@ -40,7 +40,11 @@ function compareUintStrings(a: string, b: string): number {
 
 export type UpstreamValidationResult =
   | { ok: true; expectedBodyBytes: number | null }
-  | { ok: false; reason: "layout_mismatch" | "recoverable_protocol" };
+  | { ok: false; reason:
+      | "layout_mismatch" | "unexpected_encoding" | "invalid_length" | "unexpected_status"
+      | "unsolicited_range" | "invalid_content_range" | "missing_total" | "length_mismatch"
+      | "interval_mismatch" | "satisfiable_range" | "invalid_split_response"
+    };
 
 /**
  * Strictly validate upstream 200 / 206 / 416 headers BEFORE forwarding headers/bytes to Shaka:
@@ -59,7 +63,7 @@ export function validateUpstreamSegmentResponse(
 ): UpstreamValidationResult {
   const ce = (res.headers.get("content-encoding") || "").trim().toLowerCase();
   if ((res.status === 200 || res.status === 206) && ce.length > 0 && ce !== "identity") {
-    return { ok: false, reason: "recoverable_protocol" };
+    return { ok: false, reason: "unexpected_encoding" };
   }
 
   const rawCl = res.headers.get("content-length");
@@ -67,11 +71,11 @@ export function validateUpstreamSegmentResponse(
   if (rawCl !== null) {
     const trimmed = rawCl.trim();
     if (!/^\d+$/.test(trimmed)) {
-      return { ok: false, reason: "recoverable_protocol" };
+      return { ok: false, reason: "invalid_length" };
     }
     parsedCl = Number(trimmed);
     if (!Number.isFinite(parsedCl) || parsedCl < 0) {
-      return { ok: false, reason: "recoverable_protocol" };
+      return { ok: false, reason: "invalid_length" };
     }
   }
 
@@ -93,7 +97,7 @@ export function validateUpstreamSegmentResponse(
     };
   }
 
-  return { ok: false, reason: "recoverable_protocol" };
+  return { ok: false, reason: "unexpected_status" };
 }
 
 function validatePartialContentResponse(
@@ -103,15 +107,15 @@ function validatePartialContentResponse(
   parsedCl: number | null,
 ): UpstreamValidationResult {
   if (outboundRange === null) {
-    return { ok: false, reason: "recoverable_protocol" };
+    return { ok: false, reason: "unsolicited_range" };
   }
   const parsedCr = parseContentRangeHeader(res.headers.get("content-range"));
   if (!parsedCr || !("start" in parsedCr)) {
-    return { ok: false, reason: "recoverable_protocol" };
+    return { ok: false, reason: "invalid_content_range" };
   }
   if (expectedTotal > 0) {
     if (parsedCr.total === null) {
-      return { ok: false, reason: "recoverable_protocol" };
+      return { ok: false, reason: "missing_total" };
     }
     if (parsedCr.total !== expectedTotal) {
       return { ok: false, reason: "layout_mismatch" };
@@ -119,7 +123,7 @@ function validatePartialContentResponse(
   }
   const rangeLen = parsedCr.end - parsedCr.start + 1;
   if (parsedCl !== null && parsedCl !== rangeLen) {
-    return { ok: false, reason: "recoverable_protocol" };
+    return { ok: false, reason: "length_mismatch" };
   }
 
   // Verify returned interval matches the forwarded single Range
@@ -127,10 +131,10 @@ function validatePartialContentResponse(
   if (refTotal > 0) {
     const parsedReq = parseHttpRangeHeader(outboundRange, refTotal);
     if (parsedReq === "unsatisfiable") {
-      return { ok: false, reason: "recoverable_protocol" };
+      return { ok: false, reason: "interval_mismatch" };
     }
     if (parsedReq.isPartial && (parsedCr.start !== parsedReq.start || parsedCr.end !== parsedReq.end)) {
-      return { ok: false, reason: "recoverable_protocol" };
+      return { ok: false, reason: "interval_mismatch" };
     }
   } else {
     const spec = parseByteRangeSpec(outboundRange);
@@ -138,18 +142,18 @@ function validatePartialContentResponse(
       const { rawStart, rawEnd } = spec;
       if (rawStart === "") {
         const trimmedDigits = rawEnd.replace(/^0+/, "");
-        if (!trimmedDigits) return { ok: false, reason: "recoverable_protocol" };
+        if (!trimmedDigits) return { ok: false, reason: "interval_mismatch" };
         const maxSuffix = trimmedDigits.length > 15 ? Infinity : Number(trimmedDigits);
         if (rangeLen > maxSuffix) {
-          return { ok: false, reason: "recoverable_protocol" };
+          return { ok: false, reason: "interval_mismatch" };
         }
       } else {
         const reqStart = Number(rawStart);
         if (!Number.isFinite(reqStart) || parsedCr.start !== reqStart) {
-          return { ok: false, reason: "recoverable_protocol" };
+          return { ok: false, reason: "interval_mismatch" };
         }
         if (rawEnd !== "" && compareUintStrings(String(parsedCr.end), rawEnd) > 0) {
-          return { ok: false, reason: "recoverable_protocol" };
+          return { ok: false, reason: "interval_mismatch" };
         }
       }
     }
@@ -164,14 +168,14 @@ function validateRangeNotSatisfiableResponse(
   expectedTotal: number,
 ): UpstreamValidationResult {
   if (outboundRange === null) {
-    return { ok: false, reason: "recoverable_protocol" };
+    return { ok: false, reason: "unsolicited_range" };
   }
   let total = expectedTotal > 0 ? expectedTotal : null;
   const rawCr = res.headers.get("content-range");
   if (rawCr !== null) {
     const parsed = parseContentRangeHeader(rawCr);
     if (!parsed || !("unsatisfiableTotal" in parsed)) {
-      return { ok: false, reason: "recoverable_protocol" };
+      return { ok: false, reason: "invalid_content_range" };
     }
     if (expectedTotal > 0 && parsed.unsatisfiableTotal !== expectedTotal) {
       return { ok: false, reason: "layout_mismatch" };
@@ -181,7 +185,7 @@ function validateRangeNotSatisfiableResponse(
   // A 416 for a range inside the stream comes from a broken upstream URL, not from the player
   // asking past the end; passing it on would end playback instead of recovering.
   if (total !== null && parseHttpRangeHeader(outboundRange, total) !== "unsatisfiable") {
-    return { ok: false, reason: "recoverable_protocol" };
+    return { ok: false, reason: "satisfiable_range" };
   }
   return { ok: true, expectedBodyBytes: 0 };
 }
