@@ -83,15 +83,20 @@ async function playback(page: Page, trial: Trial) {
         try {
           const video = document.querySelector<HTMLVideoElement>("video.player");
           if (!video || events.length >= 50) return;
-          const ranges = (buffer ?? video).buffered;
+          let bufferedSec: number[][] | undefined;
+          try {
+            const ranges = (buffer ?? video).buffered;
+            bufferedSec = Array.from({ length: Math.min(5, ranges.length) }, (_, i) => [ranges.start(i), ranges.end(i)]);
+          } catch {
+            // A detached SourceBuffer can reject both the append and the range read.
+          }
           events.push({
             time: new Date().toISOString(), event, bytes,
             positionSec: video.currentTime, height: video.videoHeight, readyState: video.readyState,
-            mediaError: video.error?.code,
-            bufferedSec: Array.from({ length: Math.min(5, ranges.length) }, (_, i) => [ranges.start(i), ranges.end(i)]),
+            mediaError: video.error?.code, bufferedSec,
           });
         } catch {
-          // A detached source buffer may no longer have readable ranges.
+          // A diagnostic failure must never replace the player's original exception.
         }
       }
       for (const name of ["waiting", "playing", "error"]) {
