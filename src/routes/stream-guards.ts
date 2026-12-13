@@ -48,7 +48,7 @@ export type BodyOutcome = "complete" | "aborted" | "error";
  * ready, so a body that stalls, fails or is dropped by the player leaves no other trace.
  *
  * `aborted` means the consumer went away first: the request signal fired or the server
- * cancelled the stream. `bytes` counts what the server pulled, which can run one chunk
+ * cancelled the stream. `bytes` counts what the consumer pulled, which can run one chunk
  * ahead of what reached the socket.
  */
 export function tapBodyOutcome(
@@ -69,30 +69,34 @@ export function tapBodyOutcome(
   const onAbort = () => end("aborted");
   signal.addEventListener("abort", onAbort, { once: true });
 
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const { done, value } = await reader.read();
-        if (done) {
-          end("complete");
-          controller.close();
-          return;
-        }
-        if (value && value.byteLength > 0) {
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            end("complete");
+            controller.close();
+            return;
+          }
           bytes += value.byteLength;
           controller.enqueue(value);
+        } catch (err) {
+          if (signal.aborted) end("aborted");
+          else end("error", err);
+          controller.error(err);
         }
-      } catch (err) {
-        if (signal.aborted) end("aborted");
-        else end("error", err);
-        controller.error(err);
-      }
+      },
+      async cancel(reason) {
+        end("aborted");
+        await reader.cancel(reason).catch(() => {});
+      },
     },
-    async cancel(reason) {
-      end("aborted");
-      await reader.cancel(reason).catch(() => {});
-    },
-  });
+    // Read only when the consumer asks. A queued chunk would start the stall watchdog's next
+    // timer before the player wants the data, and would report the end of a body while the
+    // pacer still holds its last bytes back.
+    { highWaterMark: 0 },
+  );
 }
 
 /**

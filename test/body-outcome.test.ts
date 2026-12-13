@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { type Logger, noopLogger } from "../src/logger.ts";
 import type { StreamTargetRemote } from "../src/media/video-resolver.ts";
+import { paceResponseStream } from "../src/routes/playback-pacer.ts";
 import { buildStreamResponse, type PlaybackUpstreamDeps } from "../src/routes/playback-upstream.ts";
 import { tapBodyOutcome } from "../src/routes/stream-guards.ts";
 
@@ -30,6 +31,33 @@ describe("tapBodyOutcome", () => {
     expect(ended).toEqual([["complete", 5, undefined]]);
   });
 
+  test("reads its source only when the consumer asks, and reports the end only then", async () => {
+    const ended: unknown[][] = [];
+    let pulls = 0;
+    const source = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulls++;
+          if (pulls === 1) controller.enqueue(new Uint8Array(2));
+          else controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const reader = tapBodyOutcome(source, new AbortController().signal, (...args) => ended.push(args)).getReader();
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(pulls).toBe(0);
+
+    await reader.read();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(pulls).toBe(1);
+    expect(ended).toEqual([]);
+
+    await reader.read();
+    expect(ended).toEqual([["complete", 2, undefined]]);
+  });
+
   test("reports the bytes sent so far, once, when the client aborts a stalled body", async () => {
     const ended: unknown[][] = [];
     const abort = new AbortController();
@@ -42,6 +70,31 @@ describe("tapBodyOutcome", () => {
     await reader.cancel();
 
     expect(ended).toEqual([["aborted", 3, undefined]]);
+  });
+
+  test("does not report a paced body as complete while the pacer holds bytes back", async () => {
+    const ended: unknown[][] = [];
+    const abort = new AbortController();
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(10));
+        controller.close();
+      },
+    });
+    const tapped = tapBodyOutcome(source, abort.signal, (...args) => ended.push(args));
+    // A pacing wait that only ends when the request is aborted.
+    const sleep = (_ms: number, signal: AbortSignal) =>
+      new Promise<void>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    const reader = paceResponseStream(tapped, 10, 0, 1000, abort.signal, { now: () => 0, sleep }).getReader();
+
+    expect((await reader.read()).value?.byteLength).toBe(2);
+    const held = reader.read();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ended).toEqual([]);
+
+    abort.abort();
+    await expect(held).rejects.toThrow();
+    expect(ended).toEqual([["aborted", 10, undefined]]);
   });
 
   test("reports an upstream failure as an error with its cause", async () => {
