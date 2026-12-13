@@ -197,6 +197,43 @@ test("a short backward seek within the active three ranges reuses expired deadli
   expect([1, 2, 3, 4].map(plan)).toEqual([0, 0, 0, 0]);
 });
 
+// A 4K60 VP9 track with ~10 MiB cue segments (e.g. I3yPlzREZEU: 150 cues over
+// 827 s, 9.9 MiB average) never pushes a three-range window past the burst
+// thresholds, yet a post-seek refill of seventeen segments appends ~170 MiB
+// within seconds and stopped Shaka with error 3017 in stock FreeTube.
+test("a small-segment refill is paced once its cumulative bytes cross the soft threshold", () => {
+  const pacer = new VideoBurstPacer(makeVirtualClock().now);
+  const seg = 10 * MIB;
+  const plans: number[] = [];
+  for (let i = 0; i < 17; i++) {
+    plans.push(pacer.planSegment(TRACK, i * seg, (i + 1) * seg - 1).targetDurationMs);
+  }
+  // 13 x 10 MiB = 130 MiB stay free so playback resumes at line speed
+  expect(plans.slice(0, 13)).toEqual(Array<number>(13).fill(0));
+  // the fourteenth crosses the threshold cumulatively; no window of three ranges ever does
+  expect(plans[13]!).toBe(SOFT_PACE_MS);
+  // the wait resets the budget, so the burst's remaining segments stay free
+  expect(plans.slice(14)).toEqual([0, 0, 0]);
+});
+
+test("cumulative refill bytes trigger the shared refill budget when no window does", () => {
+  for (const [elapsed, expected] of [[0, 5_300], [3_700, 1_600]] as const) {
+    const clock = makeVirtualClock();
+    const pacer = new VideoBurstPacer(clock.now);
+    let pos = 0;
+    const plan = (mib: number, advanceMs = 0) => {
+      clock.advance(advanceMs);
+      const start = pos;
+      pos += mib * MIB;
+      return pacer.planSegment(TRACK, start, pos - 1).targetDurationMs;
+    };
+    expect(plan(50)).toBe(0);
+    expect(plan(50)).toBe(0);
+    expect(plan(40)).toBe(0);
+    expect(plan(40, elapsed)).toBe(expected);
+  }
+});
+
 test("paceResponseStream delivers exact bytes at targetDurationMs without exceeding 500ms gaps", async () => {
   const clock = makeVirtualClock();
   const payload = new Uint8Array(512 * 1024);
@@ -494,4 +531,20 @@ test.each(["local", "progressive", "disk"])("%s delivery retains the burst windo
   expect(peak.tier).toBe(path === "progressive" ? "3-stream" : "3-buffer");
   expect(peak.elapsedMs).toBeCloseTo(HARD_PACE_MS);
   expect(peak.cacheControl).toBe("no-store");
+});
+
+test("a small-segment refill through the route paces the fourteenth segment", async () => {
+  const { drain } = routeFixture();
+  const seg = 10 * MIB;
+  for (let i = 0; i < 13; i++) {
+    const free = await drain("315", i * seg, (i + 1) * seg - 1);
+    expect(free.elapsedMs).toBe(0);
+    expect(free.cacheControl).toBe("private, max-age=300");
+  }
+  const paced = await drain("315", 13 * seg, 14 * seg - 1);
+  expect(paced.totalRead).toBe(seg);
+  expect(paced.elapsedMs).toBeCloseTo(SOFT_PACE_MS);
+  expect(paced.cacheControl).toBe("no-store");
+  const after = await drain("315", 14 * seg, 15 * seg - 1);
+  expect(after.elapsedMs).toBe(0);
 });

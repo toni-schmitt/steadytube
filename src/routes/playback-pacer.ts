@@ -34,6 +34,8 @@ interface SegmentChain {
   segments: TrackedSegment[];
   count: number;
   lastActivity: number;
+  /** Bytes planned on this chain since its last paced wait. */
+  freeBytes: number;
 }
 
 export interface PaceStreamDeps {
@@ -84,7 +86,7 @@ export class VideoBurstPacer {
       break;
     }
     if (!chain) {
-      chain = { segments: [], count: 0, lastActivity: now };
+      chain = { segments: [], count: 0, lastActivity: now, freeBytes: 0 };
       chains.unshift(chain);
       if (chains.length > MAX_CHAINS_PER_TRACK) chains.pop();
     }
@@ -92,6 +94,7 @@ export class VideoBurstPacer {
     const previous = chain.segments.at(-1);
     const windowBytes = chain.segments.slice(-2).reduce((sum, s) => sum + s.end - s.start + 1, bytes);
     chain.count++;
+    const freeSum = chain.freeBytes + bytes;
     let targetDurationMs = 0;
     if (!small && previous && windowBytes > HARD_BURST_BYTES) {
       targetDurationMs = chain.count <= REFILL_SEGMENTS
@@ -106,7 +109,32 @@ export class VideoBurstPacer {
       targetDurationMs = SOFT_PACE_MS;
     }
 
-    const plan = { targetDurationMs, windowBytes };
+    // FreeTube appends each delivered range as soon as it arrives. Videos whose
+    // DASH segments are small (e.g. ~10 MiB VP9 4K60 cues) never push a window
+    // of three adjacent ranges past the thresholds above, yet a post-seek
+    // refill still appends 130+ MiB within seconds and stops Shaka with error
+    // 3017. Apply the same waits once the bytes delivered since the last wait
+    // cross the same thresholds, no matter how they were split into ranges.
+    if (targetDurationMs === 0 && freeSum > SOFT_BURST_BYTES) {
+      if (chain.count <= REFILL_SEGMENTS) {
+        if (freeSum > HARD_BURST_BYTES) {
+          targetDurationMs = Math.max(
+            0,
+            REFILL_BUDGET_MS - Math.max(0, startedAt - (previous?.startedAt ?? startedAt)),
+          );
+        }
+      } else if (freeSum > HARD_BURST_BYTES) {
+        targetDurationMs = HARD_PACE_MS;
+      } else if (previous?.plan.targetDurationMs !== HARD_PACE_MS) {
+        targetDurationMs = SOFT_PACE_MS;
+      }
+    }
+
+    const plan = {
+      targetDurationMs,
+      windowBytes: targetDurationMs > 0 && freeSum > windowBytes ? freeSum : windowBytes,
+    };
+    chain.freeBytes = targetDurationMs > 0 ? 0 : freeSum;
     chain.segments.push({ start, end, startedAt, plan });
     if (chain.segments.length > 3) chain.segments.shift();
     return plan;
