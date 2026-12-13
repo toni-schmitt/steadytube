@@ -159,7 +159,7 @@ function joinSegmentParts(
           !validateUpstreamSegmentResponse(range, next, total).ok
         ) {
           void next.body?.cancel().catch(() => {});
-          log.details.partContentRange = responseRange(next);
+          if (!signal.aborted) log.details.partContentRange = responseRange(next);
           throw partFailure("Invalid upstream range response", next.status);
         }
         reader = next.body.getReader();
