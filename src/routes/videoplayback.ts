@@ -1,6 +1,6 @@
 import type { AppConfig } from "../config.ts";
 import type { Logger } from "../logger.ts";
-import { noopLogger } from "../logger.ts";
+import { logError, noopLogger } from "../logger.ts";
 import { KNOWN_WEBM_AUDIO_ITAGS } from "../cache/disk-scan.ts";
 import type { EphemeralStore } from "../cache/ephemeral-store.ts";
 import {
@@ -8,7 +8,6 @@ import {
   probeLocalFileDashRanges,
 } from "../media/container-probe.ts";
 import {
-  doesTargetMatchRequestIdentity,
   type ExpectedTargetIdentity,
   findStreamTargetInRecord,
   formatDashLayoutKey,
@@ -19,6 +18,7 @@ import {
   type StreamTargetRemote,
   type VideoResolver,
 } from "../media/video-resolver.ts";
+import { requestIdentityMismatch } from "../media/stream-target.ts";
 import { VALID_VIDEO_ID_RE } from "../media/ytdlp.ts";
 import { raceWithAbort } from "../net/abort.ts";
 import { ipv4FetchRaw, type FetchLike } from "../net/ipv4-fetch.ts";
@@ -39,6 +39,7 @@ import {
   type PlaybackUpstreamDeps,
   proxyDirectUpstream,
 } from "./playback-upstream.ts";
+import { PlaybackLog, responseRange } from "./playback-log.ts";
 import { handleResolutionError } from "./video.ts";
 
 export { withStallWatchdog } from "./stream-guards.ts";
@@ -110,8 +111,18 @@ export class VideoPlaybackRoute {
       return new Response("Method Not Allowed", { status: 405 });
     }
 
-    const reqStartMs = this.now();
     const query = parsePlaybackQuery(url);
+    const log = new PlaybackLog(this.logger, this.now, req, query);
+    return log.observe(req, this.serve(req, url, origin, query, log));
+  }
+
+  private async serve(
+    req: Request,
+    url: URL,
+    origin: string,
+    query: PlaybackQuery,
+    log: PlaybackLog,
+  ): Promise<Response> {
     const { videoId, formatId, itag, expectedIdentity } = query;
 
     // Case 1: Standard daemon-issued proxy URL (?v=<id>&fid=<fid>&itag=<itag>...)
@@ -125,29 +136,33 @@ export class VideoPlaybackRoute {
         return Response.json({ error: "Missing fid" }, { status: 400 });
       }
 
-      const cachedRecord = this.resolver.getCached(videoId);
-      let target = cachedRecord
-        ? findStreamTargetInRecord(cachedRecord, formatId, itag, expectedIdentity)
-        : null;
-
-      if (!target && !cachedRecord) {
+      let record = this.resolver.getCached(videoId);
+      if (!record) {
         const diskResponse = this.serveCompatibleDiskEntry(req, videoId, query);
         if (diskResponse) {
-          return this.maybePaceVideoResponse(req, diskResponse, query, null, reqStartMs);
+          log.phase = "disk";
+          return this.maybePaceVideoResponse(req, diskResponse, query, null, log);
         }
 
         try {
-          const rec = await this.resolveAfterMiss(req, videoId, origin, query);
-          target = findStreamTargetInRecord(rec, formatId, itag, expectedIdentity);
+          log.phase = "resolve";
+          record = await this.resolveAfterMiss(req, videoId, origin, query);
+          log.details.resolveMs = Math.round(this.now() - log.startedAt);
         } catch (err) {
           if (req.signal.aborted) {
             return new Response(null, { status: 499 });
           }
+          log.details.reason = "resolution_failed";
           return handleResolutionError(this.logger, videoId, err, "videoplayback");
         }
       }
 
+      const target = findStreamTargetInRecord(record, formatId, itag, expectedIdentity);
       if (!target) {
+        const exact = record.targetsByFid.get(formatId);
+        log.details.reason = exact ? "identity_mismatch" : "missing_format";
+        if (exact) log.details.field = requestIdentityMismatch(exact, expectedIdentity);
+        log.details.recordGen = record.recordGen;
         // A record exists but lacks this representation: distinguish a stale/mismatched
         // representation from a missing format so Shaka reloads cleanly
         if (expectedIdentity || formatId.startsWith("tier3-")) {
@@ -156,8 +171,18 @@ export class VideoPlaybackRoute {
         return Response.json({ error: "Stream format not found" }, { status: 404 });
       }
 
-      const res = await this.serveTarget(req, target, origin, expectedIdentity);
-      return this.maybePaceVideoResponse(req, res, query, target.mimeType, reqStartMs);
+      // Use the advertised video representation. The same title can switch
+      // between codecs and resolutions without a new metadata request.
+      if (target.mimeType.startsWith("video/")) {
+        const format = record.adaptiveFormats?.find(f => f.itag === String(target.itag));
+        if (format?.size && /^\d+x\d+$/.test(format.size)) {
+          log.details.size = format.size;
+          log.details.fps = format.fps;
+          log.details.codec = format.encoding?.match(/^[a-zA-Z0-9_-]+/)?.[0];
+        }
+      }
+      const res = await this.serveTarget(req, target, origin, log, expectedIdentity);
+      return this.maybePaceVideoResponse(req, res, query, target.mimeType, log);
     }
 
     // Case 2: Invidious-style ?host=rrX.googlevideo.com fallback proxy (strictly validated host)
@@ -169,7 +194,7 @@ export class VideoPlaybackRoute {
           upstream.searchParams.append(key, value);
         }
       });
-      return await proxyDirectUpstream(this.upstreamDeps(), req, upstream.toString());
+      return await proxyDirectUpstream(this.upstreamDeps(log), req, upstream.toString());
     }
 
     return Response.json({ error: "Missing video stream parameters" }, { status: 400 });
@@ -252,12 +277,14 @@ export class VideoPlaybackRoute {
     req: Request,
     target: StreamTarget,
     origin: string,
+    log: PlaybackLog,
     expectedIdentity?: ExpectedTargetIdentity,
   ): Promise<Response> {
     if (req.signal.aborted) {
       return new Response(null, { status: 499 });
     }
 
+    log.phase = target.kind;
     // Tier 3 local ephemeral buffer file
     if (target.kind === "local") {
       return this.serveLocalTargetOr503(target, req);
@@ -280,6 +307,7 @@ export class VideoPlaybackRoute {
       current = target;
     }
 
+    log.phase = "remote";
     // Fast path for HEAD (including ranged HEAD per RFC 9110 §14.2) when exact length is known
     if (req.method === "HEAD" && current.clen > 0 && !current.stale) {
       return new Response(null, {
@@ -299,6 +327,7 @@ export class VideoPlaybackRoute {
     if (req.method === "GET" && knownTotal > 0) {
       const classified = classifyRequestedRange(req, knownTotal);
       if (classified.kind === "unsatisfiable") {
+        log.details.reason = "unsatisfiable_range";
         return new Response(null, {
           status: 416,
           headers: {
@@ -315,7 +344,8 @@ export class VideoPlaybackRoute {
 
     // If a previous body stalled on this target, immediately escalate before trying it again
     if (current.stale) {
-      const recovered = await this.recoverTarget(req, current, origin, expectedIdentity);
+      log.recovering({ reason: "stale_target", tier: current.tier, source: current.resolvedBy });
+      const recovered = await this.recoverTarget(req, current, origin, expectedIdentity, log);
       if (recovered instanceof Response) return recovered;
       // Nothing recovered: a stale target only stalled before, so it is still worth trying.
       if (recovered) current = recovered;
@@ -324,9 +354,18 @@ export class VideoPlaybackRoute {
     // Try current remote target over IPv4; transparently recover on 403/410/429/5xx/network/protocol error
     const outboundRange = getEffectiveOutboundRange(req);
     for (let attempt = 0; attempt < MAX_RECOVERY_ATTEMPTS; attempt++) {
+      log.phase = "upstream_headers";
+      log.details.tier = current.tier;
+      log.details.source = current.resolvedBy;
+      log.details.recordGen = current.recordGen;
+      const failure = {
+        tier: current.tier,
+        attempt: attempt + 1,
+        targetAgeMs: Date.now() - current.resolvedAt,
+      };
       try {
         const { res, validation } = await fetchUpstreamSegment(
-          this.upstreamDeps(),
+          this.upstreamDeps(log),
           req,
           current,
           outboundRange,
@@ -335,20 +374,26 @@ export class VideoPlaybackRoute {
         if (res.status === 200 || res.status === 206 || res.status === 416) {
           if (!validation.ok) {
             await res.body?.cancel().catch(() => {});
+            const invalid = {
+              ...failure,
+              reason: validation.reason,
+              upstreamStatus: res.status,
+              upstreamRange: responseRange(res),
+              expectedTotal: expectedIdentity?.clen || current.clen,
+              upstreamLength: res.headers.has("content-length") ? Number(res.headers.get("content-length")) : null,
+            };
             if (validation.reason === "layout_mismatch") {
+              Object.assign(log.details, invalid);
               this.resolver.markNeedsMetadataRefresh(current.videoId, current.formatId, current);
               return new Response("Stream representation changed; reload required", { status: 410 });
             }
             if (attempt === MAX_RECOVERY_ATTEMPTS - 1) {
+              Object.assign(log.details, invalid);
               return new Response("Invalid upstream segment response", { status: 502 });
             }
-            this.logger.warn("Upstream /videoplayback returned malformed/mismatched 206/200 headers; recovering", {
-              videoId: current.videoId,
-              formatId: current.formatId,
-              status: res.status,
-              attempt,
-            });
+            log.recovering(invalid);
           } else if (res.status === 416) {
+            log.details.reason = "upstream_range_unsatisfiable";
             await res.body?.cancel().catch(() => {});
             const outHeaders = new Headers({
               "Content-Type": res.headers.get("content-type") || current.mimeType,
@@ -362,7 +407,7 @@ export class VideoPlaybackRoute {
             return new Response(null, { status: 416, headers: outHeaders });
           } else {
             return buildStreamResponse(
-              this.upstreamDeps(),
+              this.upstreamDeps(log),
               req,
               res,
               current,
@@ -373,40 +418,29 @@ export class VideoPlaybackRoute {
         } else {
           await res.body?.cancel().catch(() => {});
 
+          const refused = { ...failure, reason: "upstream_status", upstreamStatus: res.status };
           if (!isRecoverableStatus(res.status) || attempt === MAX_RECOVERY_ATTEMPTS - 1) {
+            Object.assign(log.details, refused);
             return new Response(null, { status: res.status });
           }
-
-          this.logger.warn("Upstream /videoplayback returned recoverable error", {
-            videoId: current.videoId,
-            formatId: current.formatId,
-            status: res.status,
-            tier: current.tier,
-            attempt,
-          });
+          log.recovering(refused);
         }
       } catch (err) {
         if (req.signal.aborted) {
           return new Response(null, { status: 499 });
         }
+        const failed = { ...failure, reason: "network_error", error: logError(err) };
         if (attempt === MAX_RECOVERY_ATTEMPTS - 1) {
-          this.logger.error("Upstream /videoplayback failed after recovery attempts", {
-            videoId: current.videoId,
-            formatId: current.formatId,
-            error: err instanceof Error ? err.message : String(err),
-          });
+          Object.assign(log.details, failed);
           return new Response("Upstream stream error", { status: 502 });
         }
-        this.logger.warn("Upstream /videoplayback network error; recovering", {
-          videoId: current.videoId,
-          formatId: current.formatId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        log.recovering(failed);
       }
 
-      const recovered = await this.recoverTarget(req, current, origin, expectedIdentity);
+      const recovered = await this.recoverTarget(req, current, origin, expectedIdentity, log);
       if (recovered instanceof Response) return recovered;
       if (!recovered) {
+        log.details.reason = "recovery_exhausted";
         return new Response("Upstream stream unavailable", { status: 503 });
       }
       current = recovered;
@@ -425,7 +459,10 @@ export class VideoPlaybackRoute {
     current: StreamTargetRemote,
     origin: string,
     expectedIdentity: ExpectedTargetIdentity | undefined,
+    log: PlaybackLog,
   ): Promise<Response | StreamTargetRemote | null> {
+    log.phase = "recovery";
+    const start = this.now();
     let recovered: StreamTarget | null = null;
     try {
       recovered = await raceWithAbort(
@@ -443,11 +480,9 @@ export class VideoPlaybackRoute {
       if (req.signal.aborted) {
         return new Response(null, { status: 499 });
       }
-      this.logger.warn("Mid-playback recovery failed", {
-        videoId: current.videoId,
-        formatId: current.formatId,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      log.details.recoveryError = logError(err);
+    } finally {
+      log.recoveryMs = (log.recoveryMs ?? 0) + this.now() - start;
     }
 
     if (req.signal.aborted) {
@@ -456,9 +491,18 @@ export class VideoPlaybackRoute {
     if (!recovered) {
       return null;
     }
-    if (!doesTargetMatchRequestIdentity(recovered, expectedIdentity)) {
+    const mismatch = requestIdentityMismatch(recovered, expectedIdentity);
+    if (mismatch) {
+      log.details.reason = "recovered_identity_mismatch";
+      log.details.field = mismatch;
       return new Response("Stream representation changed; reload required", { status: 410 });
     }
+    delete log.details.parts;
+    delete log.details.partRange;
+    delete log.details.tier;
+    delete log.details.source;
+    delete log.details.recordGen;
+    log.phase = recovered.kind;
     if (recovered.kind === "local") {
       return this.serveLocalTargetOr503(recovered, req);
     }
@@ -510,8 +554,9 @@ export class VideoPlaybackRoute {
     res: Response,
     query: PlaybackQuery,
     mimeTypeHint: string | null,
-    reqStartMs: number,
+    log: PlaybackLog,
   ): Response {
+    const reqStartMs = log.startedAt;
     if (req.method !== "GET" || res.status !== 206 || !res.body) {
       return res;
     }
@@ -529,19 +574,12 @@ export class VideoPlaybackRoute {
     const { videoId, formatId, urlLayout, urlRev, urlXtags } = query;
     const trackKey = JSON.stringify([videoId, formatId, parsedCr.total, urlLayout, urlRev, urlXtags]);
     const plan = this.burstPacer.planSegment(trackKey, parsedCr.start, parsedCr.end, reqStartMs);
-    if (plan.targetDurationMs <= 0) {
-      return res;
-    }
+    log.details.windowBytes = plan.windowBytes;
+    if (plan.targetDurationMs <= 0) return res;
 
     const expectedBytes = parsedCr.end - parsedCr.start + 1;
-    this.logger.debug("Pacing large video segments", {
-      videoId,
-      formatId,
-      range: `bytes=${parsedCr.start}-${parsedCr.end}`,
-      windowBytes: plan.windowBytes,
-      targetDurationMs: plan.targetDurationMs,
-    });
-
+    log.details.targetDurationMs = plan.targetDurationMs;
+    log.pace = { waitMs: 0 };
     const pacedBody = paceResponseStream(
       res.body,
       expectedBytes,
@@ -549,6 +587,7 @@ export class VideoPlaybackRoute {
       plan.targetDurationMs,
       req.signal,
       this.paceStreamDeps,
+      log.pace,
     );
     const headers = new Headers(res.headers);
     // A cached replay would bypass pacing on a retry or seek.
@@ -560,11 +599,11 @@ export class VideoPlaybackRoute {
     });
   }
 
-  private upstreamDeps(): PlaybackUpstreamDeps {
+  private upstreamDeps(log: PlaybackLog): PlaybackUpstreamDeps {
     return {
       fetchRaw: this.fetchRaw,
       streamStallTimeoutMs: this.config.playback.streamStallTimeoutMs,
-      logger: this.logger,
+      log,
     };
   }
 }

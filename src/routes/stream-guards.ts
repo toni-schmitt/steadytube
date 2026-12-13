@@ -44,8 +44,7 @@ export type BodyOutcome = "complete" | "aborted" | "error";
 
 /**
  * Pass-through that reports once how a response body ended and how many bytes had been
- * handed to the HTTP server by then. The access log line is written when the headers are
- * ready, so a body that stalls, fails or is dropped by the player leaves no other trace.
+ * handed to the HTTP server by then. Put this after any pacing or other transforms.
  *
  * `aborted` means the consumer went away first: the request signal fired or the server
  * cancelled the stream. `bytes` counts what the consumer pulled, which can run one chunk
@@ -55,6 +54,7 @@ export function tapBodyOutcome(
   source: ReadableStream<Uint8Array>,
   signal: AbortSignal,
   onEnd: (outcome: BodyOutcome, bytes: number, error?: unknown) => void,
+  onChunk?: (bytes: number) => void,
 ): ReadableStream<Uint8Array> {
   const reader = source.getReader();
   let bytes = 0;
@@ -81,8 +81,9 @@ export function tapBodyOutcome(
             controller.close();
             return;
           }
-          bytes += value.byteLength;
           controller.enqueue(value);
+          bytes += value.byteLength;
+          if (value.byteLength > 0) onChunk?.(bytes);
         } catch (err) {
           if (signal.aborted) end("aborted");
           else end("error", err);
@@ -95,8 +96,7 @@ export function tapBodyOutcome(
       },
     },
     // Read only when the consumer asks. A queued chunk would start the stall watchdog's next
-    // timer before the player wants the data, and would report the end of a body while the
-    // pacer still holds its last bytes back.
+    // timer before the player wants the data.
     { highWaterMark: 0 },
   );
 }
@@ -114,7 +114,7 @@ export function withStallWatchdog(
   source: ReadableStream<Uint8Array>,
   stallTimeoutMs: number,
   signal: AbortSignal | undefined,
-  onStall: () => void,
+  onStall: (cause: "stall" | "truncated" | "overrun" | "read_error", bytes: number) => void,
   expectedBodyBytes?: number | null,
 ): ReadableStream<Uint8Array> {
   const reader = source.getReader();
@@ -132,10 +132,10 @@ export function withStallWatchdog(
     }
   };
 
-  const reportStallOnce = () => {
+  const reportStallOnce = (cause: Parameters<typeof onStall>[0]) => {
     if (stallReported || cancelled || clientAborted || signal?.aborted) return;
     stallReported = true;
-    onStall();
+    onStall(cause, totalRead);
   };
 
   const onSignalAbort = () => {
@@ -178,7 +178,7 @@ export function withStallWatchdog(
         }
         stalled = true;
         cleanup();
-        reportStallOnce();
+        reportStallOnce("stall");
         reader.cancel(new Error("Upstream stream stalled")).catch(() => {});
         try {
           controller.error(new Error(`Upstream stream stalled for ${stallTimeoutMs}ms`));
@@ -207,7 +207,7 @@ export function withStallWatchdog(
             expectedBodyBytes !== undefined &&
             totalRead < expectedBodyBytes
           ) {
-            reportStallOnce();
+            reportStallOnce("truncated");
             controller.error(
               new Error(`Upstream stream truncated early (${totalRead} < ${expectedBodyBytes} bytes)`),
             );
@@ -222,7 +222,7 @@ export function withStallWatchdog(
             totalRead > expectedBodyBytes
           ) {
             cleanup();
-            reportStallOnce();
+            reportStallOnce("overrun");
             await reader.cancel(new Error("Upstream stream exceeded expected byte length")).catch(() => {});
             controller.error(
               new Error(`Upstream stream exceeded expected length (${totalRead} > ${expectedBodyBytes} bytes)`),
@@ -235,7 +235,7 @@ export function withStallWatchdog(
         cleanup();
         if (!stalled && !cancelled) {
           if (!clientAborted && !signal?.aborted) {
-            reportStallOnce();
+            reportStallOnce("read_error");
           }
           try {
             controller.error(clientAborted || signal?.aborted ? getAbortError(signal) : err);

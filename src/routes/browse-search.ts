@@ -107,9 +107,9 @@ export class SearchRoutes {
       return Response.json(rebindBrowseItemsOrigin(session.pages[page - 1] || [], CACHE_ORIGIN, origin));
     } catch (err) {
       this.logger.warn("Search failed", {
-        q,
+        queryLength: q.length,
         page,
-        error: err instanceof Error ? err.message : String(err),
+        error: err instanceof Error ? err.name : "unknown",
       });
       return Response.json(
         { error: err instanceof Error ? err.message : "Search failed" },
@@ -137,9 +137,9 @@ export class SearchRoutes {
         suggestions: Array.isArray(suggestions) ? suggestions : [],
       });
     } catch (err) {
-      this.logger.warn("Search suggestions failed", {
-        q,
-        error: err instanceof Error ? err.message : String(err),
+      this.logger.debug("Search suggestions failed", {
+        queryLength: q.length,
+        error: err instanceof Error ? err.name : "unknown",
       });
       return Response.json({ query: q, suggestions: [] });
     }

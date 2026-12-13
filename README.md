@@ -177,8 +177,16 @@ curl -s http://127.0.0.1:8787/api/v1/stats
 
 **View live logs:**
 ```sh
-tail -f ~/Library/Logs/steadytube/daemon.log
+tail -F ~/Library/Logs/steadytube/daemon.log
 ```
+
+The default `info` level includes playback recoveries, cancellations, paced segments, and requests taking at least five seconds. For a full trace, set `"logLevel": "debug"` in the config file, restart SteadyTube and reproduce the problem. Record the local time, the video timestamp and the quality selected in FreeTube. Log timestamps use UTC. Check `daemon.log.1` too if the log rotated at 10 MiB.
+
+Follow a playback `requestId` within one daemon run. `Playback request pending` is a five-second progress report. `Playback response` covers requests such as rejected ranges and HEAD. For a streamed response, read `Playback body ended` and compare `bytesSent` with `expectedBytes`. A `206` describes the response headers. A `complete` body means the HTTP server pulled the stream to the end. Only the player can confirm that it accepted and decoded those bytes.
+
+`headersMs` and `firstByteMs` start at request arrival. `maxGapMs` measures the longest pause from headers through the last body read, including client backpressure. `recoveryMs` and `paceWaitMs` are already included in `elapsedMs`. `windowBytes` counts the pacer's recent requested ranges. FreeTube tracks its buffer occupancy separately. An `aborted` body can be a seek or a quality change.
+
+For a spinner after complete transfers, [compare playback with player diagnostics](docs/compare-freetube.md#diagnose-a-playback-stall). Logs can reveal video and channel IDs and local paths. Review excerpts before sharing them and return to `info` when done.
 
 **Uninstall:**
 ```sh

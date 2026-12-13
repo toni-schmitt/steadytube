@@ -216,31 +216,39 @@ export function doesTargetMatchRequestIdentity(
   target: StreamTarget,
   expected?: ExpectedTargetIdentity,
 ): boolean {
-  if (!expected) return true;
+  return requestIdentityMismatch(target, expected) === null;
+}
+
+// Report the mismatched field without logging revision or track tokens.
+export function requestIdentityMismatch(
+  target: StreamTarget,
+  expected?: ExpectedTargetIdentity,
+): keyof ExpectedTargetIdentity | null {
+  if (!expected) return null;
   if (expected.layout) {
     const actualLayout = formatDashLayoutKey(target.dashRanges);
     if (!actualLayout || actualLayout !== expected.layout) {
-      return false;
+      return "layout";
     }
   }
   if (expected.clen && expected.clen > 0) {
     const exactSize = target.kind === "remote" ? target.clen : target.size;
     // Unknown length (0) must NEVER satisfy a URL issued with an exact clen
     if (exactSize !== expected.clen) {
-      return false;
+      return "clen";
     }
   }
   if (expected.rev) {
     if (!target.rev || target.rev !== expected.rev) {
-      return false;
+      return "rev";
     }
   }
   if (expected.xtags) {
     if (!target.xtags || target.xtags !== expected.xtags) {
-      return false;
+      return "xtags";
     }
   }
-  return true;
+  return null;
 }
 
 /**

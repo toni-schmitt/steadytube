@@ -1,5 +1,6 @@
 import { parseByteRangeSpec, parseHttpRangeHeader } from "../cache/http-range.ts";
-import type { Logger } from "../logger.ts";
+import { logError } from "../logger.ts";
+import { type PlaybackLog, responseRange } from "./playback-log.ts";
 import { MAX_DASH_HEADER_PROBE_BYTES } from "../media/container-probe.ts";
 import { ALLOWED_GOOGLEVIDEO_HOST } from "../media/remote-dash-probe.ts";
 import { parseRangeBounds, type StreamTargetRemote } from "../media/video-resolver.ts";
@@ -10,14 +11,14 @@ import {
   type UpstreamValidationResult,
   validateUpstreamSegmentResponse,
 } from "./playback-range.ts";
-import { tapBodyOutcome, tapStreamHash, withStallWatchdog } from "./stream-guards.ts";
+import { tapStreamHash, withStallWatchdog } from "./stream-guards.ts";
 
 export { ALLOWED_GOOGLEVIDEO_HOST };
 
 export interface PlaybackUpstreamDeps {
   fetchRaw: FetchLike;
   streamStallTimeoutMs: number;
-  logger: Logger;
+  log: PlaybackLog;
 }
 
 // Large single ranges can trickle past the player's request deadline without ever stalling.
@@ -59,18 +60,22 @@ export async function fetchUpstreamSegment(
 
   const segment = largeSegment(outboundRange, expectedTotal);
   const firstRange = segment ? `bytes=${segment.start}-${segment.start + PART_BYTES - 1}` : outboundRange;
+  if (segment) {
+    deps.log.details.parts = Math.ceil((segment.end - segment.start + 1) / PART_BYTES);
+    deps.log.details.partRange = firstRange;
+  }
   const res = await fetchRange(firstRange, req.signal);
   const validation = validateUpstreamSegmentResponse(firstRange, res, expectedTotal);
   if (!segment || !validation.ok) return { res, validation };
   if (res.status !== 206 || !res.body) {
-    return { res, validation: { ok: false, reason: "recoverable_protocol" } };
+    return { res, validation: { ok: false, reason: "invalid_split_response" } };
   }
 
   const { start, end } = segment;
   const headers = new Headers(res.headers);
   headers.set("Content-Range", `bytes ${start}-${end}/${expectedTotal}`);
   headers.set("Content-Length", String(end - start + 1));
-  const body = joinSegmentParts(res.body, start, end, expectedTotal, req.signal, fetchRange, deps.logger);
+  const body = joinSegmentParts(res.body, start, end, expectedTotal, req.signal, fetchRange, deps.log);
   return {
     res: new Response(body, { status: 206, headers }),
     validation: { ok: true, expectedBodyBytes: end - start + 1 },
@@ -86,7 +91,7 @@ function joinSegmentParts(
   total: number,
   client: AbortSignal,
   fetchRange: (range: string, signal: AbortSignal) => Promise<Response>,
-  logger: Logger,
+  log: PlaybackLog,
 ): ReadableStream<Uint8Array> {
   const stop = new AbortController();
   const signal = AbortSignal.any([client, stop.signal]);
@@ -97,7 +102,10 @@ function joinSegmentParts(
 
   function partFailure(reason: string, status: number | null): Error {
     // Transport errors can include the signed upstream URL. Log only the affected bytes and cause.
-    if (!signal.aborted) logger.warn("Upstream playback range failed", { range, status, reason });
+    if (!signal.aborted) {
+      log.details.partStatus = status;
+      log.details.partFailure = reason;
+    }
     return new Error(status === null ? reason : `${reason} (${status})`);
   }
 
@@ -112,6 +120,7 @@ function joinSegmentParts(
       // The connection failed before headers arrived.
     }
     signal.throwIfAborted();
+    log.details.partRetries = Number(log.details.partRetries ?? 0) + 1;
     return fetchRange(range, signal).catch(() => {
       throw partFailure("Upstream request failed before headers", null);
     });
@@ -141,6 +150,7 @@ function joinSegmentParts(
         }
         partEnd = Math.min(end, cursor + PART_BYTES - 1);
         range = `bytes=${cursor}-${partEnd}`;
+        log.details.partRange = range;
         const next = await fetchNextPart();
         if (
           signal.aborted ||
@@ -149,6 +159,7 @@ function joinSegmentParts(
           !validateUpstreamSegmentResponse(range, next, total).ok
         ) {
           void next.body?.cancel().catch(() => {});
+          log.details.partContentRange = responseRange(next);
           throw partFailure("Invalid upstream range response", next.status);
         }
         reader = next.body.getReader();
@@ -190,18 +201,15 @@ export function buildStreamResponse(
     return new Response(null, { status: upstream.status, headers: outHeaders });
   }
 
+  deps.log.expectedBytes = expectedBodyBytes;
   let guardedBody = withStallWatchdog(
     upstream.body,
     deps.streamStallTimeoutMs,
     req.signal,
-    () => {
-      if (req.signal.aborted) return;
+    (cause, bytes) => {
       markStale(target);
-      deps.logger.warn("Upstream stream stalled/errored mid-chunk; marked stale for recovery", {
-        videoId: target.videoId,
-        formatId: target.formatId,
-        tier: target.tier,
-      });
+      deps.log.details.upstreamFailure = cause;
+      deps.log.details.upstreamBytes = bytes;
     },
     expectedBodyBytes,
   );
@@ -239,26 +247,6 @@ export function buildStreamResponse(
     }
   }
 
-  const bodyStartedAt = performance.now();
-  guardedBody = tapBodyOutcome(guardedBody, req.signal, (outcome, bytesSent, error) => {
-    const meta = {
-      videoId: target.videoId,
-      formatId: target.formatId,
-      tier: target.tier,
-      // A full 200 answer to a range request carries no Content-Range.
-      range: contentRange ?? req.headers.get("range"),
-      outcome,
-      bytesSent,
-      expectedBytes: expectedBodyBytes,
-      bodyMs: Math.round(performance.now() - bodyStartedAt),
-      ...(error === undefined ? {} : { error: error instanceof Error ? error.message : String(error) }),
-    };
-    // An unfinished body is what explains a player that stops requesting, so it has to
-    // show at the default log level; a finished one is as routine as the access log.
-    if (outcome === "complete") deps.logger.debug("Playback body ended", meta);
-    else deps.logger.info("Playback body ended", meta);
-  });
-
   return new Response(guardedBody, {
     status: upstream.status,
     headers: outHeaders,
@@ -270,6 +258,9 @@ export async function proxyDirectUpstream(
   req: Request,
   upstreamUrl: string,
 ): Promise<Response> {
+  const { log } = deps;
+  log.phase = "direct";
+  log.details.source = "direct";
   const outboundRange = getEffectiveOutboundRange(req);
   const headers = new Headers();
   headers.set("Accept-Encoding", "identity");
@@ -287,12 +278,16 @@ export async function proxyDirectUpstream(
 
     if (upstream.status !== 200 && upstream.status !== 206 && upstream.status !== 416) {
       await upstream.body?.cancel().catch(() => {});
+      log.details.reason = "upstream_status";
       return new Response(null, { status: upstream.status });
     }
 
     const validation = validateUpstreamSegmentResponse(outboundRange, upstream, 0);
     if (!validation.ok) {
       await upstream.body?.cancel().catch(() => {});
+      log.details.reason = validation.reason;
+      log.details.upstreamStatus = upstream.status;
+      log.details.upstreamRange = responseRange(upstream);
       return new Response("Invalid upstream segment response", { status: 502 });
     }
 
@@ -320,13 +315,14 @@ export async function proxyDirectUpstream(
       return new Response(null, { status: upstream.status, headers: outHeaders });
     }
 
+    log.expectedBytes = validation.expectedBodyBytes;
     const guardedBody = withStallWatchdog(
       upstream.body,
       deps.streamStallTimeoutMs,
       req.signal,
-      () => {
-        if (req.signal.aborted) return;
-        deps.logger.warn("Direct ?host= upstream stream stalled mid-chunk");
+      (cause, bytes) => {
+        log.details.upstreamFailure = cause;
+        log.details.upstreamBytes = bytes;
       },
       validation.expectedBodyBytes,
     );
@@ -335,10 +331,11 @@ export async function proxyDirectUpstream(
       status: upstream.status,
       headers: outHeaders,
     });
-  } catch {
+  } catch (err) {
     if (req.signal.aborted) {
       return new Response(null, { status: 499 });
     }
+    log.details.error = logError(err);
     return new Response("Upstream proxy error", { status: 502 });
   }
 }

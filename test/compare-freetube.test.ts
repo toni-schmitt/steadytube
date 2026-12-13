@@ -6,6 +6,22 @@ describe("FreeTube comparison", () => {
   const id = "abc123XYZ99";
   const channel = "UC1234567890123456789012";
 
+  test("player diagnostics are opt-in and can run alongside JSON output", () => {
+    expect(options([id])?.diagnostics).toBe(false);
+    expect(options(["--diagnostics", "--json", id])).toMatchObject({ diagnostics: true, json: true });
+  });
+
+  test("a diagnostic replay can keep recording through earlier stalls", () => {
+    expect(options(["--diagnostics", id])?.interruptionLimitSec).toBe(45);
+    expect(() => options(["--interruption-limit", "0", id])).toThrow();
+    const opts = options(["--diagnostics", "--interruption-limit", "120", id])!;
+    const timer = new PlaybackWindow(opts.interruptionLimitSec);
+    timer.sample(100, 0);
+    timer.sample(200, 0.1);
+    expect(timer.sample(90_300, null).timedOut).toBe(false);
+    expect(timer.sample(120_300, null).timedOut).toBe(true);
+  });
+
   test("playback and RSS run in the background unless the window is explicitly requested", () => {
     expect(options([id])?.showWindow).toBe(false);
     expect(options(["--channel", channel])?.showWindow).toBe(false);

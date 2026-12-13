@@ -19,7 +19,40 @@ export interface Logger {
 const MAX_LOG_FILE_BYTES = 10 * 1024 * 1024; // 10 MiB
 const guardedStreams = new WeakSet<NodeJS.WriteStream>();
 
-export function createLogger(options: { level: LogLevel; logDir?: string }): Logger {
+// Fetch errors and subprocess diagnostics can echo a complete signed media URL.
+// Keep the surrounding diagnostic and never serialize the transport error object.
+export function logError(error: unknown): string {
+  let message: string;
+  try {
+    message = String(error instanceof Error ? error.message : error);
+  } catch {
+    return "[unreadable error]";
+  }
+  return message
+    .replace(/https?:\/\/[^\s"<>]+/gi, "[url]")
+    .replace(/\b(authorization|cookie|set-cookie)\s*[:=][^\r\n]*/gi, "$1: [redacted]")
+    .slice(0, 1000);
+}
+
+function formatMetadata(meta?: Record<string, unknown>): string {
+  if (!meta) return "";
+  try {
+    if (!Object.keys(meta).length) return "";
+    return " " + JSON.stringify(meta, (key, value) => {
+      if (value instanceof Error) return logError(value);
+      if (typeof value === "bigint") return value.toString();
+      if (typeof value === "string" && (key === "error" || key === "stderr" || key === "reason")) {
+        return logError(value);
+      }
+      return value;
+    });
+  } catch {
+    // A circular object or a throwing getter must not take down the daemon.
+    return ' {"metadataError":"unserializable"}';
+  }
+}
+
+export function createLogger(options: { level: LogLevel; logDir?: string; consoleStream?: NodeJS.WriteStream }): Logger {
   const minWeight = LEVEL_WEIGHT[options.level] ?? LEVEL_WEIGHT.info;
   let logFilePath: string | null = null;
   // Read once here and then counted per line, so a line costs one append and no stat.
@@ -57,7 +90,7 @@ export function createLogger(options: { level: LogLevel; logDir?: string }): Log
   function emit(level: LogLevel, msg: string, meta?: Record<string, unknown>): void {
     if (LEVEL_WEIGHT[level] < minWeight) return;
     const ts = new Date().toISOString();
-    const metaStr = meta && Object.keys(meta).length > 0 ? ` ${JSON.stringify(meta)}` : "";
+    const metaStr = formatMetadata(meta);
     const line = `${ts} [${level.toUpperCase()}] ${msg}${metaStr}\n`;
 
     let writtenToFile = false;
@@ -71,7 +104,7 @@ export function createLogger(options: { level: LogLevel; logDir?: string }): Log
     }
 
     if (copyToConsole || !writtenToFile) {
-      const stream = level === "error" || level === "warn" ? process.stderr : process.stdout;
+      const stream = options.consoleStream ?? (level === "error" || level === "warn" ? process.stderr : process.stdout);
       // A broken pipe can emit an error after write returns. All loggers share these streams.
       if (!guardedStreams.has(stream)) {
         stream.on("error", () => {});

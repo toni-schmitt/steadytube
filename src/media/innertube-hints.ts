@@ -153,6 +153,7 @@ export async function fetchInnertubeHints(
   try {
     releaseHintsPermit = await deps.hintsSemaphore.acquirePermit(2_000);
   } catch {
+    deps.logger.debug("InnerTube hints queue busy", { videoId });
     return empty;
   }
 
@@ -164,6 +165,7 @@ export async function fetchInnertubeHints(
     const infoRequest = client.getInfo(videoId);
     const info = await withTimeoutNull(infoRequest, 6000);
     if (!info) {
+      deps.logger.debug("InnerTube hints unavailable", { videoId, timeoutMs: 6000 });
       unsettledRequest = infoRequest;
       return empty;
     }
@@ -191,6 +193,12 @@ export async function fetchInnertubeHints(
 
     applyRangeHints(empty, streaming);
     applyMetadataAndRecommendedVideos(empty, info, videoId, origin);
+    const missingDates = empty.recommendedVideos.filter(v => !v.liveNow && !v.isUpcoming && !v.published).length;
+    if (missingDates) {
+      deps.logger.debug("Recommended videos missing publish dates", {
+        videoId, missingDates, recommendations: empty.recommendedVideos.length,
+      });
+    }
     empty.storyboards = mapInnertubeStoryboards(info);
     applyCaptions(empty, info);
   } catch (err) {

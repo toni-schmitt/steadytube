@@ -216,7 +216,8 @@ function settleFailedProgressiveDownload(
 ): void {
   const errMsg = err instanceof Error ? err.message : String(err);
   const isIdleCancel = err instanceof IdleCancelledError;
-  deps.logger.warn("Tier 3 progressive download terminated with error", {
+  const level = isIdleCancel ? "debug" : "warn";
+  deps.logger[level](isIdleCancel ? "Idle Tier 3 download cancelled" : "Tier 3 progressive download failed", {
     videoId: ctx.videoId,
     formatId: ctx.cacheFormatId,
     error: errMsg,

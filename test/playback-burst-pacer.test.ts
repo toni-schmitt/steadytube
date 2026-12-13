@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { EphemeralStore, ProgressiveStreamSource } from "../src/cache/ephemeral-store.ts";
-import { noopLogger } from "../src/logger.ts";
+import { captureLogger } from "./helpers/capture-logger.ts";
 import type { ResolvedVideoRecord, StreamTargetRemote, VideoResolver } from "../src/media/video-resolver.ts";
 import type { FetchLike } from "../src/net/ipv4-fetch.ts";
 import {
@@ -329,6 +329,7 @@ test("paceResponseStream propagates upstream errors cleanly", async () => {
 
 function routeFixture() {
   const clock = makeVirtualClock();
+  const { logger, lines } = captureLogger();
   const total = 400 * MIB;
   const videoTarget: StreamTargetRemote = {
     kind: "remote",
@@ -411,7 +412,7 @@ function routeFixture() {
     resolver as VideoResolver,
     store as EphemeralStore,
     fetchRaw,
-    noopLogger,
+    logger,
     { now: clock.now, sleep: clock.sleep },
   );
 
@@ -438,7 +439,7 @@ function routeFixture() {
     };
   }
 
-  return { drain, record, videoTarget, useDisk: () => { disk = true; } };
+  return { drain, record, videoTarget, lines, useDisk: () => { disk = true; } };
 }
 
 test("remote video gets the refill budget and no-store, while audio stays unpaced", async () => {
@@ -472,7 +473,7 @@ test("remote video gets the refill budget and no-store, while audio stays unpace
 });
 
 test.each(["local", "progressive", "disk"])("%s delivery retains the burst window after remote playback", async path => {
-  const { drain, record, videoTarget, useDisk } = routeFixture();
+  const { drain, record, videoTarget, lines, useDisk } = routeFixture();
   for (let i = 0; i < 5; i++) await drain("315", i * MIB, (i + 1) * MIB - 1);
   await drain("315", 5 * MIB, 60 * MIB - 1);
   await drain("315", 60 * MIB, 114 * MIB - 1);
@@ -494,4 +495,12 @@ test.each(["local", "progressive", "disk"])("%s delivery retains the burst windo
   expect(peak.tier).toBe(path === "progressive" ? "3-stream" : "3-buffer");
   expect(peak.elapsedMs).toBeCloseTo(HARD_PACE_MS);
   expect(peak.cacheControl).toBe("no-store");
+  expect(lines.filter(line => line.level === "info")).toHaveLength(1);
+  expect(lines.at(-1)).toMatchObject({
+    level: "info", msg: "Playback body ended",
+    meta: {
+      tier: peak.tier, windowBytes: 175 * MIB, targetDurationMs: HARD_PACE_MS,
+      paceWaitMs: HARD_PACE_MS, bodyMs: HARD_PACE_MS, bytesSent: 66 * MIB, outcome: "complete",
+    },
+  });
 });

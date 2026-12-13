@@ -91,9 +91,8 @@ export class BrowseRoutes {
 
       return Response.json({ error: "Could not resolve URL" }, { status: 404 });
     } catch (err) {
-      this.logger.warn("resolveURL failed", {
-        targetUrl,
-        error: err instanceof Error ? err.message : String(err),
+      this.logger.debug("resolveURL failed", {
+        error: err instanceof Error ? err.name : "unknown",
       });
       return Response.json(
         { error: err instanceof Error ? err.message : "Failed to resolve URL" },

@@ -11,7 +11,7 @@ describe("validateUpstreamSegmentResponse with a 416", () => {
   ])("rejects a 416 for a range that %s can satisfy", (_name, expectedTotal) => {
     expect(validateUpstreamSegmentResponse("bytes=0-9", rangeNotSatisfiable("bytes */100"), expectedTotal)).toEqual({
       ok: false,
-      reason: "recoverable_protocol",
+      reason: "satisfiable_range",
     });
   });
 
