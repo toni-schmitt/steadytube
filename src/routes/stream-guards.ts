@@ -40,6 +40,61 @@ export function tapStreamHash(
   });
 }
 
+export type BodyOutcome = "complete" | "aborted" | "error";
+
+/**
+ * Pass-through that reports once how a response body ended and how many bytes had been
+ * handed to the HTTP server by then. The access log line is written when the headers are
+ * ready, so a body that stalls, fails or is dropped by the player leaves no other trace.
+ *
+ * `aborted` means the consumer went away first: the request signal fired or the server
+ * cancelled the stream. `bytes` counts what the server pulled, which can run one chunk
+ * ahead of what reached the socket.
+ */
+export function tapBodyOutcome(
+  source: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+  onEnd: (outcome: BodyOutcome, bytes: number, error?: unknown) => void,
+): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  let bytes = 0;
+  let ended = false;
+  const end = (outcome: BodyOutcome, error?: unknown) => {
+    if (ended) return;
+    ended = true;
+    signal.removeEventListener("abort", onAbort);
+    onEnd(outcome, bytes, error);
+  };
+  // A player that gives up while no chunk is in flight triggers neither a read error nor a pull.
+  const onAbort = () => end("aborted");
+  signal.addEventListener("abort", onAbort, { once: true });
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          end("complete");
+          controller.close();
+          return;
+        }
+        if (value && value.byteLength > 0) {
+          bytes += value.byteLength;
+          controller.enqueue(value);
+        }
+      } catch (err) {
+        if (signal.aborted) end("aborted");
+        else end("error", err);
+        controller.error(err);
+      }
+    },
+    async cancel(reason) {
+      end("aborted");
+      await reader.cancel(reason).catch(() => {});
+    },
+  });
+}
+
 /**
  * Wraps an upstream ReadableStream with a per-chunk stall watchdog and optional
  * exact `expectedBodyBytes` enforcement so truncated EOFs or over-length upstream
