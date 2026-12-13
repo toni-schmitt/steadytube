@@ -17,6 +17,11 @@ const CONTIGUOUS_GAP_TOLERANCE_BYTES = 16;
 // pacing and share one segment's time across the two newest large requests.
 const REFILL_SEGMENTS = 5;
 const REFILL_BUDGET_MS = 5_300;
+// Only bytes delivered within this window count as a burst. A line that barely
+// keeps up with the bitrate delivers the same volume, but never this fast, and
+// must not be paced: stretching one segment over seven seconds there stalls
+// playback instead of protecting the buffer.
+const FREE_BURST_WINDOW_MS = 30_000;
 
 interface BurstPlan {
   targetDurationMs: number;
@@ -36,6 +41,8 @@ interface SegmentChain {
   lastActivity: number;
   /** Bytes planned on this chain since its last paced wait. */
   freeBytes: number;
+  /** When the current free-byte accumulation started. */
+  freeSince: number;
 }
 
 export interface PaceStreamDeps {
@@ -86,7 +93,7 @@ export class VideoBurstPacer {
       break;
     }
     if (!chain) {
-      chain = { segments: [], count: 0, lastActivity: now, freeBytes: 0 };
+      chain = { segments: [], count: 0, lastActivity: now, freeBytes: 0, freeSince: now };
       chains.unshift(chain);
       if (chains.length > MAX_CHAINS_PER_TRACK) chains.pop();
     }
@@ -94,6 +101,12 @@ export class VideoBurstPacer {
     const previous = chain.segments.at(-1);
     const windowBytes = chain.segments.slice(-2).reduce((sum, s) => sum + s.end - s.start + 1, bytes);
     chain.count++;
+    if (startedAt - chain.freeSince > FREE_BURST_WINDOW_MS) {
+      // The bytes since the last wait arrived over too long a span to exhaust
+      // the buffer in one burst; start counting again from this request.
+      chain.freeBytes = 0;
+      chain.freeSince = startedAt;
+    }
     const freeSum = chain.freeBytes + bytes;
     let targetDurationMs = 0;
     if (!small && previous && windowBytes > HARD_BURST_BYTES) {
@@ -115,7 +128,7 @@ export class VideoBurstPacer {
     // refill still appends 130+ MiB within seconds and stops Shaka with error
     // 3017. Apply the same waits once the bytes delivered since the last wait
     // cross the same thresholds, no matter how they were split into ranges.
-    if (targetDurationMs === 0 && freeSum > SOFT_BURST_BYTES) {
+    if (!small && targetDurationMs === 0 && freeSum > SOFT_BURST_BYTES) {
       if (chain.count <= REFILL_SEGMENTS) {
         if (freeSum > HARD_BURST_BYTES) {
           targetDurationMs = Math.max(
@@ -134,7 +147,12 @@ export class VideoBurstPacer {
       targetDurationMs,
       windowBytes: targetDurationMs > 0 && freeSum > windowBytes ? freeSum : windowBytes,
     };
-    chain.freeBytes = targetDurationMs > 0 ? 0 : freeSum;
+    if (targetDurationMs > 0) {
+      chain.freeBytes = 0;
+      chain.freeSince = startedAt;
+    } else {
+      chain.freeBytes = freeSum;
+    }
     chain.segments.push({ start, end, startedAt, plan });
     if (chain.segments.length > 3) chain.segments.shift();
     return plan;

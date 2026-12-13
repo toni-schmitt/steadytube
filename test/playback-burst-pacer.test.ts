@@ -234,6 +234,42 @@ test("cumulative refill bytes trigger the shared refill budget when no window do
   }
 });
 
+test("a consumption-paced cadence never accumulates a burst, a line-speed refill still does", () => {
+  const clock = makeVirtualClock();
+  const pacer = new VideoBurstPacer(clock.now);
+  const seg = 10 * MIB;
+  // 4K playback that arrives as fast as it is consumed: 10 MiB every 5.5 s
+  for (let i = 0; i < 40; i++) {
+    clock.advance(5_500);
+    expect(pacer.planSegment(TRACK, i * seg, (i + 1) * seg - 1).targetDurationMs).toBe(0);
+  }
+
+  // the same volume at line speed, every range well inside the burst window
+  const burstClock = makeVirtualClock();
+  const burst = new VideoBurstPacer(burstClock.now);
+  const waits: number[] = [];
+  for (let i = 0; i < 17; i++) {
+    burstClock.advance(300);
+    waits.push(burst.planSegment(TRACK, i * seg, (i + 1) * seg - 1).targetDurationMs);
+  }
+  expect(waits.filter(ms => ms > 0)).toEqual([SOFT_PACE_MS]);
+});
+
+test("a tiny contiguous range never spends the cumulative budget on a wait", () => {
+  const clock = makeVirtualClock();
+  const pacer = new VideoBurstPacer(clock.now);
+  const seg = 10 * MIB;
+  for (let i = 0; i < 13; i++) {
+    expect(pacer.planSegment(TRACK, i * seg, (i + 1) * seg - 1).targetDurationMs).toBe(0);
+  }
+  // 130 MiB of free delivery plus a 0.5 MiB range: the gate keeps tiny ranges unpaced
+  const tinyStart = 13 * seg;
+  expect(pacer.planSegment(TRACK, tinyStart, tinyStart + MIB / 2 - 1).targetDurationMs).toBe(0);
+  // the next full segment still crosses the threshold cumulatively
+  const next = tinyStart + MIB / 2;
+  expect(pacer.planSegment(TRACK, next, next + seg - 1).targetDurationMs).toBe(SOFT_PACE_MS);
+});
+
 test("paceResponseStream delivers exact bytes at targetDurationMs without exceeding 500ms gaps", async () => {
   const clock = makeVirtualClock();
   const payload = new Uint8Array(512 * 1024);
