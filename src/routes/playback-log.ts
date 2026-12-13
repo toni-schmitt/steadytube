@@ -97,7 +97,7 @@ export class PlaybackLog {
       clearTimeout(timer);
       const level = this.details.reason === "resolution_failed" ? "debug" // already logged by handleResolutionError
         : res.status >= 500 || this.details.reason === "upstream_status" ? "warn"
-        : res.status >= 404 || headersMs >= SLOW_MS ? "info" : "debug";
+        : res.status >= 404 || this.recoveryMs !== undefined || headersMs >= SLOW_MS ? "info" : "debug";
       this.logger[level]("Playback response", { ...common, ...this.details, phase: this.phase });
       return res;
     }

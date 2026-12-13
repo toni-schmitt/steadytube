@@ -31,7 +31,8 @@ function fixture(fetchRaw: FetchLike) {
   );
   const get = (range: string, signal?: AbortSignal, requestUrl = url) =>
     route.handle(new Request(requestUrl, { headers: { Range: range }, signal }), requestUrl, url.origin);
-  return { lines, get, target, resolver, advance: (ms: number) => { now += ms; } };
+  const head = () => route.handle(new Request(url, { method: "HEAD" }), url, url.origin);
+  return { lines, get, head, target, resolver, advance: (ms: number) => { now += ms; } };
 }
 
 function partial(start: number, body: BodyInit) {
@@ -81,6 +82,20 @@ test("a satisfiable 416, recovery and body share one request id even with anothe
     },
   });
   expect(JSON.stringify(lines)).not.toContain("SECRET");
+});
+
+test("a fast HEAD recovery logs its result alongside the attempt at info", async () => {
+  const { head, target, resolver, lines } = fixture(async () =>
+    new Response(null, { headers: { "Content-Length": "100" } }));
+  target.stale = true;
+  resolver.recoverFormatMidPlayback = async () => ({ ...target, stale: false, tier: 2 });
+  expect((await head()).status).toBe(200);
+  expect(lines).toHaveLength(2);
+  expect(lines[0]).toMatchObject({ level: "info", msg: "Recovering playback request" });
+  expect(lines[1]).toMatchObject({
+    level: "info", msg: "Playback response",
+    meta: { requestId: lines[0]!.meta.requestId, method: "HEAD", status: 200, tier: 2, recoveryMs: 0 },
+  });
 });
 
 test("a transfer still making progress at five seconds also logs its completion at info", async () => {
