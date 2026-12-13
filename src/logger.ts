@@ -17,6 +17,7 @@ export interface Logger {
 }
 
 const MAX_LOG_FILE_BYTES = 10 * 1024 * 1024; // 10 MiB
+const guardedStreams = new WeakSet<NodeJS.WriteStream>();
 
 export function createLogger(options: { level: LogLevel; logDir?: string }): Logger {
   const minWeight = LEVEL_WEIGHT[options.level] ?? LEVEL_WEIGHT.info;
@@ -70,10 +71,16 @@ export function createLogger(options: { level: LogLevel; logDir?: string }): Log
     }
 
     if (copyToConsole || !writtenToFile) {
-      if (level === "error" || level === "warn") {
-        process.stderr.write(line);
-      } else {
-        process.stdout.write(line);
+      const stream = level === "error" || level === "warn" ? process.stderr : process.stdout;
+      // A broken pipe can emit an error after write returns. All loggers share these streams.
+      if (!guardedStreams.has(stream)) {
+        stream.on("error", () => {});
+        guardedStreams.add(stream);
+      }
+      try {
+        stream.write(line);
+      } catch {
+        // Drop the line if the console write fails synchronously.
       }
     }
   }
