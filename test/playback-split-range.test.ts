@@ -119,6 +119,23 @@ test("leaves small, open and unknown-size requests alone; a suffix resolves to o
   }, TOTAL);
   expect((await get(`bytes=-${PART}`)).status).toBe(400);
   expect(seen).toEqual([`bytes=${TOTAL - PART}-${TOTAL - 1}`]);
+
+  // a suffix longer than one part resolves first and then splits like any explicit range
+  const parts: string[] = [];
+  const { get: getSplit } = fixture(async (_, init) => {
+    const range = new Headers(init?.headers).get("range")!;
+    parts.push(range);
+    const [, a, b] = /^bytes=(\d+)-(\d+)$/.exec(range)!;
+    return partial(Number(a), Number(b), new Uint8Array(Number(b) - Number(a) + 1));
+  }, TOTAL);
+  const res = await getSplit(`bytes=-${PART + 1}`);
+  expect(res.status).toBe(206);
+  expect(res.headers.get("content-range")).toBe(`bytes ${TOTAL - PART - 1}-${TOTAL - 1}/${TOTAL}`);
+  expect((await res.arrayBuffer()).byteLength).toBe(PART + 1);
+  expect(parts).toEqual([
+    `bytes=${TOTAL - PART - 1}-${TOTAL - 2}`,
+    `bytes=${TOTAL - 1}-${TOTAL - 1}`,
+  ]);
 });
 
 test("a changed total on the first part still requests a metadata refresh", async () => {

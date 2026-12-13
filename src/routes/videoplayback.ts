@@ -323,8 +323,14 @@ export class VideoPlaybackRoute {
     }
 
     // Try current remote target over IPv4; transparently recover on 403/410/429/5xx/network/protocol error
-    const outboundRange = normalizeOutboundRange(getEffectiveOutboundRange(req), knownTotal);
     for (let attempt = 0; attempt < MAX_RECOVERY_ATTEMPTS; attempt++) {
+      // Resolve suffix ranges against the same total the segment validation
+      // checks, so a recovered target with a different length is never served
+      // an interval computed from the pre-recovery one.
+      const outboundRange = normalizeOutboundRange(
+        getEffectiveOutboundRange(req),
+        expectedIdentity?.clen || current.clen,
+      );
       try {
         const { res, validation } = await fetchUpstreamSegment(
           this.upstreamDeps(),

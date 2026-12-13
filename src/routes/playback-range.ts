@@ -43,11 +43,8 @@ export function normalizeOutboundRange(range: string | null, total: number): str
   if (!range || !Number.isSafeInteger(total) || total <= 0) return range;
   const spec = parseByteRangeSpec(range);
   if (!spec || spec.rawStart !== "") return range;
-  const suffixDigits = spec.rawEnd.replace(/^0+/, "");
-  if (suffixDigits === "") return range;
-  const suffix = suffixDigits.length > 15 ? total : Number(suffixDigits);
-  if (!Number.isFinite(suffix) || suffix <= 0) return range;
-  return `bytes=${Math.max(0, total - suffix)}-${total - 1}`;
+  const parsed = parseHttpRangeHeader(range, total);
+  return parsed === "unsatisfiable" ? range : `bytes=${parsed.start}-${parsed.end}`;
 }
 
 function compareUintStrings(a: string, b: string): number {
