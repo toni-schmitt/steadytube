@@ -181,6 +181,71 @@ test("a later part retries a network error or 5xx once without repeating earlier
   }
 });
 
+test("a later header timeout leaves room to retry on a fresh connection before FreeTube cancels", async () => {
+  let calls = 0;
+  let timeout: number | undefined;
+  const { get, target } = fixture(async (_, init) => {
+    if (++calls === 1) return partial(0, PART - 1, new Uint8Array(PART));
+    expect(new Headers(init?.headers).get("range")).toBe(`bytes=${PART}-${PART}`);
+    if (calls === 2) {
+      timeout = init?.timeoutMs;
+      throw new Error("headers timed out");
+    }
+    expect(init?.freshConnection).toBe(true);
+    return partial(PART, PART, new Uint8Array([99]));
+  });
+  const bytes = new Uint8Array(await (await get(`bytes=0-${PART}`)).arrayBuffer());
+  expect(bytes.at(-1)).toBe(99);
+  expect(timeout).toBe(2_000);
+  expect(calls).toBe(3);
+  expect(target.stale).toBeFalsy();
+});
+
+test("an idle split body resumes at the next missing byte and validates the replacement", async () => {
+  await Promise.all([false, true].map(async wrongStart => {
+    let cancelled = false;
+    let calls = 0;
+    const { get, target, config } = fixture(async (_, init) => {
+      if (++calls === 1) return partial(0, PART - 1, new Uint8Array(PART));
+      if (calls === 2) {
+        return partial(PART, PART + 2, new ReadableStream({
+          start(controller) { controller.enqueue(new Uint8Array([41])); },
+          cancel() { cancelled = true; },
+        }));
+      }
+      expect(cancelled).toBe(true);
+      expect(init?.freshConnection).toBe(true);
+      expect(new Headers(init?.headers).get("range")).toBe(`bytes=${PART + 1}-${PART + 2}`);
+      return wrongStart ? partial(PART, PART + 2, new Uint8Array([41, 42, 43]))
+        : partial(PART + 1, PART + 2, new Uint8Array([42, 43]));
+    });
+    config.playback.streamStallTimeoutMs = 15_000;
+    const res = await get(`bytes=0-${PART + 2}`);
+    if (wrongStart) {
+      await expect(res.arrayBuffer()).rejects.toThrow("Invalid upstream range response");
+    } else {
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      expect(bytes.subarray(PART)).toEqual(new Uint8Array([41, 42, 43]));
+    }
+    expect(calls).toBe(3);
+    expect(Boolean(target.stale)).toBe(wrongStart);
+  }));
+});
+
+test("a header retry spends the part's only retry even if its body then falls silent", async () => {
+  let calls = 0;
+  const { get, config, target } = fixture(async () => {
+    if (++calls === 1) return partial(0, PART - 1, new Uint8Array(PART));
+    if (calls === 2) throw Error("headers timed out");
+    return partial(PART, PART, new ReadableStream());
+  });
+  config.playback.streamStallTimeoutMs = 2_500;
+  const res = await get(`bytes=0-${PART}`);
+  await expect(res.arrayBuffer()).rejects.toThrow("Upstream stream stalled");
+  expect(calls).toBe(3);
+  expect(target.stale).toBe(true);
+});
+
 test("the proxy never splices a short or oversized part into the next part", async () => {
   for (const size of [PART - 1, PART + 1]) {
     let calls = 0;
