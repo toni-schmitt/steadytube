@@ -129,7 +129,7 @@ export class VideoBurstPacer {
     let targetDurationMs = timed?.targetDurationMs ?? 0;
     // Keep observing a pressured append even if the initial 2x estimate
     // has expired. Only a live deadline or a recent retry supersedes byte pacing.
-    const useBurst = !timed?.anchored && targetDurationMs === 0;
+    const useBurst = !timed?.measured && targetDurationMs === 0;
     if (!small && largeTail) {
       // Share a single deadline across the three requests after the peak.
       windowBytes += extraBytes;

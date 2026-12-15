@@ -62,7 +62,7 @@ function looksLikeAppendRetry(gap: number, durationMs: number) {
   // Ordinary demand, a pause and a seek can all leave gaps too. Require
   // a close match to Shaka's retry cadence, with time for the append.
   const retries = Math.round(gap / RETRY_MS);
-  if (retries === 1 && Math.abs(gap - durationMs) <= 1_000) return false;
+  if (Math.abs(gap - durationMs) <= 1_000) return false;
   return retries > 0 && gap < 30_000 && Math.abs(gap - retries * RETRY_MS) <= 500;
 }
 
@@ -118,16 +118,18 @@ export class SegmentClock {
   plan(segment: Segment, start: number, now: () => number) {
     const inBurst = this.observe(start);
     const estimate = this.estimate;
+    const measured = estimate?.remaining !== undefined;
     const needsEviction = segment.evictMs > this.firstMs;
     const pressure = needsEviction && segment.windowBytes > VIDEO_BUDGET_BYTES;
     const targetDurationMs = estimate && needsEviction ? transferDuration(segment, start, estimate) : 0;
     if (estimate?.remaining && --estimate.remaining === 0) this.estimate = undefined;
     return {
-      anchored: estimate?.remaining !== undefined,
+      measured,
       targetDurationMs,
       windowBytes: pressure || targetDurationMs ? segment.windowBytes : undefined,
       onDelivered: () => {
-        this.delivered = { at: now(), segment, retryCandidate: pressure && inBurst };
+        // A retry can itself be followed by another pressured append.
+        this.delivered = { at: now(), segment, retryCandidate: pressure && (inBurst || measured) };
       },
     };
   }

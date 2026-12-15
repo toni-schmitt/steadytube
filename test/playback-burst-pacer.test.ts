@@ -239,23 +239,43 @@ test("regular demand and pauses followed by a retry-sized gap cannot slow the ne
   }
 });
 
-test("a single gap matching the last segment's duration is not evidence of an append retry", () => {
-  const request = steadyIndex(4_000);
-  for (let i = 0; i < 5; i++) request(2_000);
-  request(100);
-  expect(request(4_000)).toBe(0);
+test("demand matching the segment duration after a burst is not evidence of append retries", () => {
+  for (const durationMs of [4_000, 8_000]) {
+    const request = steadyIndex(durationMs);
+    for (let i = 0; i < 5; i++) request(2_000);
+    request(100);
+    expect(request(durationMs)).toBe(0);
+    expect(request(durationMs)).toBe(0);
+  }
 });
 
+function burstAfterPause(warmup: number) {
+  const request = steadyIndex(5_000);
+  for (let i = 0; i < warmup; i++) request(5_000);
+  request(60_000);
+  for (let i = 0; i < 3; i++) request(500);
+  return request;
+}
+
 test("a late retry after a fresh burst uses recent progress, excluding earlier playback and pauses", () => {
-  const burst = (warmup: number) => {
-    const request = steadyIndex(5_000);
-    for (let i = 0; i < warmup; i++) request(5_000);
-    request(60_000);
-    for (let i = 0; i < 3; i++) request(500);
-    return request(16_000);
-  };
-  expect(burst(10)).toBe(burst(65));
-  expect(burst(10)).toBeGreaterThan(0);
+  for (const warmup of [10, 65]) expect(burstAfterPause(warmup)(16_000)).toBe(4_875);
+});
+
+test("consecutive retries update the rate from each delivery until the burst ends", () => {
+  const request = burstAfterPause(10);
+  expect(request(16_000)).toBe(4_875);
+  // Each new 5 s segment took the previous transfer plus 8 s of retries.
+  expect(request(8_000)).toBe(11_875);
+  expect(request(8_000)).toBe(18_875);
+  expect(request(60_000)).toBe(0);
+  expect(request(8_000)).toBe(0);
+});
+
+test("an unconfirmed delivery breaks a run of retries", () => {
+  const request = burstAfterPause(10);
+  expect(request(16_000, false)).toBe(4_875);
+  expect(request(8_000)).toBe(0);
+  expect(request(8_000)).toBe(0);
 });
 
 test("a stale completion after an overlapping request cannot set a later playback deadline", () => {
