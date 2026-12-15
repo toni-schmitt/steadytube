@@ -569,7 +569,7 @@ test("paceResponseStream propagates upstream errors cleanly", async () => {
   await expect(new Response(paced).arrayBuffer()).rejects.toThrow("upstream stall");
 });
 
-function routeFixture(index?: Uint8Array) {
+function routeFixture(index?: Uint8Array, indexEnd?: Promise<void>) {
   const clock = makeVirtualClock();
   const { logger, lines } = captureLogger();
   const total = 400 * MIB;
@@ -624,7 +624,7 @@ function routeFixture(index?: Uint8Array) {
           left = 0;
           controller.enqueue(index.slice(0, 7));
           controller.enqueue(index.slice(7));
-          return;
+          return indexEnd;
         }
         const take = Math.min(left, chunkBuf.byteLength);
         controller.enqueue(take === chunkBuf.byteLength ? chunkBuf : chunkBuf.subarray(0, take));
@@ -664,14 +664,19 @@ function routeFixture(index?: Uint8Array) {
     { now: clock.now, sleep: clock.sleep },
   );
 
-  async function drain(fid: string, start: number, end: number) {
+  async function requestRange(fid: string, start: number, end: number) {
     const url = new URL(`http://localhost/videoplayback?v=wlclo93UulA&fid=${fid}`);
     const req = new Request(url, { headers: { Range: `bytes=${start}-${end}` } });
-    const t0 = clock.now();
     const res = await route.handle(req, url, url.origin);
     expect(res.status).toBe(206);
     expect(res.headers.get("content-range")).toBe(`bytes ${start}-${end}/${total}`);
     expect(res.headers.get("content-length")).toBe(String(end - start + 1));
+    return res;
+  }
+
+  async function drain(fid: string, start: number, end: number) {
+    const t0 = clock.now();
+    const res = await requestRange(fid, start, end);
     const reader = res.body!.getReader();
     let totalRead = 0;
     for (;;) {
@@ -687,12 +692,13 @@ function routeFixture(index?: Uint8Array) {
     };
   }
 
-  return { drain, record, videoTarget, lines, clock, useDisk: () => { disk = true; } };
+  return { requestRange, drain, record, videoTarget, lines, clock, useDisk: () => { disk = true; } };
 }
 
 test("after a quality switch the selected ranges arrive intact and the paced body drives the next plan", async () => {
   const index = largeIndex();
-  const { drain, record, videoTarget, lines, clock } = routeFixture(index);
+  const indexEnd = Promise.withResolvers<void>();
+  const { requestRange, drain, record, videoTarget, lines, clock } = routeFixture(index, indexEnd.promise);
   record.adaptiveFormats = [{
     itag: "702", size: "7680x4320", fps: 60, type: "video/mp4", encoding: "av01", container: "mp4",
     index: `100-${99 + index.length}`, init: "0-99", bitrate: "60000000", url: "", clen: String(videoTarget.clen),
@@ -700,12 +706,20 @@ test("after a quality switch the selected ranges arrive intact and the paced bod
   }];
   record.targetsByFid.set("702", { ...videoTarget, formatId: "702", itag: 702, mimeType: "video/mp4" });
   await drain("315", 0, 60 * MIB - 1);
-  const probe = await drain("702", 100, 99 + index.length);
-  expect(probe.totalRead).toBe(index.length);
+  // FreeTube can start the first media request after Content-Length
+  // bytes, even while the index stream is still waiting for EOF.
+  const probe = await requestRange("702", 100, 99 + index.length);
+  const reader = probe.body!.getReader();
+  expect((await reader.read()).value).toEqual(index.slice(0, 7));
+  expect((await reader.read()).value).toEqual(index.slice(7));
   let start = 100 + index.length;
   for (const [i, size] of LARGE_RUN.entries()) {
     if (i === 4) clock.advance(28_000);
     const result = await drain("702", start, start + size - 1);
+    if (i === 0) {
+      indexEnd.resolve();
+      expect((await reader.read()).done).toBe(true);
+    }
     expect(result.totalRead).toBe(size);
     if (i === 7) {
       expect(result.elapsedMs).toBeCloseTo(22_000);

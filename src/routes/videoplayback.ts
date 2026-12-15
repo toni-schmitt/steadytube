@@ -587,13 +587,12 @@ export class VideoPlaybackRoute {
       const data = new Uint8Array(expectedBytes);
       let seen = 0;
       const body = res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
+        transform: (chunk, controller) => {
           if (seen + chunk.length <= data.length) data.set(chunk, seen);
           seen += chunk.length;
+          // The next range can arrive as soon as FreeTube sees Content-Length bytes.
+          if (chunk.length && seen === data.length) this.burstPacer.rememberIndex(trackKey, data, parsedCr.start, total);
           controller.enqueue(chunk);
-        },
-        flush: () => {
-          if (seen === data.length) this.burstPacer.rememberIndex(trackKey, data, parsedCr.start, total);
         },
       }));
       return new Response(body, res);
