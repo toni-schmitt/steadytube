@@ -714,16 +714,35 @@ function routeFixture(index?: Uint8Array, indexEnd?: Promise<void>) {
   return { requestRange, drain, record, videoTarget, lines, clock, useDisk: () => { disk = true; } };
 }
 
-test("after a quality switch the selected ranges arrive intact and the paced body drives the next plan", async () => {
-  const index = largeIndex();
-  const indexEnd = Promise.withResolvers<void>();
-  const { requestRange, drain, record, videoTarget, lines, clock } = routeFixture(index, indexEnd.promise);
+function indexedRoute(index: Uint8Array, size: string, indexEnd?: Promise<void>) {
+  const fixture = routeFixture(index, indexEnd);
+  const { record, videoTarget } = fixture;
   record.adaptiveFormats = [{
-    itag: "702", size: "7680x4320", fps: 60, type: "video/mp4", encoding: "av01", container: "mp4",
+    itag: "702", size, fps: 60, type: "video/mp4", encoding: "av01", container: "mp4",
     index: `100-${99 + index.length}`, init: "0-99", bitrate: "60000000", url: "", clen: String(videoTarget.clen),
     lmt: "1", projectionType: "RECTANGULAR",
   }];
   record.targetsByFid.set("702", { ...videoTarget, formatId: "702", itag: 702, mimeType: "video/mp4" });
+  return fixture;
+}
+
+test("indexed pacing distinguishes portrait 4K from ultrawide 8K", async () => {
+  const bytes = 25 * MIB;
+  const index = makeSidxBox(Array(6).fill(bytes));
+  for (const [size, wait] of [["2160x3840", 0], ["7680x2160", 1_500]] as const) {
+    const { drain, clock } = indexedRoute(index, size);
+    await drain("702", 100, 99 + index.length);
+    const start = clock.now();
+    let offset = 100 + index.length;
+    for (let i = 0; i < 6; i++, offset += bytes) await drain("702", offset, offset + bytes - 1);
+    expect(clock.now() - start).toBeCloseTo(wait);
+  }
+});
+
+test("after a quality switch the selected ranges arrive intact and the paced body drives the next plan", async () => {
+  const index = largeIndex();
+  const indexEnd = Promise.withResolvers<void>();
+  const { requestRange, drain, lines, clock } = indexedRoute(index, "7680x4320", indexEnd.promise);
   await drain("315", 0, 60 * MIB - 1);
   // FreeTube can start the first media request after Content-Length
   // bytes, even while the index stream is still waiting for EOF.

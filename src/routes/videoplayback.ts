@@ -181,7 +181,7 @@ export class VideoPlaybackRoute {
           log.details.size = format.size;
           log.details.fps = format.fps;
           log.details.codec = format.encoding?.match(/^[a-zA-Z0-9_-]+/)?.[0];
-          if (Number(format.size.split("x")[1]) > 2160 && target.mimeType.startsWith("video/mp4")) {
+          if (target.mimeType.startsWith("video/mp4") && Math.max(...format.size.split("x").map(Number)) > 3840) {
             pacingIndex = target.dashRanges?.index ?? format.index;
           }
         }
