@@ -617,7 +617,7 @@ export class VideoPlaybackRoute {
     );
     const headers = new Headers(res.headers);
     // A cached replay would bypass pacing on a retry or seek.
-    headers.set("Cache-Control", "no-store");
+    if (plan.targetDurationMs > 0) headers.set("Cache-Control", "no-store");
     return new Response(pacedBody, {
       status: res.status,
       statusText: res.statusText,

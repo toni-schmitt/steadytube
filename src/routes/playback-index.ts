@@ -8,6 +8,7 @@ export const MAX_PACING_INDEX_BYTES = 64 * 1024;
 interface Segment {
   end: number;
   startMs: number;
+  durationMs: number;
   evictMs: number;
   windowBytes: number;
   next?: Segment;
@@ -40,7 +41,10 @@ export function videoSegmentIndex(data: Uint8Array, offset: number, total: numbe
       bytes -= oldest.referencedSize;
       evict += oldest.subsegmentDuration;
     }
-    const segment = { end, startMs: time * 1000 / timescale, evictMs: evict * 1000 / timescale, windowBytes };
+    const segment = {
+      end, startMs: time * 1000 / timescale, durationMs: ref.subsegmentDuration * 1000 / timescale,
+      evictMs: evict * 1000 / timescale, windowBytes,
+    };
     segments.set(start, segment);
     if (previous) previous.next = segment;
     previous = segment;
@@ -54,11 +58,17 @@ const RETRY_MS = 4_000;
 const MAX_WAIT_MS = 22_000; // Leave headroom under Shaka's 30 s request timeout.
 const ADJUSTED_SEGMENTS = 4;
 
-function looksLikeAppendRetry(gap: number) {
+function looksLikeAppendRetry(gap: number, durationMs: number) {
   // Ordinary demand, a pause and a seek can all leave gaps too. Require
   // a close match to Shaka's retry cadence, with time for the append.
   const retries = Math.round(gap / RETRY_MS);
+  if (retries === 1 && Math.abs(gap - durationMs) <= 1_000) return false;
   return retries > 0 && gap < 30_000 && Math.abs(gap - retries * RETRY_MS) <= 500;
+}
+
+interface ProgressSample {
+  wallMs: number;
+  mediaMs: number;
 }
 
 // FreeTube doesn't report its playhead. Start at 2x so we don't hold back
@@ -66,8 +76,9 @@ function looksLikeAppendRetry(gap: number) {
 // that Shaka retried the append from memory. Use that observation briefly
 // to estimate how quickly the player is actually clearing the buffer.
 export class SegmentClock {
-  private anchor?: { wallMs: number; mediaMs: number; rate: number; remaining: number };
-  private delivered?: { at: number; evictMs: number };
+  private anchor?: ProgressSample & { rate: number; remaining: number };
+  private readonly recent: ProgressSample[] = [];
+  private delivered?: { at: number; evictMs: number; durationMs: number; retryCandidate: boolean };
 
   constructor(private readonly firstMs: number, private startedAt: number) {}
 
@@ -75,23 +86,36 @@ export class SegmentClock {
     if (count === 2) this.startedAt = start; // The first download precedes playback.
     const last = this.delivered;
     this.delivered = undefined;
-    if (last) {
-      const gap = start - last.at;
-      const mediaMs = this.anchor?.mediaMs ?? this.firstMs;
-      const elapsed = start - (this.anchor?.wallMs ?? this.startedAt);
-      if (looksLikeAppendRetry(gap) && last.evictMs > mediaMs && elapsed > RETRY_MS / 2) {
-        // An append may succeed anywhere within a retry interval.
-        const rate = (last.evictMs - mediaMs) / (elapsed - RETRY_MS / 2);
-        this.anchor = {
-          wallMs: start, mediaMs: last.evictMs, rate: Math.max(0.25, Math.min(2, rate)), remaining: ADJUSTED_SEGMENTS,
-        };
-      }
+    const gap = last ? start - last.at : 0;
+    const inBurst = last !== undefined && gap >= 0 && gap <= 1_000;
+    const baseline = this.anchor ?? this.recent[0];
+    if (last?.retryCandidate && baseline && looksLikeAppendRetry(gap, last.durationMs) &&
+        last.evictMs > baseline.mediaMs && start - baseline.wallMs > RETRY_MS / 2) {
+      // An append may succeed anywhere within a retry interval.
+      const rate = (last.evictMs - baseline.mediaMs) / (start - baseline.wallMs - RETRY_MS / 2);
+      this.anchor = {
+        wallMs: start, mediaMs: last.evictMs, rate: Math.max(0.25, Math.min(2, rate)), remaining: ADJUSTED_SEGMENTS,
+      };
+    } else if (!inBurst) {
+      this.anchor = undefined;
+    }
+    // Measure recent progress within one burst. Exclude pauses and older
+    // playback speeds from the rate inferred at the next retry.
+    if (!inBurst) this.recent.length = 0;
+    if (count >= 2) {
+      this.recent.push({ wallMs: start, mediaMs: Math.max(this.firstMs, last?.evictMs ?? this.firstMs) });
+      if (this.recent.length > ADJUSTED_SEGMENTS) this.recent.shift();
     }
     const anchored = this.anchor !== undefined;
     const { wallMs, mediaMs, rate, remaining } = this.anchor ??
       { wallMs: this.startedAt, mediaMs: this.firstMs, rate: 2, remaining: 1 };
     if (this.anchor && --this.anchor.remaining === 0) this.anchor = undefined;
-    if (segment.evictMs <= this.firstMs) return null;
+    const { evictMs, durationMs } = segment;
+    const pressure = evictMs > this.firstMs && segment.windowBytes > VIDEO_BUDGET_BYTES;
+    const onDelivered = () => {
+      this.delivered = { at: now(), evictMs, durationMs, retryCandidate: pressure && inBurst };
+    };
+    if (evictMs <= this.firstMs) return { anchored, targetDurationMs: 0, onDelivered };
 
     // Share absolute deadlines across consecutive appends. Allow one second
     // for startup jitter and leave one second of playable data in reserve.
@@ -105,13 +129,11 @@ export class SegmentClock {
     }
     const latest = wallMs + (segment.startMs - mediaMs) / rate - 1_000;
     const targetDurationMs = Math.max(0, Math.round(Math.min(MAX_WAIT_MS, due - start, latest - start)));
-    if (!targetDurationMs && segment.windowBytes <= VIDEO_BUDGET_BYTES) return null;
-    const evictMs = segment.evictMs;
     return {
       anchored,
       targetDurationMs,
-      windowBytes: segment.windowBytes,
-      onDelivered: () => { this.delivered = { at: now(), evictMs }; },
+      windowBytes: pressure || targetDurationMs ? segment.windowBytes : undefined,
+      onDelivered,
     };
   }
 }

@@ -117,12 +117,12 @@ function largeRun() {
     const start = box.length + LARGE_RUN.slice(0, i).reduce((a, b) => a + b, 0);
     return pacer.planSegment(TRACK, start, start + LARGE_RUN[i]! - 1);
   };
-  expect(plan(0).targetDurationMs).toBe(0);
-  clock.advance(7_000);
-  expect(plan(1).targetDurationMs).toBe(0);
-  clock.advance(3_000);
-  expect(plan(2).targetDurationMs).toBe(0);
-  clock.advance(2_000);
+  for (const [i, elapsed] of [7_000, 3_000, 2_000].entries()) {
+    const transfer = plan(i);
+    expect(transfer.targetDurationMs).toBe(0);
+    clock.advance(elapsed);
+    transfer.onDelivered!();
+  }
   const fourth = plan(3);
   expect(fourth.windowBytes).toBe(158_477_902);
   expect(fourth.targetDurationMs).toBe(HARD_PACE_MS - 5_000);
@@ -186,6 +186,56 @@ test("an expired media estimate preserves soft and hard pacing on late indexed b
   }
 });
 
+function steadyIndex(durationMs: number) {
+  const clock = makeVirtualClock();
+  const pacer = new VideoBurstPacer(clock.now);
+  const size = 36 * MIB;
+  const box = makeSidxBox(Array(100).fill(size));
+  const view = new DataView(box.buffer);
+  for (let i = 0; i < 100; i++) view.setUint32(36 + 12 * i, durationMs);
+  pacer.rememberIndex(TRACK, box, 0, box.length + 100 * size);
+  let start = box.length;
+  return (gap: number) => {
+    clock.advance(gap);
+    const plan = pacer.planSegment(TRACK, start, start + size - 1);
+    clock.advance(plan.targetDurationMs);
+    plan.onDelivered?.();
+    start += size;
+    return plan.targetDurationMs;
+  };
+}
+
+test("regular demand and pauses followed by a retry-sized gap cannot slow the next burst", () => {
+  for (const durationMs of [4_000, 5_000, 6_000, 8_000]) {
+    for (const gap of [4_000, 8_000, 16_000, 28_000]) {
+      const request = steadyIndex(durationMs);
+      for (let i = 0; i < 8; i++) expect(request(4_000)).toBe(0);
+      expect(request(60_000)).toBe(0);
+      expect(request(gap)).toBe(0);
+      expect(request(100)).toBe(0);
+    }
+  }
+});
+
+test("a single gap matching the last segment's duration is not evidence of an append retry", () => {
+  const request = steadyIndex(4_000);
+  for (let i = 0; i < 5; i++) request(2_000);
+  request(100);
+  expect(request(4_000)).toBe(0);
+});
+
+test("a late retry after a fresh burst uses recent progress, excluding earlier playback and pauses", () => {
+  const burst = (warmup: number) => {
+    const request = steadyIndex(5_000);
+    for (let i = 0; i < warmup; i++) request(5_000);
+    request(60_000);
+    for (let i = 0; i < 3; i++) request(500);
+    return request(16_000);
+  };
+  expect(burst(10)).toBe(burst(65));
+  expect(burst(10)).toBeGreaterThan(0);
+});
+
 test("a stale completion after an overlapping request cannot set a later playback deadline", () => {
   const { clock, plan, fourth } = largeRun();
   clock.advance(fourth.targetDurationMs);
@@ -224,11 +274,11 @@ test("an index can reveal pressure across six segments even when no individual r
     if (i === 5) {
       expect(plan.windowBytes).toBe(178_962_973);
       expect(plan.targetDurationMs).toBe(3_800);
-      clock.advance(plan.targetDurationMs);
-      plan.onDelivered!();
-      clock.advance(4_000);
     }
     if (i === 6) expect(plan.targetDurationMs).toBeGreaterThan(7_000);
+    clock.advance(plan.targetDurationMs);
+    plan.onDelivered!();
+    if (i === 5) clock.advance(4_000);
     start += size;
   }
 });
