@@ -169,6 +169,25 @@ test("normal demand, slow transfers, pauses and cancellations don't look like ap
   }
 });
 
+test("the fourth segment does not pay again for a peak displaced by the third", () => {
+  for (const indexed of [false, true]) {
+    const sizes = [80, 40, 40, 40].map(mib => mib * MIB);
+    const box = makeSidxBox(sizes);
+    const clock = makeVirtualClock();
+    const pacer = new VideoBurstPacer(clock.now);
+    if (indexed) pacer.rememberIndex(TRACK, box, 0, 400 * MIB);
+    let start = box.length;
+    for (const [i, size] of sizes.entries()) {
+      const plan = pacer.planSegment(TRACK, start, start + size - 1);
+      if (i === 2) expect(plan.targetDurationMs).toBeGreaterThan(0);
+      if (i === 3) expect(plan.targetDurationMs).toBe(0);
+      clock.advance(plan.targetDurationMs);
+      plan.onDelivered?.();
+      start += size;
+    }
+  }
+});
+
 test("an expired media estimate preserves soft and hard pacing on late indexed bursts", () => {
   for (const [size, wait] of [[47, SOFT_PACE_MS], [60, HARD_PACE_MS]] as const) {
     const sizes = [1, 1, 1, 1, 1, size, size, size].map(mib => mib * MIB);

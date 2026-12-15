@@ -123,8 +123,9 @@ export class VideoBurstPacer {
     let windowBytes = recent.reduce((sum, s) => sum + segmentBytes(s), bytes);
     const earlier = history.at(-3);
     const extraBytes = earlier ? segmentBytes(earlier) : 0;
+    // Include a peak only when the current request first pushes it out.
     const largeTail = extraBytes > HALF_BUFFER_BYTES && windowBytes <= VIDEO_BUDGET_BYTES &&
-      windowBytes + extraBytes > VIDEO_BUDGET_BYTES;
+      extraBytes + windowBytes - bytes <= VIDEO_BUDGET_BYTES && extraBytes + windowBytes > VIDEO_BUDGET_BYTES;
     let targetDurationMs = timed?.targetDurationMs ?? 0;
     // Keep observing a pressured append even if the initial 2x estimate
     // has expired. Only a live deadline or a recent retry supersedes byte pacing.
