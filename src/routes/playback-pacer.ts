@@ -108,7 +108,7 @@ export class VideoBurstPacer {
     }
     if (!chain) {
       chain = { segments: [], count: 0, lastActivity: now };
-      if (media) chain.clock = new SegmentClock(media.startMs, startedAt);
+      if (media) chain.clock = new SegmentClock(media.startMs);
       chains.unshift(chain);
       if (chains.length > MAX_CHAINS_PER_TRACK) chains.pop();
     }
@@ -118,7 +118,7 @@ export class VideoBurstPacer {
     chain.count++;
     // A partial or non-indexed range cannot advance a DASH media clock.
     if (!media) chain.clock = undefined;
-    const timed = media && chain.clock?.plan(media, chain.count, startedAt, this.now);
+    const timed = media && chain.clock?.plan(media, startedAt, this.now);
     const recent = history.slice(-2);
     let windowBytes = recent.reduce((sum, s) => sum + segmentBytes(s), bytes);
     const earlier = history.at(-3);

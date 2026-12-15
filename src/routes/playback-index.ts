@@ -71,69 +71,78 @@ interface ProgressSample {
   mediaMs: number;
 }
 
+interface Estimate extends ProgressSample {
+  rate: number;
+  remaining?: number; // Only a measured retry rate overrides byte pacing.
+}
+
 // FreeTube doesn't report its playhead. Start at 2x so we don't hold back
 // a fast player. A gap after a full transfer under pressure can indicate
 // that Shaka retried the append from memory. Use that observation briefly
 // to estimate how quickly the player is actually clearing the buffer.
 export class SegmentClock {
-  private anchor?: ProgressSample & { rate: number; remaining: number };
+  private estimate?: Estimate;
   private readonly recent: ProgressSample[] = [];
-  private delivered?: { at: number; evictMs: number; durationMs: number; retryCandidate: boolean };
+  private delivered?: { at: number; segment: Segment; retryCandidate: boolean };
 
-  constructor(private readonly firstMs: number, private startedAt: number) {}
+  constructor(private readonly firstMs: number) {}
 
-  plan(segment: Segment, count: number, start: number, now: () => number) {
-    if (count === 2) this.startedAt = start; // The first download precedes playback.
+  private observe(start: number) {
     const last = this.delivered;
     this.delivered = undefined;
-    const gap = last ? start - last.at : 0;
-    const inBurst = last !== undefined && gap >= 0 && gap <= 1_000;
-    const baseline = this.anchor ?? this.recent[0];
-    if (last?.retryCandidate && baseline && looksLikeAppendRetry(gap, last.durationMs) &&
-        last.evictMs > baseline.mediaMs && start - baseline.wallMs > RETRY_MS / 2) {
-      // An append may succeed anywhere within a retry interval.
-      const rate = (last.evictMs - baseline.mediaMs) / (start - baseline.wallMs - RETRY_MS / 2);
-      this.anchor = {
-        wallMs: start, mediaMs: last.evictMs, rate: Math.max(0.25, Math.min(2, rate)), remaining: ADJUSTED_SEGMENTS,
-      };
-    } else if (!inBurst) {
-      this.anchor = undefined;
+    const gap = last ? start - last.at : -1;
+    const inBurst = gap >= 0 && gap <= 1_000;
+    const baseline = this.recent[0];
+    if (!inBurst) {
+      this.estimate = undefined;
+      this.recent.length = 0;
     }
-    // Measure recent progress within one burst. Exclude pauses and older
-    // playback speeds from the rate inferred at the next retry.
-    if (!inBurst) this.recent.length = 0;
-    if (count >= 2) {
-      this.recent.push({ wallMs: start, mediaMs: Math.max(this.firstMs, last?.evictMs ?? this.firstMs) });
-      if (this.recent.length > ADJUSTED_SEGMENTS) this.recent.shift();
-    }
-    const anchored = this.anchor !== undefined;
-    const { wallMs, mediaMs, rate, remaining } = this.anchor ??
-      { wallMs: this.startedAt, mediaMs: this.firstMs, rate: 2, remaining: 1 };
-    if (this.anchor && --this.anchor.remaining === 0) this.anchor = undefined;
-    const { evictMs, durationMs } = segment;
-    const pressure = evictMs > this.firstMs && segment.windowBytes > VIDEO_BUDGET_BYTES;
-    const onDelivered = () => {
-      this.delivered = { at: now(), evictMs, durationMs, retryCandidate: pressure && inBurst };
-    };
-    if (evictMs <= this.firstMs) return { anchored, targetDurationMs: 0, onDelivered };
+    // A missing or overlapping delivery gives us no media position.
+    if (!last || gap < 0) return false;
 
-    // Share absolute deadlines across consecutive appends. Allow one second
-    // for startup jitter and leave one second of playable data in reserve.
-    const deadline = (s: Segment) => wallMs + (s.evictMs - mediaMs) / rate + 1_000;
-    let due = deadline(segment);
-    // A peak may require multiple evictions and more than a single request's
-    // safe wait. Spread only that excess over the preceding requests.
-    let next = segment.next;
-    for (let i = 1; next && i < remaining; i++, next = next.next) {
-      due = Math.max(due, deadline(next) - i * MAX_WAIT_MS);
+    const { startMs, evictMs, durationMs } = last.segment;
+    const sample = { wallMs: start, mediaMs: Math.max(this.firstMs, evictMs) };
+    if (inBurst && startMs === this.firstMs) {
+      // Playback can start once the first segment has arrived.
+      this.estimate = { ...sample, rate: 2 };
+    } else if (last.retryCandidate && baseline && evictMs > baseline.mediaMs && looksLikeAppendRetry(gap, durationMs)) {
+      // An append may succeed anywhere within a retry interval.
+      const rate = (evictMs - baseline.mediaMs) / (start - baseline.wallMs - RETRY_MS / 2);
+      this.estimate = { ...sample, rate: Math.max(0.25, Math.min(2, rate)), remaining: ADJUSTED_SEGMENTS };
     }
-    const latest = wallMs + (segment.startMs - mediaMs) / rate - 1_000;
-    const targetDurationMs = Math.max(0, Math.round(Math.min(MAX_WAIT_MS, due - start, latest - start)));
+    this.recent.push(sample);
+    if (this.recent.length > ADJUSTED_SEGMENTS) this.recent.shift();
+    return inBurst;
+  }
+
+  plan(segment: Segment, start: number, now: () => number) {
+    const inBurst = this.observe(start);
+    const estimate = this.estimate;
+    const needsEviction = segment.evictMs > this.firstMs;
+    const pressure = needsEviction && segment.windowBytes > VIDEO_BUDGET_BYTES;
+    const targetDurationMs = estimate && needsEviction ? transferDuration(segment, start, estimate) : 0;
+    if (estimate?.remaining && --estimate.remaining === 0) this.estimate = undefined;
     return {
-      anchored,
+      anchored: estimate?.remaining !== undefined,
       targetDurationMs,
       windowBytes: pressure || targetDurationMs ? segment.windowBytes : undefined,
-      onDelivered,
+      onDelivered: () => {
+        this.delivered = { at: now(), segment, retryCandidate: pressure && inBurst };
+      },
     };
   }
+}
+
+// Share absolute deadlines across consecutive appends. Allow one second
+// for startup jitter and leave one second of playable data in reserve.
+function transferDuration(segment: Segment, start: number, { wallMs, mediaMs, rate, remaining = 1 }: Estimate) {
+  const deadline = (s: Segment) => wallMs + (s.evictMs - mediaMs) / rate + 1_000;
+  let due = deadline(segment);
+  // Spread excess time for a peak over the preceding requests.
+  let next = segment.next;
+  for (let i = 1; next && i < remaining; i++, next = next.next) {
+    due = Math.max(due, deadline(next) - i * MAX_WAIT_MS);
+  }
+  const latest = wallMs + (segment.startMs - mediaMs) / rate - 1_000;
+  return Math.max(0, Math.round(Math.min(MAX_WAIT_MS, due - start, latest - start)));
 }

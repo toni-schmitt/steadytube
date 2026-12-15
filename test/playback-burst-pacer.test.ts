@@ -160,9 +160,11 @@ test("normal demand, slow transfers, pauses and cancellations don't look like ap
     clock.advance(fourth.targetDurationMs + (mode === "slow" ? 16_000 : 0));
     if (mode !== "cancelled") fourth.onDelivered!();
     clock.advance(gap);
-    expect(plan(4).targetDurationMs).toBe(0);
-    expect(plan(5).targetDurationMs).toBe(0);
-    expect(plan(6).targetDurationMs).toBe(0);
+    for (const i of [4, 5, 6]) {
+      const transfer = plan(i);
+      expect(transfer.targetDurationMs).toBe(0);
+      transfer.onDelivered!();
+    }
     // At 2x the fast request still has a live media deadline. In the
     // other cases that estimate has expired, so the byte limit applies.
     expect(plan(7).targetDurationMs).toBe(mode === "fast" ? 5_150 : HARD_PACE_MS);
@@ -201,6 +203,7 @@ test("an expired media estimate preserves soft and hard pacing on late indexed b
       if (i === sizes.length - 1) expect(plan.targetDurationMs).toBe(wait);
       start += bytes;
       clock.advance(5_000);
+      plan.onDelivered!();
     }
   }
 });
@@ -214,11 +217,11 @@ function steadyIndex(durationMs: number) {
   for (let i = 0; i < 100; i++) view.setUint32(36 + 12 * i, durationMs);
   pacer.rememberIndex(TRACK, box, 0, box.length + 100 * size);
   let start = box.length;
-  return (gap: number) => {
+  return (gap: number, delivered = true) => {
     clock.advance(gap);
     const plan = pacer.planSegment(TRACK, start, start + size - 1);
     clock.advance(plan.targetDurationMs);
-    plan.onDelivered?.();
+    if (delivered) plan.onDelivered!();
     start += size;
     return plan.targetDurationMs;
   };
@@ -263,6 +266,25 @@ test("a stale completion after an overlapping request cannot set a later playbac
   clock.advance(16_000);
   expect(plan(5).targetDurationMs).toBe(0);
   expect(plan(6).targetDurationMs).toBe(0);
+});
+
+test("an overlap discards the startup estimate and falls back to the byte limit", () => {
+  const { clock, plan, fourth } = largeRun();
+  clock.advance(fourth.targetDurationMs);
+  for (const i of [4, 5, 6]) plan(i).onDelivered!();
+  expect(plan(7).targetDurationMs).toBe(HARD_PACE_MS);
+});
+
+test("after a missing delivery only confirmed progress sets the next retry rate", () => {
+  for (const warmup of [10, 60]) {
+    const request = steadyIndex(5_000);
+    for (let i = 0; i < warmup; i++) request(5_000);
+    request(5_000, false);
+    request(500);
+    request(500);
+    // Five seconds cleared over a 16 s retry, less half a retry of jitter.
+    expect(request(16_000)).toBe(15_000);
+  }
 });
 
 test("a seek, a partial request and a different track don't inherit a heavy playhead's waits", () => {
