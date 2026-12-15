@@ -87,6 +87,7 @@ export class SegmentClock {
         };
       }
     }
+    const anchored = this.anchor !== undefined;
     const { wallMs, mediaMs, rate, remaining } = this.anchor ??
       { wallMs: this.startedAt, mediaMs: this.firstMs, rate: 2, remaining: 1 };
     if (this.anchor && --this.anchor.remaining === 0) this.anchor = undefined;
@@ -107,6 +108,7 @@ export class SegmentClock {
     if (!targetDurationMs && segment.windowBytes <= VIDEO_BUDGET_BYTES) return null;
     const evictMs = segment.evictMs;
     return {
+      anchored,
       targetDurationMs,
       windowBytes: segment.windowBytes,
       onDelivered: () => { this.delivered = { at: now(), evictMs }; },

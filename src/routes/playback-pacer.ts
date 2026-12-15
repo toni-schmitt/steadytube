@@ -126,16 +126,19 @@ export class VideoBurstPacer {
     const largeTail = extraBytes > HALF_BUFFER_BYTES && windowBytes <= VIDEO_BUDGET_BYTES &&
       windowBytes + extraBytes > VIDEO_BUDGET_BYTES;
     let targetDurationMs = timed?.targetDurationMs ?? 0;
+    // Keep observing a pressured append even if the initial 2x estimate
+    // has expired. Only a live deadline or a recent retry supersedes byte pacing.
+    const useBurst = !timed?.anchored && targetDurationMs === 0;
     if (!small && largeTail) {
       // Share a single deadline across the three requests after the peak.
       windowBytes += extraBytes;
       targetDurationMs = Math.max(targetDurationMs, HARD_PACE_MS - Math.max(0, startedAt - recent[0]!.startedAt));
-    } else if (!timed && !small && previous && windowBytes > VIDEO_BUDGET_BYTES) {
+    } else if (useBurst && !small && previous && windowBytes > VIDEO_BUDGET_BYTES) {
       targetDurationMs = chain.count <= REFILL_SEGMENTS
         ? Math.max(0, REFILL_BUDGET_MS - Math.max(0, startedAt - previous.startedAt))
         : HARD_PACE_MS;
     } else if (
-      !timed && !small && chain.count > REFILL_SEGMENTS && windowBytes > SOFT_BURST_BYTES &&
+      useBurst && !small && chain.count > REFILL_SEGMENTS && windowBytes > SOFT_BURST_BYTES &&
       previous && previous.plan.targetDurationMs < HARD_PACE_MS
     ) {
       // The window following a hard wait still includes the peak. Let

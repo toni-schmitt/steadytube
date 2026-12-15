@@ -163,7 +163,26 @@ test("normal demand, slow transfers, pauses and cancellations don't look like ap
     expect(plan(4).targetDurationMs).toBe(0);
     expect(plan(5).targetDurationMs).toBe(0);
     expect(plan(6).targetDurationMs).toBe(0);
-    expect(plan(7).targetDurationMs).toBeLessThan(HARD_PACE_MS);
+    // At 2x the fast request still has a live media deadline. In the
+    // other cases that estimate has expired, so the byte limit applies.
+    expect(plan(7).targetDurationMs).toBe(mode === "fast" ? 5_150 : HARD_PACE_MS);
+  }
+});
+
+test("an expired media estimate preserves soft and hard pacing on late indexed bursts", () => {
+  for (const [size, wait] of [[47, SOFT_PACE_MS], [60, HARD_PACE_MS]] as const) {
+    const sizes = [1, 1, 1, 1, 1, size, size, size].map(mib => mib * MIB);
+    const box = makeSidxBox(sizes);
+    const clock = makeVirtualClock();
+    const pacer = new VideoBurstPacer(clock.now);
+    pacer.rememberIndex(TRACK, box, 0, 400 * MIB);
+    let start = box.length;
+    for (const [i, bytes] of sizes.entries()) {
+      const plan = pacer.planSegment(TRACK, start, start + bytes - 1);
+      if (i === sizes.length - 1) expect(plan.targetDurationMs).toBe(wait);
+      start += bytes;
+      clock.advance(5_000);
+    }
   }
 });
 
