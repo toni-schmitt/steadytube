@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import type { EphemeralStore, ProgressiveStreamSource } from "../src/cache/ephemeral-store.ts";
+import { makeSidxBox } from "./helpers/media-bytes.ts";
+import { videoSegmentIndex } from "../src/routes/playback-index.ts";
 import { captureLogger } from "./helpers/capture-logger.ts";
 import type { ResolvedVideoRecord, StreamTargetRemote, VideoResolver } from "../src/media/video-resolver.ts";
 import type { FetchLike } from "../src/net/ipv4-fetch.ts";
@@ -66,6 +68,177 @@ function activeBurst() {
   const plan = (i: number) => pacer.planSegment(TRACK, BURST[i]!, BURST[i + 1]! - 1).targetDurationMs;
   return { clock, plan };
 }
+
+// The first quota failure in the 8K burst was on the fourth range,
+// well before the 86 MB segment at the 43 s boundary.
+const LARGE_RUN = [
+  91_504_152, 35_084_877, 20_312_731, 11_576_142, 21_253_622,
+  70_727_151, 33_125_942, 86_268_699, 30_281_498,
+];
+
+function largeIndex(intro = false) {
+  const box = makeSidxBox(intro ? [845_997, ...LARGE_RUN] : LARGE_RUN);
+  const view = new DataView(box.buffer);
+  const durations = [6900, 5000, 4000, 3000, 4500, 7000, 7000, 7000, 3000];
+  if (intro) durations.unshift(5600);
+  durations.forEach((ms, i) => {
+    view.setUint32(36 + i * 12, ms);
+  });
+  return box;
+}
+
+test("the small indexed intro counts as media during a 4K to 8K switch", () => {
+  const clock = makeVirtualClock();
+  const pacer = new VideoBurstPacer(clock.now);
+  const index = largeIndex(true);
+  pacer.rememberIndex("8K", index, 0, 400 * MIB);
+  let start = index.length;
+  const waits: number[] = [];
+  for (const [i, size] of [845_997, ...LARGE_RUN].entries()) {
+    const plan = pacer.planSegment("8K", start, start + size - 1);
+    waits.push(plan.targetDurationMs);
+    clock.advance(Math.max(plan.targetDurationMs, [54, 12_375, 4_073, 1_754][i] ?? 500));
+    plan.onDelivered?.();
+    if (i === 4) clock.advance(28_000); // Seven in-memory retries after the first rejection.
+    start += size;
+  }
+  expect(waits.slice(0, 4)).toEqual([0, 0, 0, 0]);
+  expect(waits[4]).toBe(HARD_PACE_MS - 4_073 - 1_754);
+  expect(waits.slice(5, 9)).toEqual([22_000, 22_000, 22_000, 22_000]);
+  expect(waits[9]).toBe(0);
+});
+
+function largeRun() {
+  const clock = makeVirtualClock();
+  const pacer = new VideoBurstPacer(clock.now);
+  const box = largeIndex();
+  pacer.rememberIndex(TRACK, box, 0, 400 * MIB);
+  const plan = (i: number) => {
+    const start = box.length + LARGE_RUN.slice(0, i).reduce((a, b) => a + b, 0);
+    return pacer.planSegment(TRACK, start, start + LARGE_RUN[i]! - 1);
+  };
+  expect(plan(0).targetDurationMs).toBe(0);
+  clock.advance(7_000);
+  expect(plan(1).targetDurationMs).toBe(0);
+  clock.advance(3_000);
+  expect(plan(2).targetDurationMs).toBe(0);
+  clock.advance(2_000);
+  const fourth = plan(3);
+  expect(fourth.windowBytes).toBe(158_477_902);
+  expect(fourth.targetDurationMs).toBe(HARD_PACE_MS - 5_000);
+  return { clock, pacer, plan, fourth };
+}
+
+test("a delayed append paces the next evictions through the 43 s segment, including retries", () => {
+  const { clock, plan, fourth } = largeRun();
+  clock.advance(fourth.targetDurationMs);
+  fourth.onDelivered!();
+  clock.advance(16_000);
+  // The peak displaces two more segments. Its estimated deadline is
+  // further out than three 22 s requests, so even the first successor
+  // has to absorb part of the wait.
+  let total = 0;
+  for (const i of [4, 5, 6, 7]) {
+    const peak = plan(i);
+    expect(peak.targetDurationMs).toBeGreaterThan(HARD_PACE_MS);
+    expect(peak.targetDurationMs).toBeLessThanOrEqual(22_000);
+    total += peak.targetDurationMs;
+    const half = peak.targetDurationMs / 2;
+    clock.advance(half);
+    expect(plan(i).targetDurationMs).toBe(half);
+    clock.advance(half);
+    peak.onDelivered?.();
+  }
+  // 6.9 s of media cleared in 11 + 16 s, allowing half a retry of jitter.
+  expect(total).toBe(Math.round(23_500 * 25_000 / 6_900) + 1_000);
+  expect(plan(8).targetDurationMs).toBe(0);
+});
+
+test("normal demand, slow transfers, pauses and cancellations don't look like append retries", () => {
+  for (const [mode, gap] of Object.entries({ fast: 50, slow: 50, paused: 10_000, idle: 40_000, cancelled: 16_000 })) {
+    const { clock, fourth, plan } = largeRun();
+    clock.advance(fourth.targetDurationMs + (mode === "slow" ? 16_000 : 0));
+    if (mode !== "cancelled") fourth.onDelivered!();
+    clock.advance(gap);
+    expect(plan(4).targetDurationMs).toBe(0);
+    expect(plan(5).targetDurationMs).toBe(0);
+    expect(plan(6).targetDurationMs).toBe(0);
+    expect(plan(7).targetDurationMs).toBeLessThan(HARD_PACE_MS);
+  }
+});
+
+test("a stale completion after an overlapping request cannot set a later playback deadline", () => {
+  const { clock, plan, fourth } = largeRun();
+  clock.advance(fourth.targetDurationMs);
+  plan(4);
+  fourth.onDelivered!();
+  clock.advance(16_000);
+  expect(plan(5).targetDurationMs).toBe(0);
+  expect(plan(6).targetDurationMs).toBe(0);
+});
+
+test("a seek, a partial request and a different track don't inherit a heavy playhead's waits", () => {
+  const { pacer, clock, fourth, plan } = largeRun();
+  clock.advance(fourth.targetDurationMs);
+  fourth.onDelivered!();
+  clock.advance(8_000);
+  plan(4);
+  const next = largeIndex().length + LARGE_RUN.slice(0, 5).reduce((a, b) => a + b);
+  expect(pacer.planSegment(TRACK, next, next + MIB - 1).targetDurationMs).toBe(0);
+  expect(pacer.planSegment("other", next, next + 100 * MIB - 1).targetDurationMs).toBe(0);
+  expect(pacer.planSegment(TRACK, 0, 85 * MIB - 1).targetDurationMs).toBe(0);
+});
+
+test("an index can reveal pressure across six segments even when no individual range is huge", () => {
+  const sizes = [31_821_917, 46_571_676, 28_841_510, 24_988_853, 18_546_697, 28_192_320, 43_684_273];
+  const box = makeSidxBox(sizes);
+  const view = new DataView(box.buffer);
+  view.setUint32(36, 5600);
+  view.setUint32(48, 6900);
+  const clock = makeVirtualClock();
+  const pacer = new VideoBurstPacer(clock.now);
+  pacer.rememberIndex(TRACK, box, 0, 400 * MIB);
+  let start = box.length;
+  for (const [i, size] of sizes.entries()) {
+    const plan = pacer.planSegment(TRACK, start, start + size - 1);
+    if (i < 5) expect(plan.targetDurationMs).toBe(0);
+    if (i === 5) {
+      expect(plan.windowBytes).toBe(178_962_973);
+      expect(plan.targetDurationMs).toBe(3_800);
+      clock.advance(plan.targetDurationMs);
+      plan.onDelivered!();
+      clock.advance(4_000);
+    }
+    if (i === 6) expect(plan.targetDurationMs).toBeGreaterThan(7_000);
+    start += size;
+  }
+});
+
+test("only complete flat indexes with valid references enable timing", () => {
+  const box = makeSidxBox([100, 200], { version: 1, firstOffset: 123 });
+  const start = 10 + box.length + 123;
+  const padded = new Uint8Array(box.length + 4);
+  padded.set(box, 4);
+  expect(videoSegmentIndex(padded.subarray(4), 10, start + 300)?.get(start + 100))
+    .toMatchObject({ end: start + 299, startMs: 1000 });
+  for (const invalid of [
+    box.slice(0, -1), new Uint8Array(8), makeSidxBox([0]),
+    makeSidxBox([1], { referenceType: 1 }), makeSidxBox([1], { version: 2 }),
+  ]) expect(videoSegmentIndex(invalid, 10, 1_000)).toBeNull();
+  expect(videoSegmentIndex(box, 10, start + 299)).toBeNull();
+  expect(videoSegmentIndex(makeSidxBox(Array(5500).fill(1)), 0, 100_000)).toBeNull();
+});
+
+test("an unpaced append reports delivery only after the final byte", async () => {
+  for (const length of [2, 3]) {
+    let deliveries = 0;
+    const stream = paceResponseStream(makeChunkedStream([new Uint8Array(1), new Uint8Array(1)]),
+      length, 0, 0, undefined, {}, undefined, () => { deliveries++; });
+    expect(deliveries).toBe(0);
+    expect((await new Response(stream).arrayBuffer()).byteLength).toBe(2);
+    expect(deliveries).toBe(length === 2 ? 1 : 0);
+  }
+});
 
 test("continuous playback skips the soft wait following the peak at 39:41", () => {
   const pacer = new VideoBurstPacer();
@@ -327,7 +500,7 @@ test("paceResponseStream propagates upstream errors cleanly", async () => {
   await expect(new Response(paced).arrayBuffer()).rejects.toThrow("upstream stall");
 });
 
-function routeFixture() {
+function routeFixture(index?: Uint8Array) {
   const clock = makeVirtualClock();
   const { logger, lines } = captureLogger();
   const total = 400 * MIB;
@@ -376,6 +549,12 @@ function routeFixture() {
       pull(controller) {
         if (left <= 0) {
           controller.close();
+          return;
+        }
+        if (index && start === 100 && len === index.length) {
+          left = 0;
+          controller.enqueue(index.slice(0, 7));
+          controller.enqueue(index.slice(7));
           return;
         }
         const take = Math.min(left, chunkBuf.byteLength);
@@ -439,8 +618,37 @@ function routeFixture() {
     };
   }
 
-  return { drain, record, videoTarget, lines, useDisk: () => { disk = true; } };
+  return { drain, record, videoTarget, lines, clock, useDisk: () => { disk = true; } };
 }
+
+test("after a quality switch the selected ranges arrive intact and the paced body drives the next plan", async () => {
+  const index = largeIndex();
+  const { drain, record, videoTarget, lines, clock } = routeFixture(index);
+  record.adaptiveFormats = [{
+    itag: "702", size: "7680x4320", fps: 60, type: "video/mp4", encoding: "av01", container: "mp4",
+    index: `100-${99 + index.length}`, init: "0-99", bitrate: "60000000", url: "", clen: String(videoTarget.clen),
+    lmt: "1", projectionType: "RECTANGULAR",
+  }];
+  record.targetsByFid.set("702", { ...videoTarget, formatId: "702", itag: 702, mimeType: "video/mp4" });
+  await drain("315", 0, 60 * MIB - 1);
+  const probe = await drain("702", 100, 99 + index.length);
+  expect(probe.totalRead).toBe(index.length);
+  let start = 100 + index.length;
+  for (const [i, size] of LARGE_RUN.entries()) {
+    if (i === 4) clock.advance(28_000);
+    const result = await drain("702", start, start + size - 1);
+    expect(result.totalRead).toBe(size);
+    if (i === 7) {
+      expect(result.elapsedMs).toBeCloseTo(22_000);
+      expect(result.cacheControl).toBe("no-store");
+      expect(lines.at(-1)?.meta).toMatchObject({
+        formatId: "702", bytesSent: size, expectedBytes: size, outcome: "complete", parts: 11,
+      });
+    }
+    if (i === 8) expect(result.elapsedMs).toBe(0);
+    start += size;
+  }
+});
 
 test("remote video gets the refill budget and no-store, while audio stays unpaced", async () => {
   const { drain, record, videoTarget } = routeFixture();

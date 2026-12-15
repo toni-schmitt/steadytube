@@ -32,6 +32,7 @@ import {
   type PaceStreamDeps,
   VideoBurstPacer,
 } from "./playback-pacer.ts";
+import { MAX_PACING_INDEX_BYTES } from "./playback-index.ts";
 import {
   ALLOWED_GOOGLEVIDEO_HOST,
   buildStreamResponse,
@@ -173,16 +174,20 @@ export class VideoPlaybackRoute {
 
       // Use the advertised video representation. The same title can switch
       // between codecs and resolutions without a new metadata request.
+      let pacingIndex: string | undefined;
       if (target.mimeType.startsWith("video/")) {
         const format = record.adaptiveFormats?.find(f => f.itag === String(target.itag));
         if (format?.size && /^\d+x\d+$/.test(format.size)) {
           log.details.size = format.size;
           log.details.fps = format.fps;
           log.details.codec = format.encoding?.match(/^[a-zA-Z0-9_-]+/)?.[0];
+          if (Number(format.size.split("x")[1]) > 2160 && target.mimeType.startsWith("video/mp4")) {
+            pacingIndex = target.dashRanges?.index ?? format.index;
+          }
         }
       }
       const res = await this.serveTarget(req, target, origin, log, expectedIdentity);
-      return this.maybePaceVideoResponse(req, res, query, target.mimeType, log);
+      return this.maybePaceVideoResponse(req, res, query, target.mimeType, log, pacingIndex);
     }
 
     // Case 2: Invidious-style ?host=rrX.googlevideo.com fallback proxy (strictly validated host)
@@ -555,6 +560,7 @@ export class VideoPlaybackRoute {
     query: PlaybackQuery,
     mimeTypeHint: string | null,
     log: PlaybackLog,
+    pacingIndex?: string,
   ): Response {
     const reqStartMs = log.startedAt;
     if (req.method !== "GET" || res.status !== 206 || !res.body) {
@@ -573,13 +579,32 @@ export class VideoPlaybackRoute {
     // learns a revision that was absent from the original playback URL.
     const { videoId, formatId, urlLayout, urlRev, urlXtags } = query;
     const trackKey = JSON.stringify([videoId, formatId, parsedCr.total, urlLayout, urlRev, urlXtags]);
+    const expectedBytes = parsedCr.end - parsedCr.start + 1;
+    const total = parsedCr.total;
+    // Observe the exact index FreeTube requested. Never fetch a second
+    // copy, change the index, or guess the timing of an arbitrary range.
+    if (total !== null && pacingIndex === `${parsedCr.start}-${parsedCr.end}` && expectedBytes <= MAX_PACING_INDEX_BYTES) {
+      const data = new Uint8Array(expectedBytes);
+      let seen = 0;
+      const body = res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          if (seen + chunk.length <= data.length) data.set(chunk, seen);
+          seen += chunk.length;
+          controller.enqueue(chunk);
+        },
+        flush: () => {
+          if (seen === data.length) this.burstPacer.rememberIndex(trackKey, data, parsedCr.start, total);
+        },
+      }));
+      return new Response(body, res);
+    }
     const plan = this.burstPacer.planSegment(trackKey, parsedCr.start, parsedCr.end, reqStartMs);
     log.details.windowBytes = plan.windowBytes;
-    if (plan.targetDurationMs <= 0) return res;
-
-    const expectedBytes = parsedCr.end - parsedCr.start + 1;
-    log.details.targetDurationMs = plan.targetDurationMs;
-    log.pace = { waitMs: 0 };
+    if (plan.targetDurationMs <= 0 && !plan.onDelivered) return res;
+    if (plan.targetDurationMs > 0) {
+      log.details.targetDurationMs = plan.targetDurationMs;
+      log.pace = { waitMs: 0 };
+    }
     const pacedBody = paceResponseStream(
       res.body,
       expectedBytes,
@@ -588,6 +613,7 @@ export class VideoPlaybackRoute {
       req.signal,
       this.paceStreamDeps,
       log.pace,
+      plan.onDelivered,
     );
     const headers = new Headers(res.headers);
     // A cached replay would bypass pacing on a retry or seek.
