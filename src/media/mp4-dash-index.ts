@@ -119,8 +119,21 @@ export function readMp4Sidx(
   if (size > MAX_SIDX_BOX_BYTES || size < headerSize + 24) return null;
   const buf = new Uint8Array(size);
   if (fs.readSync(fd, buf, 0, size, offset) < size) return null;
+  return parseSidxBody(buf, headerSize);
+}
 
-  const view = new DataView(buf.buffer);
+/** Parse a complete, standalone DASH index range, including the box header. */
+export function parseMp4Sidx(buf: Uint8Array) {
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const box = decodeMp4BoxHeader(buf, view, 0, buf.byteLength);
+  if (box?.type !== "sidx" || box.size !== buf.byteLength || box.size > MAX_SIDX_BOX_BYTES) return null;
+  return parseSidxBody(buf, box.headerSize);
+}
+
+function parseSidxBody(buf: Uint8Array, headerSize: number) {
+  const size = buf.byteLength;
+  if (size < headerSize + 24) return null;
+  const view = new DataView(buf.buffer, buf.byteOffset, size);
   const body = headerSize;
   const version = buf[body]!;
   if (version !== 0 && version !== 1) return null;

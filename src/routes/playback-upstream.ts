@@ -24,6 +24,9 @@ export interface PlaybackUpstreamDeps {
 // Large single ranges can trickle past the player's request deadline without ever stalling.
 // Only split explicit start-end ranges when the exact stream size is known.
 const PART_BYTES = 8 * 1024 * 1024;
+// FreeTube cancels an active transfer after five seconds without data.
+// Leave room for one fresh request before it discards the entire segment.
+const PART_IDLE_MS = 2_000;
 
 function largeSegment(range: string | null, total: number) {
   if (!range || !Number.isSafeInteger(total) || total <= PART_BYTES) return null;
@@ -41,7 +44,7 @@ export async function fetchUpstreamSegment(
   outboundRange: string | null,
   expectedTotal: number,
 ): Promise<{ res: Response; validation: UpstreamValidationResult }> {
-  const fetchRange = (range: string | null, signal: AbortSignal) => {
+  const fetchRange = (range: string | null, signal: AbortSignal, attempt?: "next" | "retry") => {
     const headers = new Headers(target.httpHeaders);
     // Discard extractor ranges and validators so only the range selected for this request is sent.
     headers.delete("range");
@@ -52,6 +55,8 @@ export async function fetchUpstreamSegment(
       method: req.method,
       headers,
       signal,
+      timeoutMs: attempt === "next" ? PART_IDLE_MS : undefined,
+      freshConnection: attempt === "retry",
       httpsOnly: true,
       publicIpv4Only: true,
       allowedHost: (h) => ALLOWED_GOOGLEVIDEO_HOST.test(h),
@@ -90,7 +95,7 @@ function joinSegmentParts(
   end: number,
   total: number,
   client: AbortSignal,
-  fetchRange: (range: string, signal: AbortSignal) => Promise<Response>,
+  fetchRange: (range: string, signal: AbortSignal, attempt: "next" | "retry") => Promise<Response>,
   log: PlaybackLog,
 ): ReadableStream<Uint8Array> {
   const stop = new AbortController();
@@ -99,6 +104,7 @@ function joinSegmentParts(
   let cursor = start;
   let partEnd = start + PART_BYTES - 1;
   let range = `bytes=${start}-${partEnd}`;
+  let retried = false;
 
   function partFailure(reason: string, status: number | null): Error {
     // Transport errors can include the signed upstream URL. Log only the affected bytes and cause.
@@ -109,19 +115,22 @@ function joinSegmentParts(
     return new Error(status === null ? reason : `${reason} (${status})`);
   }
 
-  // Retry only before this part has supplied bytes. Stay on the same representation
-  // and share the watchdog's remaining time across both attempts.
-  async function fetchNextPart(): Promise<Response> {
-    try {
-      const res = await fetchRange(range, signal);
-      if (res.status < 500) return res;
-      void res.body?.cancel().catch(() => {});
-    } catch {
-      // The connection failed before headers arrived.
+  // Both header failures and mid-body silence spend the same single retry
+  // per part. The outer watchdog still covers the entire pending read.
+  async function fetchNextPart(resuming: boolean): Promise<Response> {
+    if (!resuming) {
+      try {
+        const res = await fetchRange(range, signal, "next");
+        if (res.status < 500) return res;
+        void res.body?.cancel().catch(() => {});
+      } catch {
+        // The connection failed before headers arrived.
+      }
     }
     signal.throwIfAborted();
+    retried = true;
     log.details.partRetries = Number(log.details.partRetries ?? 0) + 1;
-    return fetchRange(range, signal).catch(() => {
+    return fetchRange(range, signal, "retry").catch(() => {
       throw partFailure("Upstream request failed before headers", null);
     });
   }
@@ -130,9 +139,16 @@ function joinSegmentParts(
     async pull(controller) {
       for (;;) {
         signal.throwIfAborted();
+        // Only time an outstanding read. Pacing and downstream backpressure
+        // between pulls must never cancel a healthy upstream body.
+        let idle = false;
+        const timer = !retried && cursor <= partEnd ? setTimeout(() => {
+          idle = true;
+          void reader.cancel().catch(() => {});
+        }, PART_IDLE_MS) : undefined;
         const { done, value } = await reader.read().catch(() => {
           throw partFailure("Upstream range body read failed", 206);
-        });
+        }).finally(() => clearTimeout(timer));
         signal.throwIfAborted();
         if (!done) {
           cursor += value.byteLength;
@@ -143,15 +159,19 @@ function joinSegmentParts(
           controller.enqueue(value);
           return;
         }
-        if (cursor !== partEnd + 1) throw partFailure("Upstream range truncated", 206);
-        if (cursor > end) {
-          controller.close();
-          return;
+        if (!idle) {
+          if (cursor !== partEnd + 1) throw partFailure("Upstream range truncated", 206);
+          if (cursor > end) {
+            controller.close();
+            return;
+          }
+          partEnd = Math.min(end, cursor + PART_BYTES - 1);
+          retried = false;
         }
-        partEnd = Math.min(end, cursor + PART_BYTES - 1);
+        // On silence, keep the same end and validate only the missing suffix.
         range = `bytes=${cursor}-${partEnd}`;
         log.details.partRange = range;
-        const next = await fetchNextPart();
+        const next = await fetchNextPart(idle);
         if (
           signal.aborted ||
           next.status !== 206 ||
