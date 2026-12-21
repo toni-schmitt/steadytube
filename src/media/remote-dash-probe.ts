@@ -92,6 +92,26 @@ function fetchProbeRange(
 }
 
 /**
+ * Whether the upstream refuses the last byte of a stream of `clen` bytes. YouTube limits some
+ * anonymous sessions to about the first 60 seconds: their URLs serve the start of every stream and
+ * answer 403 to any later byte. A probe that fails in another way says nothing about that limit.
+ */
+export async function isStreamEndForbidden(
+  url: string,
+  clen: number,
+  fetchFn: FetchLike,
+): Promise<boolean> {
+  try {
+    const lastByte = `bytes=${clen - 1}-${clen - 1}`;
+    const res = await fetchProbeRange(fetchFn, url, undefined, lastByte, AbortSignal.timeout(2_000));
+    await res.body?.cancel().catch(() => {});
+    return res.status === 403;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Check the status and headers of the response to the prefix probe of `maxBytes` bytes. Returns
  * null when its body must not be parsed; otherwise the last byte offset a 206 promises (null for
  * a 200) and the file size the headers state (null when they state none).

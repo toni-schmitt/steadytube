@@ -270,7 +270,7 @@ describe("Tier 3 recovery after a yt-dlp lookup timeout", () => {
             },
           };
         },
-        reset() {},
+        discardClient() {},
       } as unknown as AnonymousInnertubeProvider;
 
       app = createApp(makeTestConfig(path.join(tmpDir, "aged-it-step1a-timeout"), { authEnabled: true }), {

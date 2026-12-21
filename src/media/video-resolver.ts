@@ -892,6 +892,7 @@ export class VideoResolver {
   ): Promise<ResolvedVideoRecord | null> {
     return tryFastInnertubeDirect(videoId, origin, hintsPromise, {
       innertubeProvider: this.innertubeProvider,
+      fetchRaw: this.fetchRaw,
       logger: this.logger,
       nextRecordGen: () => ++this.recordSeq,
     });

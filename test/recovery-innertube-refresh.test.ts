@@ -74,7 +74,7 @@ function makeFastInnertube(state: FastInnertubeState): AnonymousInnertubeProvide
         },
       };
     },
-    reset() {},
+    discardClient() {},
   } as unknown as AnonymousInnertubeProvider;
 }
 

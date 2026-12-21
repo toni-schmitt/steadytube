@@ -27,6 +27,8 @@ function adaptiveFormat(itag: number, mimeType: string, extra: Record<string, un
   };
 }
 
+const serveAnyRange = async () => new Response("x", { status: 206 });
+
 // An InnerTube client whose every getBasicInfo call answers with the given streaming data.
 function makeDeps(streamingData: Record<string, unknown>, infoExtra: Record<string, unknown> = {}) {
   const info = {
@@ -39,6 +41,7 @@ function makeDeps(streamingData: Record<string, unknown>, infoExtra: Record<stri
     innertubeProvider: {
       getClient: async () => ({ getBasicInfo: async () => info }),
     } as unknown as AnonymousInnertubeProvider,
+    fetchRaw: serveAnyRange,
     logger: noopLogger,
     nextRecordGen: () => 1,
   };
@@ -79,6 +82,7 @@ describe("tryFastInnertubeDirect", () => {
           },
         }),
       } as unknown as AnonymousInnertubeProvider,
+      fetchRaw: serveAnyRange,
       logger: noopLogger,
       nextRecordGen: () => 1,
     };
@@ -164,5 +168,54 @@ describe("tryFastInnertubeDirect", () => {
     const record = await tryFastInnertubeDirect(VIDEO_ID, "http://127.0.0.1:8787", Promise.resolve(hints), deps);
 
     expect(record!.storyboards).toEqual(hints.storyboards);
+  });
+
+  // Sessions s0, s1, ... in the order the provider starts them. Each one names itself in its stream
+  // URLs, and the upstream answers the probe of a stream's last byte with statusOf(session).
+  function makeSessionDeps(statusOf: (session: number) => number) {
+    let current = 0;
+    const probes: string[] = [];
+    const clients = Array.from({ length: 10 }, (_, session) => ({
+      getBasicInfo: async () => ({
+        playability_status: { status: "OK" },
+        basic_info: { duration: 10 },
+        streaming_data: {
+          adaptive_formats: [VIDEO_137, AUDIO_140].map((f) => ({ ...f, url: `${f.url}&session=${session}` })),
+        },
+      }),
+    }));
+    const deps = {
+      innertubeProvider: {
+        getClient: async () => clients[current],
+        discardClient: (client: unknown) => {
+          if (client === clients[current]) current++;
+        },
+      } as unknown as AnonymousInnertubeProvider,
+      fetchRaw: async (input: string | URL | Request, init?: RequestInit) => {
+        const session = Number(new URL(input.toString()).searchParams.get("session"));
+        probes.push(`s${session} ${new Headers(init?.headers).get("range")}`);
+        const status = statusOf(session);
+        if (status === 0) throw new Error("connection reset");
+        return new Response("x", { status });
+      },
+      logger: noopLogger,
+      nextRecordGen: () => 1,
+    };
+    return { deps, probes };
+  }
+
+  test.each([
+    ["keeps a session whose streams are served to the end", () => 206, 0, 1],
+    ["replaces sessions that refuse the end of a stream until one serves it", (session: number) => (session < 2 ? 403 : 206), 2, 3],
+    ["uses the last answer when every session refuses the end of a stream", () => 403, 4, 4],
+    ["keeps the session when the probe gets another error status", () => 503, 0, 1],
+    ["keeps the session when the probe fails without an answer", () => 0, 0, 1],
+  ])("%s", async (_name, statusOf, usedSession, probeCount) => {
+    const { deps, probes } = makeSessionDeps(statusOf);
+
+    const record = await tryFastInnertubeDirect(VIDEO_ID, "http://127.0.0.1:8787", Promise.resolve(makeEmptyHints()), deps);
+
+    expect(record!.targetsByFid.get("137")).toMatchObject({ url: `${VIDEO_137.url}&session=${usedSession}` });
+    expect(probes).toEqual(Array.from({ length: probeCount }, (_, session) => `s${session} bytes=999-999`));
   });
 });

@@ -284,7 +284,7 @@ describe("Mid-playback recovery state machine", () => {
             },
           };
         },
-        reset() {},
+        discardClient() {},
       } as unknown as AnonymousInnertubeProvider;
 
       // yt-dlp names the exact same byte-length audio track "251-0"

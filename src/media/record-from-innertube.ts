@@ -6,12 +6,14 @@ import {
   textOf,
 } from "../innertube/mappers.ts";
 import type { Logger } from "../logger.ts";
+import type { FetchLike } from "../net/ipv4-fetch.ts";
 import {
   extractInnertubeMembersOnlyReason,
   type InnertubeMetaHints,
   mapInnertubeStoryboards,
 } from "./innertube-hints.ts";
 import { assembleInvidiousVideoPayload } from "./invidious-payload.ts";
+import { isStreamEndForbidden } from "./remote-dash-probe.ts";
 import {
   type CaptionTrackRef,
   computeRepresentationRev,
@@ -32,29 +34,31 @@ import { YtDlpError } from "./ytdlp.ts";
 
 export interface TryFastInnertubeDirectDeps {
   innertubeProvider: AnonymousInnertubeProvider;
+  fetchRaw: FetchLike;
   logger: Logger;
   nextRecordGen: () => number;
 }
 
-export async function tryFastInnertubeDirect(
+// YouTube limited 8 of 24 new sessions tested in December 2026. At that rate, five sessions in a
+// row are limited about once in 250 lookups. Each replacement delays playback by roughly 300 ms.
+const MAX_SESSION_REPLACEMENTS = 4;
+
+interface UsableInfo {
+  info: any;
+  usedClient: string;
+  audio: any;
+}
+
+// Asks each client in turn and returns the first answer with DASH video and audio, or null.
+async function fetchUsableInfo(
+  client: any,
   videoId: string,
-  origin: string,
-  hintsPromise: Promise<InnertubeMetaHints>,
-  deps: TryFastInnertubeDirectDeps,
-): Promise<ResolvedVideoRecord | null> {
-  const client: any = await deps.innertubeProvider.getClient();
-  if (typeof client?.getBasicInfo !== "function") {
-    return null;
-  }
-
-  let info: any = null;
-  let usedClient = "";
-  const startMs = performance.now();
-
+  logger: Logger,
+): Promise<UsableInfo | null> {
   for (const clientName of ["VISIONOS", "ANDROID_VR", "IOS"] as const) {
     const attemptStart = performance.now();
     const skipped = (reason: string, extra?: Record<string, unknown>) => {
-      deps.logger.debug("InnerTube client skipped", {
+      logger.debug("InnerTube client skipped", {
         videoId, client: clientName, reason, elapsedMs: Math.round(performance.now() - attemptStart), ...extra,
       });
     };
@@ -80,13 +84,11 @@ export async function tryFastInnertubeDirect(
         (f: any) => f?.url && f?.init_range && f?.index_range && !f?.is_type_otf,
       );
       const hasV = usable.some((f: any) => f.has_video || String(f.mime_type || "").startsWith("video/"));
-      const hasA = usable.some((f: any) => f.has_audio || String(f.mime_type || "").startsWith("audio/"));
-      if (hasV && hasA) {
-        info = candidate;
-        usedClient = clientName;
-        break;
+      const audio = usable.find((f: any) => f.has_audio || String(f.mime_type || "").startsWith("audio/"));
+      if (hasV && audio) {
+        return { info: candidate, usedClient: clientName, audio };
       }
-      skipped("incomplete_dash", { video: hasV, audio: hasA, adaptiveFormats: af.length });
+      skipped("incomplete_dash", { video: hasV, audio: Boolean(audio), adaptiveFormats: af.length });
     } catch (err) {
       if (err instanceof YtDlpError && err.kind === "members_only") {
         throw err;
@@ -99,7 +101,39 @@ export async function tryFastInnertubeDirect(
     }
   }
 
-  if (!info) return null;
+  return null;
+}
+
+export async function tryFastInnertubeDirect(
+  videoId: string,
+  origin: string,
+  hintsPromise: Promise<InnertubeMetaHints>,
+  deps: TryFastInnertubeDirectDeps,
+): Promise<ResolvedVideoRecord | null> {
+  let client: any = await deps.innertubeProvider.getClient();
+  if (typeof client?.getBasicInfo !== "function") {
+    return null;
+  }
+
+  const startMs = performance.now();
+  let found = await fetchUsableInfo(client, videoId, deps.logger);
+
+  // The limit belongs to the session, which is kept for hours, so every video would stop after a
+  // minute and none could resume later than that. If every session is limited, the last answer is
+  // still used: it plays the start, and mid-playback recovery handles the rest.
+  for (let replacement = 1; found && replacement <= MAX_SESSION_REPLACEMENTS; replacement++) {
+    const clen = Number(found.audio.content_length) || 0;
+    if (clen <= 0 || !(await isStreamEndForbidden(found.audio.url, clen, deps.fetchRaw))) break;
+    deps.logger.info("Replacing InnerTube session limited to the start of each stream", {
+      videoId, client: found.usedClient, replacement,
+    });
+    deps.innertubeProvider.discardClient(client);
+    client = await deps.innertubeProvider.getClient();
+    found = (await fetchUsableInfo(client, videoId, deps.logger)) ?? found;
+  }
+
+  if (!found) return null;
+  const { info, usedClient } = found;
 
   const hints = await hintsPromise;
   const basic = info.basic_info || {};
