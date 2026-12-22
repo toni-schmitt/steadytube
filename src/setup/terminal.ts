@@ -2,6 +2,7 @@ import path from "node:path";
 import { type AppConfig, expandHome, getDefaultDataDir, loadConfig } from "../config.ts";
 import { type Browser, findBrowsers, resolveFirefoxTypeBinary } from "./browsers.ts";
 import { downloadFirefox, type DownloadedFirefox } from "./firefox-download.ts";
+import { resetSignInAlert } from "./sign-in-alert.ts";
 import { isBlockedByMacOS, saveSignInProfile } from "./sign-in-config.ts";
 import { getProfileDir, openSignInWindow } from "./sign-in.ts";
 
@@ -113,6 +114,9 @@ in the same window: ${HISTORY_URL}
         continue;
       }
       saveSignInProfile(config.configPath, profileDir);
+      // An expired login leaves its cookie in the profile, so the one just found can still be the old
+      // one. The restarted service checks it and has to be able to alert again.
+      resetSignInAlert(config);
       break;
     }
   } finally {

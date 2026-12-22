@@ -103,8 +103,15 @@ describe("steadytube setup", () => {
     const dir = makeTempDir();
     const configPath = writeConfigFile(
       dir,
-      JSON.stringify({ port: 9999, playback: { ytDlpTimeoutMs: 5000, authFallback: { firefoxProfile: "old" } } }),
+      JSON.stringify({
+        port: 9999,
+        cacheDir: path.join(dir, "cache"),
+        playback: { ytDlpTimeoutMs: 5000, authFallback: { firefoxProfile: "old" } },
+      }),
     );
+    const alertSeenFile = path.join(dir, "cache", "sign-in-alert-seen");
+    fs.mkdirSync(path.dirname(alertSeenFile));
+    fs.writeFileSync(alertSeenFile, "");
     const { ok, profileDir, output } = await runWithBrowser(dir, configPath, writeFakeBrowser(dir, "LOGIN_INFO"));
 
     expect(output).toContain("Login saved");
@@ -117,6 +124,9 @@ describe("steadytube setup", () => {
       cookiesFromBrowser: "firefox",
       firefoxProfile: profileDir,
     });
+
+    // The service has to be able to alert again if this login does not work either
+    expect(fs.existsSync(alertSeenFile)).toBe(false);
 
     // yt-dlp copies cookies.sqlite without its WAL file
     const copy = path.join(dir, "copy.sqlite");

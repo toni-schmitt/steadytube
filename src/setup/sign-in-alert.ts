@@ -4,7 +4,7 @@ import type { AppConfig } from "../config.ts";
 import { logError, type Logger } from "../logger.ts";
 import { showAlert } from "./alert-window.ts";
 
-// Exists from the moment the user has seen the alert until the login works again
+// Exists from the moment the user has seen the alert until the login works again or is set up anew
 const ALERT_SEEN_FILENAME = "sign-in-alert-seen";
 
 const MESSAGES = {
@@ -27,9 +27,18 @@ export function findSignInProblem(stderr: string): SignInProblem | null {
   return unreadable.test(stderr) ? "unreadable" : null;
 }
 
-/** Alerts the user once when the YouTube login stops working, and again only after it has worked. */
+function getSeenFile(config: AppConfig): string {
+  return path.join(config.cacheDir, ALERT_SEEN_FILENAME);
+}
+
+/** Lets the next sign-in problem alert the user again. */
+export function resetSignInAlert(config: AppConfig): void {
+  fs.rmSync(getSeenFile(config), { force: true });
+}
+
+/** Alerts the user once when the YouTube login stops working, then not until it has worked or was set up anew. */
 export function createSignInAlert(config: AppConfig, logger: Logger, show = showAlert): SignInObserver {
-  const seenFile = path.join(config.cacheDir, ALERT_SEEN_FILENAME);
+  const seenFile = getSeenFile(config);
   let alerted = false;
 
   return (stderr, succeeded) => {
@@ -38,7 +47,7 @@ export function createSignInAlert(config: AppConfig, logger: Logger, show = show
       // A failure without a sign-in problem says nothing about the login, for example a network error
       if (succeeded) {
         alerted = false;
-        fs.rmSync(seenFile, { force: true });
+        resetSignInAlert(config);
       }
       return;
     }
