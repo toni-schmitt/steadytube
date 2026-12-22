@@ -98,20 +98,20 @@ describe("router", () => {
     expect(upstreamRequests).toEqual([]);
   });
 
-  test("/api/v1/resolveurl strips the VL prefix from a playlist browse ID", async () => {
-    const playlistId = "PLabc_-123";
-    const resolveURL = async () => ({
-      metadata: { page_type: "WEB_PAGE_TYPE_PLAYLIST" },
-      payload: { browseId: `VL${playlistId}` },
-    });
+  test.each([
+    ["WEB_PAGE_TYPE_PLAYLIST", "VLPLabc_-123", { pageType: "WEB_PAGE_TYPE_PLAYLIST", playlistId: "PLabc_-123" }],
+    ["WEB_PAGE_TYPE_BROWSE", "VLPLabc_-123", { pageType: "WEB_PAGE_TYPE_BROWSE", browseId: "VLPLabc_-123" }],
+    ["WEB_PAGE_TYPE_PLAYLIST", "VL", { pageType: "WEB_PAGE_TYPE_BROWSE", browseId: "VL" }],
+  ])("/api/v1/resolveurl strips VL only for a nonempty playlist ID (%s, %s)", async (pageType, browseId, expected) => {
+    const resolveURL = async () => ({ metadata: { page_type: pageType }, payload: { browseId } });
     const innertube = { getClient: async () => ({ resolveURL }) } as unknown as AnonymousInnertubeProvider;
     const { app } = startApp(innertube);
-    const target = `https://www.youtube.com/playlist?list=${playlistId}`;
+    const target = "https://www.youtube.com/playlist?list=PLabc_-123";
 
     const res = await app.fetch(new Request(`${base}/api/v1/resolveurl?url=${encodeURIComponent(target)}`));
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ pageType: "WEB_PAGE_TYPE_PLAYLIST", playlistId });
+    expect(await res.json()).toEqual(expected);
   });
 
   test("/api/v1/resolveurl maps videos, playlists and other browse pages", async () => {
