@@ -98,9 +98,26 @@ describe("router", () => {
     expect(upstreamRequests).toEqual([]);
   });
 
+  test.each([
+    ["WEB_PAGE_TYPE_PLAYLIST", "VLPLabc_-123", { pageType: "WEB_PAGE_TYPE_PLAYLIST", playlistId: "PLabc_-123" }],
+    ["WEB_PAGE_TYPE_BROWSE", "VLPLabc_-123", { pageType: "WEB_PAGE_TYPE_BROWSE", browseId: "VLPLabc_-123" }],
+    ["WEB_PAGE_TYPE_PLAYLIST", "VL", { pageType: "WEB_PAGE_TYPE_BROWSE", browseId: "VL" }],
+  ])("/api/v1/resolveurl strips VL only for a nonempty playlist ID (%s, %s)", async (pageType, browseId, expected) => {
+    const resolveURL = async () => ({ metadata: { page_type: pageType }, payload: { browseId } });
+    const innertube = { getClient: async () => ({ resolveURL }) } as unknown as AnonymousInnertubeProvider;
+    const { app } = startApp(innertube);
+    const target = "https://www.youtube.com/playlist?list=PLabc_-123";
+
+    const res = await app.fetch(new Request(`${base}/api/v1/resolveurl?url=${encodeURIComponent(target)}`));
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(expected);
+  });
+
   test("/api/v1/resolveurl maps videos, playlists and other browse pages", async () => {
     const payloads: Record<string, Record<string, string>> = {
       "https://youtu.be/dQw4w9WgXcQ": { videoId: "dQw4w9WgXcQ", params: "8AEB" },
+      "https://youtube.com/watch?v=dQw4w9WgXcQ&list=PLx": { videoId: "dQw4w9WgXcQ", playlistId: "PLx" },
       "https://youtube.com/playlist?list=PLx": { playlistId: "PLx" },
       "https://youtube.com/feed/trending": { browseId: "FEtrending" },
       "https://example.com/": {},
@@ -118,6 +135,10 @@ describe("router", () => {
     expect(await resolve("https://youtu.be/dQw4w9WgXcQ")).toEqual([
       200,
       { pageType: "WEB_PAGE_TYPE_WATCH", videoId: "dQw4w9WgXcQ", params: "8AEB" },
+    ]);
+    expect(await resolve("https://youtube.com/watch?v=dQw4w9WgXcQ&list=PLx")).toEqual([
+      200,
+      { pageType: "WEB_PAGE_TYPE_WATCH", videoId: "dQw4w9WgXcQ" },
     ]);
     expect(await resolve("https://youtube.com/playlist?list=PLx")).toEqual([
       200,
