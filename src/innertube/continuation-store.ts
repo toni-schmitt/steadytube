@@ -2,9 +2,9 @@ import crypto from "node:crypto";
 import { TtlLruCache } from "../cache/memory-cache.ts";
 
 /**
- * Stores opaque short-TTL continuation states (youtubei.js feed/comments/search
- * objects) behind URL-safe tokens so Invidious-style `continuation=<token>`
- * pagination works cleanly for channels, comments, comment replies, and search.
+ * Stores opaque short-TTL continuation states (youtubei.js feed objects) behind
+ * URL-safe tokens so Invidious-style `continuation=<token>` pagination works
+ * cleanly for channel tabs.
  */
 export class ContinuationStore<T = unknown> {
   private readonly cache: TtlLruCache<string, T>;

@@ -11,7 +11,7 @@ import {
 export function mapCommentThreadToInvidious(
   thread: Record<string, any>,
   origin: string,
-  replyContinuationToken?: string,
+  replies?: InvidiousComment["replies"],
 ): InvidiousComment | null {
   const comment = thread.comment || thread;
   if (!comment || typeof comment !== "object") return null;
@@ -29,7 +29,6 @@ export function mapCommentThreadToInvidious(
   const content = textOf(comment.content);
   const publishedText = textOf(comment.published_time || comment.published);
   const likeCount = parseCompactNumber(comment.like_count ?? comment.vote_count);
-  const replyCount = parseCompactNumber(comment.reply_count ?? thread.replies?.reply_count ?? 0);
 
   const isPinned = Boolean(comment.is_pinned);
   const isOwner = Boolean(comment.author_is_channel_owner);
@@ -66,12 +65,7 @@ export function mapCommentThreadToInvidious(
     };
   }
 
-  if (replyCount > 0 && replyContinuationToken) {
-    mapped.replies = {
-      replyCount,
-      continuation: replyContinuationToken,
-    };
-  }
+  if (replies) mapped.replies = replies;
 
   return mapped;
 }

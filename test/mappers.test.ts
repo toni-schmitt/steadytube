@@ -45,14 +45,13 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
           content: { text: "Great video!" },
           published_time: "2 days ago",
           like_count: "1.2K",
-          reply_count: 3,
           is_pinned: true,
           author_is_channel_owner: false,
           is_hearted: true,
         },
       },
       "http://127.0.0.1:8787",
-      "reply_tok_1",
+      { replyCount: 3, continuation: "reply_tok_1" },
     );
 
     expect(mapped).not.toBeNull();
