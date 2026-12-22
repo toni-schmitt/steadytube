@@ -7,7 +7,7 @@ import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import { CommentRoutes } from "../src/routes/browse-comments.ts";
 import { createApp } from "../src/server.ts";
 import { makeTestConfig, ROUTER_CONFIG_OVERRIDES, makeBrowseInnertube } from "./helpers/app.ts";
-import { makeCommentClient } from "./helpers/comments.ts";
+import { makeCommentClient, type RawPage } from "./helpers/comments.ts";
 
 const origin = "http://127.0.0.1:8787";
 const videoId = "dQw4w9WgXcQ";
@@ -170,6 +170,27 @@ describe("comment replies", () => {
     const res = await routes.handleComments(videoId, new URL(`${origin}/api/v1/comments/${videoId}${query}`), origin);
 
     expect(res.status).toBe(500);
+  });
+
+  test("replies to a reply still open after that reply moved to the next page", async () => {
+    const a = { id: "a", replies: { comments: [{ id: "a.1", replies: { comments: [{ id: "a.1.1" }] } }] } };
+    const pages: Record<string, RawPage> = {
+      replies1: { comments: [a], next: "replies2" },
+      replies2: { comments: [{ id: "b" }] },
+    };
+    const { client } = makeCommentClient({ comments: [{ id: "parent", replyCount: "30", repliesToken: "replies1" }] }, pages);
+    const routes = makeCommentRoutes(client);
+    const parent = (await getCommentsJson(routes)).comments[0];
+    const replies = await getCommentsJson(routes, continuationQuery(parent.replies.continuation));
+
+    // YouTube ranks replies by likes, so b can overtake a while the video is open.
+    pages.replies1 = { comments: [{ id: "b" }], next: "replies2" };
+    pages.replies2 = { comments: [a] };
+    const later = makeCommentRoutes(client);
+    const underA = await getCommentsJson(later, continuationQuery(replies.comments[0].replies.continuation));
+    expect(commentIds(underA)).toEqual(["a.1"]);
+    const underA1 = await getCommentsJson(later, continuationQuery(underA.comments[0].replies.continuation));
+    expect(commentIds(underA1)).toEqual(["a.1.1"]);
   });
 
   test("tokens still load after hours and in a restarted daemon", async () => {

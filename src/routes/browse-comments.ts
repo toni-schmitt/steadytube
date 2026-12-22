@@ -74,14 +74,21 @@ export class CommentRoutes {
     if (!token || token.videoId !== videoId) return NO_COMMENTS;
 
     const client = await this.innertube.getClient();
-    let list = this.countedLists.get(token.page) ?? (await loadPage(client, token.page));
+    let page = token.page;
+    let list = this.countedLists.get(page) ?? (await loadPage(client, page));
     if (token.parentId) {
-      const parent = findThread(list.threads, token.parentId);
+      let parent = findThread(list.threads, token.parentId);
+      if (!parent && list.next) {
+        // YouTube ranks replies by likes, so the parent can have moved to the next page since.
+        page = list.next;
+        list = await loadPage(client, page);
+        parent = findThread(list.threads, token.parentId);
+      }
       // As an error, FreeTube shows it and keeps the token, so another click tries again.
       if (!parent) throw new Error("YouTube's answer no longer has the reply these belong to");
       list = nestedReplies(parent);
     }
-    return this.serializeComments(client, list, videoId, origin, token.page);
+    return this.serializeComments(client, list, videoId, origin, page);
   }
 
   /** `page` is YouTube's continuation for the page the list is from; a video's first page has none. */
