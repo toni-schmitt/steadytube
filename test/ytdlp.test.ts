@@ -98,6 +98,10 @@ describe("ytdlp arg builder & error classifier", () => {
     expect(classifyYtDlpError("This video is unavailable due to a temporary error")).toBe("unknown");
     expect(classifyYtDlpError("This video is unavailable in your country")).toBe("unknown");
     expect(classifyYtDlpError("In your region this video is unavailable")).toBe("unknown");
+    expect(
+      classifyYtDlpError("ERROR: [youtube] abc: Unavailable in your country\nThis video is unavailable"),
+    ).toBe("unknown");
+    expect(classifyYtDlpError("[youtube] abc: This video is unavailable")).toBe("unknown");
     expect(classifyYtDlpError("WARNING: This video is unavailable")).toBe("unknown");
     expect(classifyYtDlpError("ERROR: This video is unavailable\nERROR: Connection reset")).toBe("unknown");
   });
