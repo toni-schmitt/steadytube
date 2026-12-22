@@ -160,7 +160,7 @@ async function measure(opts: Options, backend: Trial["backend"], video: string |
   } finally {
     server?.stop();
     await server?.awaitShutdown();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
