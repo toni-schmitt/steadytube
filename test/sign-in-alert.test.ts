@@ -79,7 +79,7 @@ describe.if(process.platform === "linux")("Linux sign-in notifications", () => {
   const message = 'SteadyTube can\'t read "Test\\folder".';
   const body = `${message} To fix this, run: steadytube setup`;
 
-  function notify(notifySendExit: number | null, gdbusExit = 0) {
+  function notify(notifySendExit: number | null, gdbusExit: number | null = 0) {
     const dir = makeTempDir();
     const calls = path.join(dir, "calls");
     fs.writeFileSync(calls, "");
@@ -88,13 +88,14 @@ describe.if(process.platform === "linux")("Linux sign-in notifications", () => {
       fs.writeFileSync(path.join(dir, name), script, { mode: 0o755 });
     }
     if (notifySendExit !== null) stub("notify-send", notifySendExit);
-    stub("gdbus", gdbusExit);
+    if (gdbusExit !== null) stub("gdbus", gdbusExit);
 
     const child = Bun.spawnSync([process.execPath, "-e", `
       import { showAlert } from "./src/setup/alert-window.ts";
       await showAlert(${JSON.stringify(message)}, {});
     `], { cwd: path.join(import.meta.dir, ".."), env: { PATH: dir, CALLS: calls } });
-    return { success: child.success, calls: fs.readFileSync(calls, "utf8").trimEnd().split("\n") };
+    const output = fs.readFileSync(calls, "utf8").trimEnd();
+    return { success: child.success, calls: output ? output.split("\n") : [] };
   }
 
   test("uses the session bus when notify-send is missing", () => {
@@ -118,6 +119,10 @@ describe.if(process.platform === "linux")("Linux sign-in notifications", () => {
     const result = notify(null, 1);
     expect(result.calls[0]).toBe("gdbus");
     expect(result.success).toBe(false);
+  });
+
+  test("reports failure when neither notification command is installed", () => {
+    expect(notify(null, null)).toEqual({ success: false, calls: [] });
   });
 });
 
