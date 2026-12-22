@@ -117,12 +117,17 @@ describe("cold Tier 3 downloads", () => {
     expect(selectColdTier3Formats([], 1080).audio).toBeNull();
   });
 
-  test("a URL-only DRC variant is a fallback when no standard track is available", () => {
+  test("without a preferred track standard audio beats Stable Volume and Voice Boost", () => {
     const audio = coldAudioFormat(200);
     const drc = { ...audio, format_id: "140-0", url: audio.url + "&xtags=drc%3D1", abr: 160 };
-    const other = { ...audio, format_id: "141", acodec: "ac-3", abr: 192 };
-    expect(selectColdTier3Formats([drc, other], 1080).audio).toBe(other);
-    expect(selectColdTier3Formats([drc], 1080).audio).toBe(drc);
+    const boost = { ...audio, format_id: "140-vb", abr: 140 };
+    const taggedBoost = { ...audio, format_id: "140-1", url: audio.url + "&xtags=vb%3D1" };
+    const standard = { ...audio, format_id: "141", acodec: "ac-3" };
+    for (const variant of [drc, boost, taggedBoost]) {
+      expect(selectColdTier3Formats([variant, standard], 1080).audio).toBe(standard);
+      expect(selectColdTier3Formats([variant], 1080).audio).toBe(variant);
+    }
+    expect(selectColdTier3Formats([drc, boost], 1080).audio).toBe(boost);
   });
 
   test("cold Tier 3 downloads use the same auth mode as the yt-dlp lookup, and the video URL carries an h: revision", async () => {

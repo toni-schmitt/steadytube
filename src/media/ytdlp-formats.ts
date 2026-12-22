@@ -413,6 +413,7 @@ function rankColdAudio(format: YtDlpFormat) {
     // The buffer keeps just one track, so choose the voice before comparing encodings.
     priority: meta.isOriginal ? 2 : meta.isSourceDefault ? 1 : 0,
     isDrc: meta.isDrc,
+    isVb: meta.isVb,
     isAac: /^mp4a/i.test(format.acodec || ""),
     bitrate: format.abr || format.tbr || 0,
   };
@@ -457,6 +458,7 @@ export function selectColdTier3Formats(
   audioCandidates.sort((a, b) => {
     if (a.priority !== b.priority) return b.priority - a.priority;
     if (a.isDrc !== b.isDrc) return a.isDrc ? 1 : -1;
+    if (a.isVb !== b.isVb) return a.isVb ? 1 : -1;
     if (a.isAac !== b.isAac) return a.isAac ? -1 : 1;
     return b.bitrate - a.bitrate;
   });
