@@ -9,11 +9,11 @@ const origin = "http://127.0.0.1:8787";
 const start = Date.UTC(2026, 0, 1);
 let app: RunningApp | undefined;
 
-function startResolver(videoCacheTtlSec: number) {
+function startResolver(videoCacheTtlSec: number, { deps } = makeFakeVideoSource()) {
   setSystemTime(start);
   const config = makeTestConfig(makeTempDir(), { authEnabled: false });
   config.playback.videoCacheTtlSec = videoCacheTtlSec;
-  app = createApp(config, makeFakeVideoSource().deps);
+  app = createApp(config, deps);
   return app.resolver;
 }
 
@@ -42,5 +42,17 @@ test("a longer metadata TTL still refreshes remote streams one minute before exp
   setSystemTime(first.expiresAt - 60_001);
   expect(resolver.getCached(videoId)?.recordGen).toBe(first.recordGen);
   setSystemTime(first.expiresAt - 60_000);
+  expect(resolver.getCached(videoId)).toBeUndefined();
+});
+
+test("an already expired refresh evicts the superseded metadata", async () => {
+  const source = makeFakeVideoSource();
+  const resolver = startResolver(1800, source);
+  const first = await resolver.resolveVideo(videoId, origin);
+  resolver.markNeedsMetadataRefresh(videoId, "137", first.targetsByFid.get("137")!);
+
+  source.state.videoExpireSec = start / 1000;
+  const replacement = await resolver.resolveVideo(videoId, origin);
+  expect(replacement.expiresAt).toBe(start);
   expect(resolver.getCached(videoId)).toBeUndefined();
 });

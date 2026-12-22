@@ -387,6 +387,11 @@ export class VideoResolver {
       this.config.playback.videoCacheTtlSec * 1000,
       record.expiresAt - Date.now(),
     );
+    // The LRU ignores nonpositive TTLs, which would leave the superseded record in place.
+    if (ttlMs <= 0) {
+      this.cache.delete(videoId);
+      return;
+    }
     this.cache.set(videoId, record, ttlMs);
   }
 
