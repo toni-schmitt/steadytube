@@ -163,6 +163,11 @@ interface EscalationLadderContext {
   readonly hintsPromise: Promise<InnertubeMetaHints>;
 }
 
+function hasTimeToStartPlayback(record: ResolvedVideoRecord): boolean {
+  const marginMs = record.resolvedBy === "ephemeral" ? 0 : 60_000;
+  return Date.now() < record.expiresAt - marginMs;
+}
+
 function isRecordUsableForRequest(
   record: ResolvedVideoRecord,
   requireDashPair: boolean,
@@ -231,7 +236,7 @@ export class VideoResolver {
 
   getCached(videoId: string): ResolvedVideoRecord | undefined {
     const rec = this.cache.get(videoId);
-    if (rec && Date.now() >= rec.expiresAt - 60_000) {
+    if (rec && !hasTimeToStartPlayback(rec)) {
       this.logger.debug("Video record expired or near expiry", {
         videoId, recordGen: rec.recordGen, expiresInMs: rec.expiresAt - Date.now(),
       });
@@ -395,7 +400,6 @@ export class VideoResolver {
     candidate: ResolvedVideoRecord,
     opts: { startedAt: number; startSeq: number; forceRefresh: boolean },
   ): ResolvedVideoRecord {
-    const now = Date.now();
     const existing = this.cache.get(videoId);
     if (existing === candidate) {
       return existing;
@@ -403,7 +407,7 @@ export class VideoResolver {
     const existingFresh =
       Boolean(existing) &&
       !existing!.needsMetadataRefresh &&
-      now < existing!.expiresAt - 60_000;
+      hasTimeToStartPlayback(existing!);
 
     if (!existingFresh) {
       this.storePrimaryRecord(videoId, candidate, opts.startSeq);
