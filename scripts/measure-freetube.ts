@@ -2,7 +2,7 @@
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { _electron, errors, type JSHandle, type Page } from "playwright-core";
+import { _electron, errors, type ElectronApplication, type JSHandle, type Page } from "playwright-core";
 import { killProcessGroupSync } from "../src/media/process-group.ts";
 import { withTimeoutNull } from "../src/media/with-timeout.ts";
 import type { Trial } from "./compare-freetube.ts";
@@ -204,15 +204,14 @@ async function playback(page: Page, trial: Trial, progress: () => void) {
   return { ...metrics, status: interrupted ? "interrupted" : "ok" };
 }
 
-export async function measurePage(page: Page, trial: Trial, background: JSHandle<() => boolean> | null) {
+export async function measureWindow(app: Pick<ElectronApplication, "firstWindow">, trial: Trial,
+  background: JSHandle<() => boolean> | null) {
+  let page: Page | undefined;
   const crashed = { status: "renderer crashed", hidden: null };
   const closed = { status: "window closed", hidden: null };
-  if (page.isClosed()) return closed;
   const failure = Promise.withResolvers<typeof closed>();
   const crash = () => failure.resolve(crashed);
   const close = () => failure.resolve(closed);
-  page.once("crash", crash);
-  page.once("close", close);
   const timer = setTimeout(() => failure.resolve({ status: "renderer unresponsive", hidden: null }),
     trial.video ? 20_000 : 110_000);
   // A responding player can be stalled. Only PlaybackWindow measures playback delay.
@@ -221,6 +220,11 @@ export async function measurePage(page: Page, trial: Trial, background: JSHandle
     process.send?.("progress");
   };
   async function measure() {
+    page = await app.firstWindow({ timeout: 15_000 });
+    if (page.isClosed()) return closed;
+    page.once("crash", crash);
+    page.once("close", close);
+    progress();
     page.setDefaultTimeout(15_000);
     await page.locator(".brand .version").waitFor();
     const correct = await page.evaluate(({ backend, instance, quality }) => {
@@ -241,12 +245,13 @@ export async function measurePage(page: Page, trial: Trial, background: JSHandle
     // Playwright can reject a command before delivering the corresponding page event.
     const message = error instanceof Error ? error.message : "";
     if (/\b(Target|Page) crashed\b/.test(message)) return crashed;
-    if (page.isClosed() || message.includes("Target page, context or browser has been closed")) return closed;
+    if (page?.isClosed() || message.includes("Target page, context or browser has been closed")) return closed;
+    if (error instanceof errors.TimeoutError) return { status: "window not ready within 15s", hidden: null };
     throw error;
   } finally {
     clearTimeout(timer);
-    page.off("crash", crash);
-    page.off("close", close);
+    page?.off("crash", crash);
+    page?.off("close", close);
   }
 }
 
@@ -287,8 +292,7 @@ async function run(trial: Trial) {
       dir: app.getPath("userData"), version: app.getVersion(),
     }));
     if (realpathSync(dir) !== trial.profile) throw Error("FreeTube ignored the isolated profile");
-    const page = await app.firstWindow({ timeout: 15_000 });
-    return { version, ...await measurePage(page, trial, background) };
+    return { version, ...await measureWindow(app, trial, background) };
   } finally {
     if (await withTimeoutNull(app.close().catch(() => null), 3_000) === null) {
       killProcessGroupSync(app.process());

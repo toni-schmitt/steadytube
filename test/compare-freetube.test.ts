@@ -3,10 +3,10 @@ import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Page } from "playwright-core";
+import { errors, type Page } from "playwright-core";
 import { options, runWorker, type Trial } from "../scripts/compare-freetube.ts";
 import { mediaBackend, PlaybackWindow } from "../scripts/compare-metrics.ts";
-import { measurePage } from "../scripts/measure-freetube.ts";
+import { measureWindow } from "../scripts/measure-freetube.ts";
 
 describe("FreeTube trial lifetime", () => {
   const video = "abc123XYZ99";
@@ -53,8 +53,23 @@ describe("FreeTube trial lifetime", () => {
         return { time, position, duration: 600, height: 720, reloads: [], events: [] };
       },
     });
-    return { page, phases, pending: pending.promise, reply, result: measurePage(page as unknown as Page, trial, null) };
+    const app = { firstWindow: async () => page as unknown as Page };
+    return { page, phases, pending: pending.promise, reply, result: measureWindow(app, trial, null) };
   }
+
+  test("a timeout before the first FreeTube window opens is a failed trial", async () => {
+    const app = { firstWindow: async () => { throw new errors.TimeoutError("waiting for window"); } };
+    expect(await measureWindow(app, trial, null)).toEqual({ status: "window not ready within 15s", hidden: null });
+  });
+
+  test("a timeout waiting for the About page before resume is a failed trial", async () => {
+    const { page, phases, result } = player([[100, 0], [1100, 1], [120_100, 120], [100, 300], [3100, 303]]);
+    await advance(100);
+    page.locator = () => ({ waitFor() { throw new errors.TimeoutError("waiting for version"); } });
+    for (let i = 0; i < 4; i++) await advance(100);
+    expect(await result).toEqual({ status: "window not ready within 15s", hidden: null });
+    expect(phases).toEqual(["start", "seek"]);
+  });
 
   test.each([
     ["crash", "renderer crashed"], ["close", "window closed"], ["timeout", "renderer unresponsive"],
