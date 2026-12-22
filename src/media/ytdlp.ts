@@ -4,6 +4,7 @@ import type { AppConfig } from "../config.ts";
 import type { Logger } from "../logger.ts";
 import { noopLogger } from "../logger.ts";
 import { ipv4Fetch } from "../net/ipv4-fetch.ts";
+import type { SignInObserver } from "../setup/sign-in-alert.ts";
 import { spawnProcessGroup } from "./process-group.ts";
 import {
   assertSafeFormatSelector,
@@ -285,6 +286,7 @@ async function spawnYtDlp(
 export function createYtDlpRunner(
   config: AppConfig,
   logger: Logger = noopLogger,
+  onSignInResult?: SignInObserver,
 ): YtDlpRunner {
   const ctx: YtDlpRunnerContext = {
     config,
@@ -364,6 +366,7 @@ export function createYtDlpRunner(
           ctx.config.playback.ytDlpTimeoutMs,
         );
         const elapsedMs = Date.now() - startMs;
+        if (opts.useAuth) onSignInResult?.(stderr, exitCode === 0);
 
         if (exitCode !== 0 || !stdout.trim()) {
           const exitErr = createYtDlpExitError(stderr, exitCode, `yt-dlp exited with code ${exitCode}`);
