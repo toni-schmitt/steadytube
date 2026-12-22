@@ -48,7 +48,7 @@ async function rss(page: Page, trial: Trial) {
   return { refreshMs, successful, status: successful === trial.channels.length ? "ok" : "incomplete RSS" };
 }
 
-async function playback(page: Page, trial: Trial, progress: () => void) {
+async function playback(page: Page, trial: Trial, progress: () => void, signal: AbortSignal) {
   const metrics = {
     startMs: null as number | null, seekMs: null as number | null, resumeMs: null as number | null,
     height: 0, fps: null as number | null, playedSec: 0, positionSec: 0,
@@ -121,6 +121,7 @@ async function playback(page: Page, trial: Trial, progress: () => void) {
 
   let target = 0;
   for (const phase of ["start", "seek", "resume"] as const) {
+    signal.throwIfAborted();
     if (phase === "resume") {
       // Leaving Watch saves history. Reopen without a timestamp to exercise FreeTube's own resume.
       await page.evaluate(() => { location.hash = "/about"; });
@@ -146,7 +147,7 @@ async function playback(page: Page, trial: Trial, progress: () => void) {
     const priorStalls = metrics.stalls;
     const priorStallMs = metrics.stallMs;
     for (;;) {
-      await sleep(100);
+      await sleep(100, undefined, { signal });
       const sample = await page.evaluate(({ times, events }) => {
         const video = document.querySelector<HTMLVideoElement>("video.player");
         const message = document.querySelector(".videoPlayer .errorMessage")?.textContent?.trim();
@@ -209,6 +210,7 @@ export async function measureWindow(app: Pick<ElectronApplication, "firstWindow"
   let page: Page | undefined;
   const crashed = { status: "renderer crashed", hidden: null };
   const closed = { status: "window closed", hidden: null };
+  const controller = new AbortController();
   const failure = Promise.withResolvers<typeof closed>();
   const crash = () => failure.resolve(crashed);
   const close = () => failure.resolve(closed);
@@ -216,15 +218,16 @@ export async function measureWindow(app: Pick<ElectronApplication, "firstWindow"
     trial.video ? 20_000 : 110_000);
   // A responding player can be stalled. Only PlaybackWindow measures playback delay.
   const progress = () => {
+    controller.signal.throwIfAborted();
     timer.refresh();
     process.send?.("progress");
   };
   async function measure() {
     page = await app.firstWindow({ timeout: 15_000 });
     if (page.isClosed()) return closed;
+    progress();
     page.once("crash", crash);
     page.once("close", close);
-    progress();
     page.setDefaultTimeout(15_000);
     await page.locator(".brand .version").waitFor();
     const correct = await page.evaluate(({ backend, instance, quality }) => {
@@ -235,7 +238,7 @@ export async function measureWindow(app: Pick<ElectronApplication, "firstWindow"
     }, trial);
     if (!correct) throw Error("FreeTube did not load the comparison settings");
     progress();
-    const result = await (trial.video ? playback(page, trial, progress) : rss(page, trial));
+    const result = await (trial.video ? playback(page, trial, progress, controller.signal) : rss(page, trial));
     const hidden = background ? await background.evaluate(check => check()) : false;
     return { hidden, ...result };
   }
@@ -249,6 +252,7 @@ export async function measureWindow(app: Pick<ElectronApplication, "firstWindow"
     if (error instanceof errors.TimeoutError) return { status: "window not ready within 15s", hidden: null };
     throw error;
   } finally {
+    controller.abort();
     clearTimeout(timer);
     page?.off("crash", crash);
     page?.off("close", close);

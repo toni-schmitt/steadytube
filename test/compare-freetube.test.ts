@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -100,6 +100,19 @@ describe("FreeTube trial lifetime", () => {
     await pending;
     reply.reject(new Error("invalid sample"));
     await expect(result).rejects.toThrow("invalid sample");
+  });
+
+  test("a late sample cannot restart polling after the trial has timed out", async () => {
+    const { page, pending, reply, result } = player([]);
+    await advance(100);
+    await pending;
+    jest.advanceTimersByTime(20_000);
+    expect((await result).status).toBe("renderer unresponsive");
+    const evaluate = spyOn(page, "evaluate");
+    reply.resolve({ time: 500, position: null, reloads: [], events: [] });
+    await advance(100);
+    await advance(0);
+    expect(evaluate).not.toHaveBeenCalled();
   });
 
   test("responding samples keep a long trial alive through seek and resume", async () => {
