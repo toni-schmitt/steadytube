@@ -91,6 +91,7 @@ describe("DASH audio languages", () => {
         logger: noopLogger,
         ytDlp: unusedYtDlp,
         innertube: multiLangInnertube,
+        fetchRawFn: async () => new Response("x", { status: 206 }),
       });
       const itRes = await appIt.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang01"));
       expect(itRes.status).toBe(200);
