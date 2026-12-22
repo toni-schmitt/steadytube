@@ -68,10 +68,13 @@ describe("RSS feed HTML error pages", () => {
   });
 
   test.each(["primary", "hedge"])("a faster HTML %s cannot beat a valid feed", async (badAttempt) => {
+    const hedgeStarted = Promise.withResolvers<void>();
     let calls = 0;
     const get = makeFeedRequest(async (_, init) => {
       calls++;
       const attempt = init?.freshConnection ? "hedge" : "primary";
+      if (attempt === "hedge") hedgeStarted.resolve();
+      else await hedgeStarted.promise;
       if (attempt === badAttempt) return new Response(html);
       await Bun.sleep(0);
       init?.signal?.throwIfAborted();
