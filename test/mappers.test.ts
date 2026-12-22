@@ -530,6 +530,81 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
     expect(JSON.parse(JSON.stringify(movie)).lengthSeconds).toBe(0);
   });
 
+  test("ShortsLockupView reads spoken views when the channel overlay only supplies a title", () => {
+    const title = "Participate in Blender Fundraiser for 2027";
+    const node = Parser.parseItem({
+      shortsLockupViewModel: {
+        entityId: "shorts-shelf-item-ljj8nhLYt6A",
+        overlayMetadata: { primaryText: { content: title } },
+        accessibilityText: `${title}, 15 thousand views - play Short`,
+      },
+    });
+    expect(mapYoutubeiVideoNode(node, "http://127.0.0.1:8787")).toMatchObject({
+      title,
+      viewCount: 15_000,
+      viewCountText: "15 thousand views",
+      published: 0,
+      publishedText: "",
+    });
+  });
+
+  test.each([
+    ["9.9 thousand views", 9_900],
+    ["1.4 million views", 1_400_000],
+    ["2 billion views", 2_000_000_000],
+    ["3 trillion views", 3_000_000_000_000],
+    ["1,2M views", 1_200_000],
+    ["45,678 views", 45_678],
+    ["1 view", 1],
+    ["No views", 0],
+  ])("ShortsLockupView separates %s from the search title and age", (viewCountText, viewCount) => {
+    const title = "Blender 4.5, 2027";
+    const card = mapSearchResultNode({
+      type: "ShortsLockupView",
+      entity_id: "shorts-shelf-item-searchShort",
+      accessibility_text: `${title}, ${viewCountText}, 1 month ago - play Short`,
+    }, "http://127.0.0.1:8787");
+    expect(card).toMatchObject({ title, viewCountText, viewCount, published: 0, publishedText: "" });
+  });
+
+  test("ShortsLockupView keeps the exact overlay count when recovering the title", () => {
+    const card = mapYoutubeiVideoNode({
+      type: "ShortsLockupView",
+      entity_id: "shorts-shelf-item-overlayOnly",
+      overlay_metadata: { secondary_text: { text: "15,123 views" } },
+      accessibility_text: "Demo, part 2, 15 thousand views - play Short",
+    }, "http://127.0.0.1:8787");
+    expect(card).toMatchObject({ title: "Demo, part 2", viewCount: 15_123, viewCountText: "15,123 views" });
+  });
+
+  test("ShortsLockupView ignores views that belong to the overlay title", () => {
+    const title = "My first Short, 1 million views";
+    const node = {
+      type: "ShortsLockupView",
+      entity_id: "shorts-shelf-item-viewInTitle",
+      overlay_metadata: { primary_text: { text: title } },
+    };
+    const map = (suffix: string) => mapYoutubeiVideoNode({
+      ...node, accessibility_text: `${title}${suffix} - play Short`,
+    }, "http://127.0.0.1:8787");
+    expect(map("")).toMatchObject({ title, viewCount: 0, viewCountText: "" });
+    expect(map(", 2 days ago")).toMatchObject({ title, viewCount: 0, viewCountText: "" });
+    expect(map(", 123 views")).toMatchObject({ title, viewCount: 123, viewCountText: "123 views" });
+  });
+
+  test.each([
+    "One video, 1 million views, what next?",
+    "Part 1, 2027, views",
+    "Part 1, 2027, thousand views",
+  ])("ShortsLockupView keeps the full title without a valid count suffix in '%s'", (title) => {
+    const card = mapYoutubeiVideoNode({
+      type: "ShortsLockupView",
+      entity_id: "shorts-shelf-item-titleOnly01",
+      accessibility_text: `${title} - play Short`,
+    }, "http://127.0.0.1:8787");
+    expect(card).toMatchObject({ title, viewCount: 0, viewCountText: "" });
+  });
+
   test("recovers overlay-less ShortsLockupView, enriches ReelItem, and prefers richer duplicate cards in both orders", () => {
     // 1. Raw GridShelfView with ShortsLockupView lacking overlayMetadata
     const rawOverlaylessShelf = Parser.parseItem({

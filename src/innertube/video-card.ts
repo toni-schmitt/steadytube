@@ -1,6 +1,7 @@
 import type { InvidiousVideoCard } from "./invidious-types.ts";
 import { mapLockupVideoNode } from "./lockup-video-card.ts";
 import {
+  RELATIVE_TIME_UNITS,
   parseScheduledTimeToUnixSec,
   tryParseRelativeTimeToUnixSec,
 } from "./mapper-dates.ts";
@@ -31,6 +32,17 @@ function parseAccessibilityDurationSeconds(label: string): number {
   return matched ? total : 0;
 }
 
+const SHORTS_VIEW_UNITS: Record<string, string> = {
+  thousand: "K", million: "M", billion: "B", trillion: "T",
+};
+const SPOKEN_UNIT = new RegExp(String.raw`\b(?:${Object.keys(SHORTS_VIEW_UNITS).join("|")})\b`, "i");
+// Search labels can append an age after the view count. Only match the suffix so numbers in the title stay put.
+const SHORTS_VIEWS = new RegExp(
+  String.raw`,\s*((?:no|\d+(?:[.,]\d+)*(?:\s*[KMBT]|\s+${SPOKEN_UNIT.source})?)\s+views?)` +
+    String.raw`(?:,\s*\d+\s*(?:${RELATIVE_TIME_UNITS})\s+ago)?$`,
+  "i",
+);
+
 // Handle modern ShortsLockupView nodes (channel Shorts tab / search shelves / playlists)
 function mapShortsLockupVideoNode(
   node: Record<string, any>,
@@ -45,19 +57,21 @@ function mapShortsLockupVideoNode(
   let title = textOf(node.overlay_metadata?.primary_text).trim();
   let viewText = textOf(node.overlay_metadata?.secondary_text).trim();
 
-  // Recover title and view count from accessibility_text when overlayMetadata is absent
   const a11y = textOf(node.accessibility_text).trim();
   if (a11y && (!title || !viewText)) {
     const stripped = a11y.replace(/\s*[-–—]\s*play\s+Short$/i, "").trim();
-    const viewMatch = /,\s*((?:no|\d[\d,.]*\s*[KMBT]?)\s+views?)$/i.exec(stripped);
+    const titlePrefix = title.replace(/,$/, "");
+    const label = stripped.startsWith(titlePrefix) ? stripped.slice(titlePrefix.length) : stripped;
+    const viewMatch = SHORTS_VIEWS.exec(label);
     if (viewMatch) {
       if (!viewText) viewText = viewMatch[1]!.trim();
-      if (!title) title = stripped.slice(0, viewMatch.index).trim();
+      if (!title) title = label.slice(0, viewMatch.index).trim();
     } else if (!title) {
-      title = stripped;
+      title = label;
     }
   }
 
+  const compactViews = viewText.replace(SPOKEN_UNIT, (unit) => SHORTS_VIEW_UNITS[unit.toLowerCase()]!);
   return {
     type: "video",
     title,
@@ -68,7 +82,7 @@ function mapShortsLockupVideoNode(
     videoThumbnails: buildVideoThumbnails(videoId, origin),
     description: "",
     descriptionHtml: "",
-    viewCount: parseCompactNumber(viewText),
+    viewCount: parseCompactNumber(compactViews),
     viewCountText: viewText,
     published: 0,
     publishedText: "",
