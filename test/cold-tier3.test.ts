@@ -108,6 +108,18 @@ describe("cold Tier 3 downloads", () => {
     expect(selectColdTier3Formats([...variants, original], 1080).audio).toBe(original);
   });
 
+  test("without original or default labels the buffer prefers unmarked audio to alternate tracks", () => {
+    const plain = { ...coldAudioFormat(200), language: "ja" };
+    const dub = { ...plain, format_id: "140-1", language: "en", url: plain.url + "&xtags=acont%3Ddubbed" };
+    const secondary = { ...plain, format_id: "140-2", abr: 144, url: plain.url + "&xtags=acont%3Dsecondary" };
+    const description = { ...plain, format_id: "140-3", abr: 160, language: "ja-desc" };
+    for (const alternate of [dub, secondary, description]) {
+      expect(selectColdTier3Formats([alternate, plain], 1080).audio).toBe(plain);
+    }
+    expect(selectColdTier3Formats([description, dub], 1080).audio).toBe(dub);
+    expect(selectColdTier3Formats([description], 1080).audio).toBe(description);
+  });
+
   test("without a preferred track cold audio keeps the codec, bitrate and input order tie-breaks", () => {
     const audio = coldAudioFormat(200);
     const other = { ...audio, format_id: "141", acodec: "ac-3", abr: 192 };

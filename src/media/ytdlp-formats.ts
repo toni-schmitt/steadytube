@@ -399,6 +399,14 @@ export function findMatchingYtDlpFormatId(
   return null;
 }
 
+function coldAudioPriority(meta: ResolvedAudioTrackMeta): number {
+  if (meta.isOriginal) return 4;
+  if (meta.isSourceDefault) return 3;
+  if (meta.isDescriptive) return 0;
+  if (meta.isDubbed || meta.isSecondary) return 1;
+  return 2;
+}
+
 function rankColdAudio(format: YtDlpFormat) {
   const meta = resolveAudioTrackMeta({
     language: format.language,
@@ -411,7 +419,7 @@ function rankColdAudio(format: YtDlpFormat) {
   return {
     format,
     // The buffer keeps just one track, so choose the voice before comparing encodings.
-    priority: meta.isOriginal ? 2 : meta.isSourceDefault ? 1 : 0,
+    priority: coldAudioPriority(meta),
     isDrc: meta.isDrc,
     isVb: meta.isVb,
     isAac: /^mp4a/i.test(format.acodec || ""),
