@@ -38,7 +38,7 @@ const SHORTS_VIEW_UNITS: Record<string, string> = {
 const SPOKEN_UNIT = new RegExp(String.raw`\b(?:${Object.keys(SHORTS_VIEW_UNITS).join("|")})\b`, "i");
 // Search labels can append an age after the view count. Only match the suffix so numbers in the title stay put.
 const SHORTS_VIEWS = new RegExp(
-  String.raw`,\s*((?:no|\d[\d,.]*(?:\s*[KMBT]|\s+${SPOKEN_UNIT.source})?)\s+views?)` +
+  String.raw`,\s*((?:no|\d+(?:[.,]\d+)*(?:\s*[KMBT]|\s+${SPOKEN_UNIT.source})?)\s+views?)` +
     String.raw`(?:,\s*\d+\s*(?:${RELATIVE_TIME_UNITS})\s+ago)?$`,
   "i",
 );

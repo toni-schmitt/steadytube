@@ -592,8 +592,11 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
     expect(map(", 123 views")).toMatchObject({ title, viewCount: 123, viewCountText: "123 views" });
   });
 
-  test("ShortsLockupView leaves a view count in the middle of a title alone", () => {
-    const title = "One video, 1 million views, what next?";
+  test.each([
+    "One video, 1 million views, what next?",
+    "Part 1, 2027, views",
+    "Part 1, 2027, thousand views",
+  ])("ShortsLockupView keeps the full title without a valid count suffix in '%s'", (title) => {
     const card = mapYoutubeiVideoNode({
       type: "ShortsLockupView",
       entity_id: "shorts-shelf-item-titleOnly01",
