@@ -178,6 +178,7 @@ describe("DASH audio track order", () => {
         logger: noopLogger,
         ytDlp: unusedYtDlp,
         innertube: origOnlyInnertube,
+        fetchRawFn: async () => new Response("x", { status: 206 }),
       });
       const origOnlyMpd = await (await appOrigOnly.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang09"))).text();
       const origOnlySets = [...origOnlyMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
@@ -259,6 +260,7 @@ describe("DASH audio track order", () => {
         logger: noopLogger,
         ytDlp: unusedYtDlp,
         innertube: defaultDubInnertube,
+        fetchRawFn: async () => new Response("x", { status: 206 }),
       });
       const defaultDubMpd = await (await appDefaultDub.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang10"))).text();
       const defaultDubSets = [...defaultDubMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
@@ -338,6 +340,7 @@ describe("DASH audio track order", () => {
         logger: noopLogger,
         ytDlp: unusedYtDlp,
         innertube: explicitOverInferredInnertube,
+        fetchRawFn: async () => new Response("x", { status: 206 }),
       });
       const expOrigMpd = await (await appExpOrig.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang12"))).text();
       const expOrigSets = [...expOrigMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];

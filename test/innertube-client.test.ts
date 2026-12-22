@@ -63,6 +63,23 @@ describe("AnonymousInnertubeProvider", () => {
     expect(calls).toBe(2);
   });
 
+  test("a session is replaced once when callers discard it before, while and after its replacement starts", async () => {
+    const sessions = [fakeClient(), fakeClient()];
+    let calls = 0;
+    const provider = new AnonymousInnertubeProvider(undefined, async () => sessions[calls++]!);
+
+    const first = await provider.getClient();
+    provider.discardClient(first);
+    const second = provider.getClient();
+    provider.discardClient(first);
+    const third = provider.getClient();
+    expect(await second).toBe(sessions[1]!);
+    expect(await third).toBe(sessions[1]!);
+    provider.discardClient(first);
+    expect(await provider.getClient()).toBe(sessions[1]!);
+    expect(calls).toBe(2);
+  });
+
   test("the session's client context is forced to UTC", async () => {
     const clientCtx = { timeZone: "Europe/Berlin", utcOffsetMinutes: 60 };
     let config: unknown;

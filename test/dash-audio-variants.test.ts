@@ -101,6 +101,7 @@ describe("DASH audio track variants", () => {
         logger: noopLogger,
         ytDlp: unusedYtDlp,
         innertube: variantInnertube,
+        fetchRawFn: async () => new Response("x", { status: 206 }),
       });
       const varItMpd = await (await appVarIt.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang03"))).text();
       const varItAudioSets = [...varItMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];
@@ -440,6 +441,7 @@ describe("DASH audio track variants", () => {
         logger: noopLogger,
         ytDlp: unusedYtDlp,
         innertube: edgeLabelsInnertube,
+        fetchRawFn: async () => new Response("x", { status: 206 }),
       });
       const elMpd = await (await appEdgeLabels.fetch(new Request("http://127.0.0.1:8787/api/manifest/dash/id/multiLang14"))).text();
       const elSets = [...elMpd.matchAll(/<AdaptationSet\b([^>]*mimeType="audio\/[^"]*"[^>]*)>([\s\S]*?)<\/AdaptationSet>/g)];

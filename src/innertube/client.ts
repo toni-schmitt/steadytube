@@ -184,4 +184,9 @@ export class AnonymousInnertubeProvider {
 
     return this.creating;
   }
+
+  /** Makes the next `getClient` call start a new session, unless `client` was already replaced. */
+  discardClient(client: Innertube): void {
+    if (this.instance === client) this.instance = null;
+  }
 }
