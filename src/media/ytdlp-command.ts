@@ -173,9 +173,11 @@ export function createRunnerStoppedError(): YtDlpError {
 
 /** Maps a failed yt-dlp run to an error named after the last stderr line and classified by stderr. */
 export function createYtDlpExitError(stderr: string, exitCode: number, fallbackMessage: string): YtDlpError {
+  // Warnings can name problems other than the one that made yt-dlp fail
+  const errors = stderr.split("\n").filter((line) => !line.startsWith("WARNING:")).join("\n").trim();
   return new YtDlpError(
-    stderr.trim().split("\n").pop() || fallbackMessage,
-    classifyYtDlpError(stderr),
+    errors.split("\n").pop() || fallbackMessage,
+    classifyYtDlpError(errors),
     stderr,
     exitCode,
   );
@@ -313,8 +315,9 @@ export function buildYtDlpBaseArgs(config: AppConfig, opts: YtDlpArgOptions): st
     "-4", // Strictly IPv4
     "--no-mark-watched", // Privacy: NEVER mark watched
     "--no-playlist",
-    "--no-warnings",
   ];
+  // yt-dlp reports an expired YouTube login only as a warning
+  if (!opts.useAuth) args.push("--no-warnings");
 
   if (config.binaries.deno) {
     args.push("--js-runtimes", `deno:${config.binaries.deno}`);

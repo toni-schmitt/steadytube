@@ -28,6 +28,7 @@ export {
   expandHome,
   getDefaultCacheDir,
   getDefaultConfigPath,
+  getDefaultDataDir,
   getDefaultLogDir,
   resolveBinary,
 } from "./config-paths.ts";

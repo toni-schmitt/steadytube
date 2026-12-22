@@ -125,32 +125,17 @@ Tier 2 is **off by default** — all browsing and normal public videos stay comp
 
 **Setup (~2 minutes):**
 
-1. Create an isolated profile:
-   ```sh
-   /Applications/Firefox.app/Contents/MacOS/firefox -CreateProfile "yt-fallback"
-   ```
-2. Open **only** that profile and sign into your YouTube account (either a side-account, or the account that holds your channel memberships):
-   ```sh
-   /Applications/Firefox.app/Contents/MacOS/firefox -P "yt-fallback" --no-remote
-   ```
-3. *(Recommended)* Visit [myactivity.google.com/product/youtube](https://myactivity.google.com/product/youtube) in that window and turn **YouTube History → OFF**. *(SteadyTube also always passes `--no-mark-watched`.)*
-4. Quit that Firefox window and don't use it for daily browsing.
-5. Enable it in `~/.config/steadytube/config.json` *(SteadyTube automatically resolves logical profile names like `"yt-fallback"` via Firefox's `profiles.ini`, or you can paste the full profile directory path from `about:profiles`)*:
-   ```json
-   {
-     "playback": {
-       "authFallback": {
-         "enabled": true,
-         "cookiesFromBrowser": "firefox",
-         "firefoxProfile": "yt-fallback"
-       }
-     }
-   }
-   ```
-6. Restart SteadyTube:
-   ```sh
-   brew services restart steadytube
-   ```
+```sh
+steadytube setup
+```
+
+Pick Firefox or a browser based on it, such as LibreWolf or Zen. If you have none, `setup` downloads Firefox and deletes it again afterwards. Sign in with a side-account or with the account that holds your channel memberships. SteadyTube then saves the login in its own browser profile and restarts.
+
+SteadyTube checks the login whenever it starts, by requesting one public video with it. If YouTube has signed you out or the login can't be read, a window tells you, and its **Fix now** button opens the setup again. On Linux you get a desktop notification instead.
+
+- *(Recommended)* While the browser is open for the sign-in, visit [myactivity.google.com/product/youtube](https://myactivity.google.com/product/youtube) and turn **YouTube History → OFF**. *(SteadyTube also always passes `--no-mark-watched`.)*
+- Chrome, Brave and Edge don't work here because they encrypt their cookies. On macOS, the key for that also unlocks your everyday profile. Safari can't open a profile from another folder.
+- To use a profile you already have, open `~/.config/steadytube/config.json`, set `playback.authFallback.enabled` to `true` and `playback.authFallback.firefoxProfile` to the full path of its folder. On macOS, that folder can't be in `~/Library/Application Support`, because macOS keeps background services out of other apps' folders there. A plain profile name such as `"yt-fallback"` fails for the same reason.
 
 </details>
 
@@ -169,6 +154,7 @@ If you install the [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgu
 | Config file (optional) | `~/.config/steadytube/config.json` |
 | Temporary video cache (auto-cleaned) & remembered RSS feed list (`rss-families.json`) | `~/Library/Caches/steadytube/` |
 | Logs | `~/Library/Logs/steadytube/daemon.log` |
+| Browser profile with your YouTube sign-in (only after `steadytube setup`) | `~/.local/share/steadytube/profiles/` |
 
 **Check status:**
 ```sh
@@ -193,6 +179,8 @@ For a spinner after complete transfers, [compare playback with player diagnostic
 brew services stop steadytube
 brew uninstall steadytube
 ```
+
+If you ran `steadytube setup`, also delete `~/.local/share/steadytube`. It contains your YouTube sign-in.
 
 <details>
 <summary>All available <code>config.json</code> options (with defaults)</summary>

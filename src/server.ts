@@ -11,6 +11,7 @@ import { createRequestHandler } from "./routes/router.ts";
 import { APP_VERSION } from "./routes/stats.ts";
 import { VideoRoutes } from "./routes/video.ts";
 import { VideoPlaybackRoute } from "./routes/videoplayback.ts";
+import { createSignInAlert } from "./setup/sign-in-alert.ts";
 
 export interface AppOverrides {
   logger?: Logger;
@@ -26,6 +27,7 @@ export interface RunningApp {
   config: AppConfig;
   logger: Logger;
   ephemeralStore: EphemeralStore;
+  ytDlp: YtDlpRunner;
   resolver: VideoResolver;
   fetch: (req: Request) => Promise<Response>;
   stop(): void;
@@ -55,7 +57,7 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): Runn
   );
 
   const innertube = overrides.innertube ?? new AnonymousInnertubeProvider(logger);
-  const ytDlp = overrides.ytDlp ?? createYtDlpRunner(config, logger);
+  const ytDlp = overrides.ytDlp ?? createYtDlpRunner(config, logger, createSignInAlert(config, logger));
   const resolver = new VideoResolver(config, ytDlp, innertube, ephemeralStore, fetchRawFn, logger);
 
   const mediaProxy = new MediaProxyRoutes(
@@ -86,6 +88,7 @@ export function createApp(config: AppConfig, overrides: AppOverrides = {}): Runn
     config,
     logger,
     ephemeralStore,
+    ytDlp,
     resolver,
     fetch: handler,
     ...createShutdown(mediaProxy, resolver, ephemeralStore),

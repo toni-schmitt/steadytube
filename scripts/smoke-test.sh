@@ -16,6 +16,16 @@ grep -q "^steadytube " <<<"${VERSION_OUT}" || {
   exit 1
 }
 
+# Without a terminal, setup has to stop instead of waiting for answers or starting the daemon.
+if SETUP_OUT="$("${BIN}" setup 2>&1 </dev/null)"; then
+  echo "Expected setup to fail without a terminal, got: ${SETUP_OUT}" >&2
+  exit 1
+fi
+grep -q "run it in a terminal" <<<"${SETUP_OUT}" || {
+  echo "Unexpected setup output without a terminal: ${SETUP_OUT}" >&2
+  exit 1
+}
+
 TMP_DIR="$(mktemp -d)"
 PORT=$((20000 + (RANDOM % 20000)))
 cleanup() {

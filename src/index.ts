@@ -7,6 +7,10 @@ import {
 } from "./config.ts";
 import { APP_VERSION } from "./routes/stats.ts";
 import { startServer } from "./server.ts";
+import { restartService } from "./setup/service.ts";
+import { runTerminalSetup } from "./setup/terminal.ts";
+
+const LOGIN_CHECK_VIDEO_ID = "jNQXAC9IVRw"; // "Me at the zoo", the first video on YouTube
 
 const args = process.argv.slice(2);
 
@@ -20,6 +24,7 @@ if (args.includes("--help") || args.includes("-h")) {
 
 Usage:
   steadytube [options]
+  steadytube setup    Sign in to YouTube to play members-only and age-restricted videos
 
 Options:
   -v, --version   Print version and exit
@@ -37,10 +42,29 @@ Environment overrides:
   process.exit(0);
 }
 
+if (args[0] === "setup") {
+  if (!process.stdin.isTTY) {
+    console.error("steadytube setup asks questions, so run it in a terminal.");
+    process.exit(1);
+  }
+  try {
+    await runTerminalSetup({ ask: prompt, say: console.log, restartService });
+    process.exit(0);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
+}
+
 let running: ReturnType<typeof startServer>;
 try {
   const config = loadConfig();
   running = startServer(config);
+  if (config.playback.authFallback.enabled) {
+    // Finds a login that stopped working, for example after an update, before a video needs it. The
+    // result reaches the user through createSignInAlert, and any public video will do.
+    running.app.ytDlp.extractVideoInfo(LOGIN_CHECK_VIDEO_ID, { useAuth: true }).catch(() => {});
+  }
 } catch (err) {
   console.error(err instanceof Error ? err.message : String(err));
   process.exit(1);

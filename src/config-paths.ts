@@ -34,6 +34,18 @@ export function getDefaultLogDir(): string {
   return path.join(baseDir, APP_NAME, "logs");
 }
 
+/**
+ * Holds the browser profile with the YouTube sign-in. Also on macOS this is not under
+ * ~/Library/Application Support, where macOS denies the background service files another app made.
+ */
+export function getDefaultDataDir(): string {
+  const xdgData = process.env.XDG_DATA_HOME;
+  const baseDir = xdgData && xdgData.trim() !== ""
+    ? xdgData
+    : path.join(os.homedir(), ".local", "share");
+  return path.join(baseDir, APP_NAME);
+}
+
 export function expandHome(inputPath: string): string {
   if (inputPath === "~") return os.homedir();
   if (inputPath.startsWith("~/")) {
