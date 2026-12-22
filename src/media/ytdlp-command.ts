@@ -235,6 +235,7 @@ export function classifyYtDlpError(stderr: string): YtDlpErrorKind {
   }
   if (
     lower.includes("video unavailable") ||
+    /(?:^|(?:^|\n)error: (?:\[youtube\] [\w-]+: )?)this video is unavailable[.!]?\s*$/.test(lower) ||
     lower.includes("private video") ||
     lower.includes("this video has been removed") ||
     lower.includes("account associated with this video has been terminated")
