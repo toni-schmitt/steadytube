@@ -27,7 +27,9 @@ describe("FreeTube trial lifetime", () => {
     const handle = {};
     const phases: string[] = [];
     const pending = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<unknown>();
     const page = Object.assign(new EventEmitter(), {
+      isClosed: () => false,
       setDefaultTimeout() {},
       locator: () => ({ waitFor() {} }),
       evaluateHandle: () => handle,
@@ -45,13 +47,13 @@ describe("FreeTube trial lifetime", () => {
         const sample = samples.shift();
         if (!sample) {
           pending.resolve();
-          return new Promise(() => {});
+          return reply.promise;
         }
         const [time, position] = sample;
         return { time, position, duration: 600, height: 720, reloads: [], events: [] };
       },
     });
-    return { page, phases, pending: pending.promise, result: measurePage(page as unknown as Page, trial, null) };
+    return { page, phases, pending: pending.promise, reply, result: measurePage(page as unknown as Page, trial, null) };
   }
 
   test.each([
@@ -64,6 +66,25 @@ describe("FreeTube trial lifetime", () => {
     else page.emit(event);
     expect(await result).toEqual({ status, hidden: null });
     expect(page.listenerCount("crash") + page.listenerCount("close")).toBe(0);
+  });
+
+  test.each([
+    ["page.evaluate: Target crashed", "renderer crashed"],
+    ["page.evaluate: Target page, context or browser has been closed", "window closed"],
+  ] as const)("reports a lost renderer when Playwright rejects first with %s", async (message, status) => {
+    const { pending, reply, result } = player([]);
+    await advance(100);
+    await pending;
+    reply.reject(new Error(message));
+    expect(await result).toEqual({ status, hidden: null });
+  });
+
+  test("unrelated evaluation errors still surface", async () => {
+    const { pending, reply, result } = player([]);
+    await advance(100);
+    await pending;
+    reply.reject(new Error("invalid sample"));
+    await expect(result).rejects.toThrow("invalid sample");
   });
 
   test("responding samples keep a long trial alive through seek and resume", async () => {

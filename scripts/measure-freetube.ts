@@ -205,13 +205,16 @@ async function playback(page: Page, trial: Trial, progress: () => void) {
 }
 
 export async function measurePage(page: Page, trial: Trial, background: JSHandle<() => boolean> | null) {
-  const failure = Promise.withResolvers<{ status: string; hidden: null }>();
-  const fail = (status: string) => failure.resolve({ status, hidden: null });
-  const crash = () => fail("renderer crashed");
-  const close = () => fail("window closed");
+  const crashed = { status: "renderer crashed", hidden: null };
+  const closed = { status: "window closed", hidden: null };
+  if (page.isClosed()) return closed;
+  const failure = Promise.withResolvers<typeof closed>();
+  const crash = () => failure.resolve(crashed);
+  const close = () => failure.resolve(closed);
   page.once("crash", crash);
   page.once("close", close);
-  const timer = setTimeout(() => fail("renderer unresponsive"), trial.video ? 20_000 : 110_000);
+  const timer = setTimeout(() => failure.resolve({ status: "renderer unresponsive", hidden: null }),
+    trial.video ? 20_000 : 110_000);
   // A responding player can be stalled. Only PlaybackWindow measures playback delay.
   const progress = () => {
     timer.refresh();
@@ -234,6 +237,12 @@ export async function measurePage(page: Page, trial: Trial, background: JSHandle
   }
   try {
     return await Promise.race([failure.promise, measure()]);
+  } catch (error) {
+    // Playwright can reject a command before delivering the corresponding page event.
+    const message = error instanceof Error ? error.message : "";
+    if (/\b(Target|Page) crashed\b/.test(message)) return crashed;
+    if (page.isClosed() || message.includes("Target page, context or browser has been closed")) return closed;
+    throw error;
   } finally {
     clearTimeout(timer);
     page.off("crash", crash);
