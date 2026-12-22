@@ -107,6 +107,16 @@ interface ColdTrack {
   downloaded: boolean;
 }
 
+function isTerminalLookupError(err: unknown, useAuth: boolean, authEnabled: boolean): boolean {
+  if (!(err instanceof YtDlpError)) return false;
+  // An anonymous membership check says nothing about a configured account.
+  if (err.kind === "members_only") return useAuth || !authEnabled;
+  // As in the resolver, a sign-in prompt is final only if the request already used the account.
+  if (err.kind === "auth_required") return useAuth;
+  // yt-dlp also prefixes its temporary session limit with "Video unavailable".
+  return err.kind === "unavailable" && !err.message.includes("This content isn't available, try again later");
+}
+
 export async function buildResolvedFromEphemeralBuffer(
   videoId: string,
   origin: string,
@@ -121,22 +131,19 @@ export async function buildResolvedFromEphemeralBuffer(
 
   const work = deps.diskWork.trackDiskJob((async (): Promise<ResolvedVideoRecord> => {
     const maxH = deps.config.playback.ephemeralBuffer.maxFormatHeight;
-    const useAuth = deps.config.playback.authFallback.enabled;
+    const authEnabled = deps.config.playback.authFallback.enabled;
 
-    // Fetch metadata if possible and record which auth mode succeeded so downloads match selection
     let ytInfo: YtDlpVideoInfo | null = null;
     let ytInfoUsedAuth = false;
-    try {
-      ytInfo = await deps.ytDlp.extractVideoInfo(videoId, { useAuth });
-      ytInfoUsedAuth = useAuth;
-    } catch {
+    for (const useAuth of authEnabled ? [true, false] : [false]) {
       try {
-        if (useAuth) {
-          ytInfo = await deps.ytDlp.extractVideoInfo(videoId, { useAuth: false });
-          ytInfoUsedAuth = false;
-        }
-      } catch {
-        ytInfo = null;
+        ytInfo = await deps.ytDlp.extractVideoInfo(videoId, { useAuth });
+        ytInfoUsedAuth = useAuth;
+        break;
+      } catch (err) {
+        // A generic selector can recover a missing listing, but a failed download
+        // would mask a definitive 403 or 404 from the lookup.
+        if (isTerminalLookupError(err, useAuth, authEnabled)) throw err;
       }
     }
 
