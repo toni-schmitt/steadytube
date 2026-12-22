@@ -98,9 +98,26 @@ describe("router", () => {
     expect(upstreamRequests).toEqual([]);
   });
 
+  test("/api/v1/resolveurl strips the VL prefix from a playlist browse ID", async () => {
+    const playlistId = "PLabc_-123";
+    const resolveURL = async () => ({
+      metadata: { page_type: "WEB_PAGE_TYPE_PLAYLIST" },
+      payload: { browseId: `VL${playlistId}` },
+    });
+    const innertube = { getClient: async () => ({ resolveURL }) } as unknown as AnonymousInnertubeProvider;
+    const { app } = startApp(innertube);
+    const target = `https://www.youtube.com/playlist?list=${playlistId}`;
+
+    const res = await app.fetch(new Request(`${base}/api/v1/resolveurl?url=${encodeURIComponent(target)}`));
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ pageType: "WEB_PAGE_TYPE_PLAYLIST", playlistId });
+  });
+
   test("/api/v1/resolveurl maps videos, playlists and other browse pages", async () => {
     const payloads: Record<string, Record<string, string>> = {
       "https://youtu.be/dQw4w9WgXcQ": { videoId: "dQw4w9WgXcQ", params: "8AEB" },
+      "https://youtube.com/watch?v=dQw4w9WgXcQ&list=PLx": { videoId: "dQw4w9WgXcQ", playlistId: "PLx" },
       "https://youtube.com/playlist?list=PLx": { playlistId: "PLx" },
       "https://youtube.com/feed/trending": { browseId: "FEtrending" },
       "https://example.com/": {},
@@ -118,6 +135,10 @@ describe("router", () => {
     expect(await resolve("https://youtu.be/dQw4w9WgXcQ")).toEqual([
       200,
       { pageType: "WEB_PAGE_TYPE_WATCH", videoId: "dQw4w9WgXcQ", params: "8AEB" },
+    ]);
+    expect(await resolve("https://youtube.com/watch?v=dQw4w9WgXcQ&list=PLx")).toEqual([
+      200,
+      { pageType: "WEB_PAGE_TYPE_WATCH", videoId: "dQw4w9WgXcQ" },
     ]);
     expect(await resolve("https://youtube.com/playlist?list=PLx")).toEqual([
       200,

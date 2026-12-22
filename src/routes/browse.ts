@@ -68,6 +68,16 @@ export class BrowseRoutes {
             ucid: browseId,
           });
         }
+        if (
+          resolved.metadata?.page_type === "WEB_PAGE_TYPE_PLAYLIST" &&
+          browseId.startsWith("VL") &&
+          browseId.length > 2
+        ) {
+          return Response.json({
+            pageType: "WEB_PAGE_TYPE_PLAYLIST",
+            playlistId: browseId.slice(2),
+          });
+        }
         return Response.json({
           pageType: "WEB_PAGE_TYPE_BROWSE",
           browseId,
