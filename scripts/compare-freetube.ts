@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { loadConfig } from "../src/config.ts";
 import { createLogger, noopLogger } from "../src/logger.ts";
+import { withTimeoutNull } from "../src/media/with-timeout.ts";
 import { APP_VERSION } from "../src/routes/stats.ts";
 import { startServer } from "../src/server.ts";
 
@@ -90,6 +91,54 @@ function isolatedServer(dir: string, diagnostics: boolean) {
   }, { logger: diagnostics ? createLogger({ level: "debug", consoleStream: process.stderr }) : noopLogger });
 }
 
+export async function runWorker(command: string[], dir: string, idleMs: number, graceMs = 5_000) {
+  // A descendant can hold a pipe open after the worker exits. Read the result from the trial directory.
+  const output = Bun.file(join(dir, "result.json"));
+  let appPid: number | undefined;
+  const child = Bun.spawn(command, {
+    stdout: output, stderr: "inherit", serialization: "json",
+    ipc(message) {
+      if (typeof message === "number" && message > 1) appPid = message;
+      idle.refresh();
+    },
+  });
+  const stop = Promise.withResolvers<void>();
+  const idle = setTimeout(stop.resolve, idleMs);
+  let interrupted = false;
+  const cancel = (code: number) => {
+    interrupted = true;
+    process.exitCode = code;
+    stop.resolve();
+  };
+  const interrupt = () => cancel(130);
+  const terminate = () => cancel(143);
+  process.once("SIGINT", interrupt);
+  process.once("SIGTERM", terminate);
+  try {
+    const code = await Promise.race([child.exited, stop.promise]);
+    if (code === undefined) {
+      child.kill("SIGTERM");
+      if (await withTimeoutNull(child.exited, graceMs) === null) {
+        child.kill("SIGKILL");
+        if (await withTimeoutNull(child.exited, graceMs) === null) child.unref();
+      }
+    }
+    // Playwright launches Electron in a separate process group that can outlive a killed worker.
+    if (code !== 0 && appPid) {
+      try { process.kill(-appPid, "SIGKILL"); } catch { /* already closed */ }
+    }
+    if (interrupted) return null;
+    if (code === undefined) return { status: "FreeTube driver timed out" };
+    if (code !== 0) return { status: `FreeTube driver exited (${child.signalCode ?? code})` };
+    const result = await output.json().catch(() => null);
+    return result?.status ? result : { status: "FreeTube driver returned no result" };
+  } finally {
+    clearTimeout(idle);
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", terminate);
+  }
+}
+
 async function measure(opts: Options, backend: Trial["backend"], video: string | null) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "steadytube-compare-")));
   let server: ReturnType<typeof startServer> | undefined;
@@ -106,33 +155,12 @@ async function measure(opts: Options, backend: Trial["backend"], video: string |
     };
 
     // Playwright's Electron driver needs Node. Keep Bun's server alive for the entire trial.
-    const child = Bun.spawn(["node", join(import.meta.dir, "measure-freetube.ts"), JSON.stringify(trial)], {
-      stdout: "pipe", stderr: "inherit",
-    });
-    // Let Playwright close its own app before the temporary profile is removed.
-    let interrupted = false;
-    const stop = (code: number) => {
-      interrupted = true;
-      process.exitCode = code;
-      child.kill("SIGTERM");
-    };
-    const interrupt = () => stop(130);
-    const terminate = () => stop(143);
-    process.once("SIGINT", interrupt);
-    process.once("SIGTERM", terminate);
-    try {
-      const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-      if (interrupted) return null;
-      if (code !== 0) throw Error("FreeTube driver failed. Check the executable and Node version.");
-      return JSON.parse(output);
-    } finally {
-      process.off("SIGINT", interrupt);
-      process.off("SIGTERM", terminate);
-    }
+    return await runWorker(["node", join(import.meta.dir, "measure-freetube.ts"), JSON.stringify(trial)],
+      dir, video ? 45_000 : 135_000);
   } finally {
     server?.stop();
     await server?.awaitShutdown();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
