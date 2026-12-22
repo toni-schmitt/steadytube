@@ -11,6 +11,7 @@ import {
   classifyYtDlpError,
   isBgutilAvailable,
   resolveFirefoxProfileFromIni,
+  type YtDlpErrorKind,
 } from "../src/media/ytdlp.ts";
 import { makeTestConfig, YTDLP_CONFIG_OVERRIDES } from "./helpers/app.ts";
 
@@ -89,6 +90,26 @@ describe("ytdlp arg builder & error classifier", () => {
     expect(
       classifyYtDlpError("ERROR: [youtube] abc: Video unavailable. This video has been removed."),
     ).toBe("unavailable");
+  });
+
+  test('only treats "This video is unavailable" as permanent when it is the entire final error', () => {
+    expect(classifyYtDlpError("This video is unavailable")).toBe("unavailable");
+    expect(classifyYtDlpError("WARNING: retrying\nERROR: This video is unavailable.\r\n")).toBe("unavailable");
+    expect(classifyYtDlpError("This video is unavailable due to a temporary error")).toBe("unknown");
+    expect(classifyYtDlpError("This video is unavailable in your country")).toBe("unknown");
+    expect(classifyYtDlpError("In your region this video is unavailable")).toBe("unknown");
+    expect(classifyYtDlpError("WARNING: This video is unavailable")).toBe("unknown");
+    expect(classifyYtDlpError("ERROR: This video is unavailable\nERROR: Connection reset")).toBe("unknown");
+  });
+
+  test.each<[string, YtDlpErrorKind]>([
+    ["Sign in to confirm you're not a bot", "bot_check"],
+    ["Sign in to confirm your age", "age_restricted"],
+    ["Join this channel", "members_only"],
+    ["Sign in to watch", "auth_required"],
+    ["HTTP Error 429", "rate_limited"],
+  ])('keeps "%s" ahead of a final unavailable message', (reason, kind) => {
+    expect(classifyYtDlpError(`${reason}\nERROR: [youtube] 00000000000: This video is unavailable`)).toBe(kind);
   });
 
   test("validates video IDs, format selectors, and builds watch URLs safely", () => {

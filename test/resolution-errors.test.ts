@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Logger } from "../src/logger.ts";
+import { noopLogger, type Logger } from "../src/logger.ts";
+import { createYtDlpExitError } from "../src/media/ytdlp-command.ts";
 import { YtDlpError, type YtDlpErrorKind } from "../src/media/ytdlp.ts";
 import { createApp } from "../src/server.ts";
 import {
@@ -30,6 +31,35 @@ function captureLogger(lines: LogLine[]): Logger {
 const tmpDirs: string[] = [];
 afterEach(() => {
   for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test.each([false, true])('"This video is unavailable" returns 404 without fallback (auth %p)', async (authEnabled) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-unavailable-"));
+  tmpDirs.push(tmpDir);
+  const calls: string[] = [];
+  const failure = createYtDlpExitError("ERROR: [youtube] 00000000000: This video is unavailable\n", 1, "failed");
+  const app = createApp(makeTestConfig(tmpDir, { ...ROUTER_CONFIG_OVERRIDES, authEnabled }), {
+    logger: noopLogger,
+    innertube: makeMockInnertube(ROUTER_INNERTUBE_OPTIONS),
+    ytDlp: {
+      async extractVideoInfo(_id, { useAuth }) {
+        calls.push(useAuth ? "signed-in" : "anonymous");
+        throw failure;
+      },
+      async downloadFormat() {
+        calls.push("download");
+        throw failure;
+      },
+    },
+  });
+
+  try {
+    const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/00000000000"));
+    expect({ status: res.status, calls }).toEqual({ status: 404, calls: ["anonymous"] });
+    expect(await res.json()).toEqual({ error: "This video is unavailable" });
+  } finally {
+    app.stop();
+  }
 });
 
 describe.each([
