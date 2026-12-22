@@ -94,6 +94,22 @@ describe("cold Tier 3 downloads", () => {
     expect(selectColdTier3Formats([plain, dub], 1080).audio).toBe(dub);
   });
 
+  test("Stable Volume and Voice Boost keep the source track's original or default priority", () => {
+    const audio = coldAudioFormat(200);
+    const dub = { ...audio, format_id: "140-en", format_note: "English dubbed (default)" };
+    const drcDub = { ...audio, format_id: "140-drc-en", format_note: "English dubbed" };
+    const drcDefault = { ...drcDub, format_id: "139-drc-fr", abr: 48, format_note: "French dubbed (default)" };
+    const original = { ...audio, format_id: "139-ja", abr: 48, language: "ja", language_preference: 10 };
+    for (const id of ["140-drc-ja", "140-vb-ja"]) {
+      const enhanced = { ...original, format_id: id, abr: 96 };
+      expect(selectColdTier3Formats([dub, enhanced], 1080).audio).toBe(enhanced);
+      expect(selectColdTier3Formats([drcDub, enhanced], 1080).audio).toBe(enhanced);
+      expect(selectColdTier3Formats([enhanced, original], 1080).audio).toBe(original);
+    }
+    expect(selectColdTier3Formats([drcDub, drcDefault], 1080).audio).toBe(drcDefault);
+    expect(selectColdTier3Formats([audio, drcDefault], 1080).audio).toBe(drcDefault);
+  });
+
   test("cold audio breaks bitrate ties by URL tags and keeps the best standard original", () => {
     const audio = coldAudioFormat(200);
     const dub = { ...audio, format_id: "140-0", url: audio.url + "&xtags=acont%3Ddubbed-auto%3Alang%3Den" };

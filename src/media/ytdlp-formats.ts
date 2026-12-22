@@ -90,6 +90,7 @@ export interface ResolvedAudioTrackMeta {
   isDubbed: boolean;
   isSecondary: boolean;
   hasExplicitOriginal: boolean;
+  hasExplicitSourceDefault: boolean;
   isOriginal: boolean;
   isSourceDefault: boolean;
   rangeVariant?: string;
@@ -181,13 +182,11 @@ export function resolveAudioTrackMeta(input: {
     !isDrc &&
     !isVb &&
     (Boolean(input.isOriginal) || hasExplicitOriginal);
-  const isSourceDefault =
-    !isDescriptive &&
-    !isDrc &&
-    !isVb &&
-    (Boolean(input.audioIsDefault) ||
-      /\(default\)/.test(noteLower) ||
-      (typeof input.languagePreference === "number" && input.languagePreference >= 5));
+  const hasExplicitSourceDefault =
+    Boolean(input.audioIsDefault) ||
+    /\(default\)/.test(noteLower) ||
+    (typeof input.languagePreference === "number" && input.languagePreference >= 5);
+  const isSourceDefault = !isDescriptive && !isDrc && !isVb && hasExplicitSourceDefault;
 
   const trackIdParts: string[] = [];
   if (rawTrackId) {
@@ -250,6 +249,7 @@ export function resolveAudioTrackMeta(input: {
     isDubbed,
     isSecondary,
     hasExplicitOriginal,
+    hasExplicitSourceDefault,
     isOriginal,
     isSourceDefault,
     rangeVariant,
@@ -400,11 +400,12 @@ export function findMatchingYtDlpFormatId(
 }
 
 function coldAudioPriority(meta: ResolvedAudioTrackMeta): number {
-  if (meta.isOriginal) return 4;
-  if (meta.isSourceDefault) return 3;
+  // A processed track can be the only encoding of the original voice in the buffer.
   if (meta.isDescriptive) return 0;
-  if (meta.isDubbed || meta.isSecondary) return 1;
-  return 2;
+  const alternate = meta.isDubbed || meta.isSecondary;
+  if (meta.hasExplicitOriginal && !alternate) return 4;
+  if (meta.hasExplicitSourceDefault) return 3;
+  return alternate ? 1 : 2;
 }
 
 function rankColdAudio(format: YtDlpFormat) {
@@ -418,7 +419,6 @@ function rankColdAudio(format: YtDlpFormat) {
   });
   return {
     format,
-    // The buffer keeps just one track, so choose the voice before comparing encodings.
     priority: coldAudioPriority(meta),
     isDrc: meta.isDrc,
     isVb: meta.isVb,
