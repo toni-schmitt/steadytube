@@ -107,6 +107,13 @@ interface ColdTrack {
   downloaded: boolean;
 }
 
+function isTerminalAccessError(err: unknown, useAuth: boolean, authEnabled: boolean): boolean {
+  if (!(err instanceof YtDlpError)) return false;
+  // An anonymous membership check says nothing about a configured account.
+  if (err.kind === "members_only") return useAuth || !authEnabled;
+  return err.kind === "unavailable" || (useAuth && err.kind === "auth_required");
+}
+
 export async function buildResolvedFromEphemeralBuffer(
   videoId: string,
   origin: string,
@@ -121,22 +128,19 @@ export async function buildResolvedFromEphemeralBuffer(
 
   const work = deps.diskWork.trackDiskJob((async (): Promise<ResolvedVideoRecord> => {
     const maxH = deps.config.playback.ephemeralBuffer.maxFormatHeight;
-    const useAuth = deps.config.playback.authFallback.enabled;
+    const authEnabled = deps.config.playback.authFallback.enabled;
 
-    // Fetch metadata if possible and record which auth mode succeeded so downloads match selection
     let ytInfo: YtDlpVideoInfo | null = null;
     let ytInfoUsedAuth = false;
-    try {
-      ytInfo = await deps.ytDlp.extractVideoInfo(videoId, { useAuth });
-      ytInfoUsedAuth = useAuth;
-    } catch {
+    for (const useAuth of authEnabled ? [true, false] : [false]) {
       try {
-        if (useAuth) {
-          ytInfo = await deps.ytDlp.extractVideoInfo(videoId, { useAuth: false });
-          ytInfoUsedAuth = false;
-        }
-      } catch {
-        ytInfo = null;
+        ytInfo = await deps.ytDlp.extractVideoInfo(videoId, { useAuth });
+        ytInfoUsedAuth = useAuth;
+        break;
+      } catch (err) {
+        // A generic selector can recover a missing listing, but a failed download
+        // would mask a definitive 403 or 404 from the lookup.
+        if (isTerminalAccessError(err, useAuth, authEnabled)) throw err;
       }
     }
 
@@ -694,16 +698,13 @@ export async function downloadWithAuthFallback(
     return { usedAuth: firstAuth };
   } catch (err) {
     const isBudgetErr = err instanceof BudgetExceededError;
-    const isNonRetryableYtDlpErr =
-      err instanceof YtDlpError &&
-      (err.kind === "unavailable" ||
-        (firstAuth && (err.kind === "members_only" || err.kind === "auth_required")));
+    const authEnabled = deps.config.playback.authFallback.enabled;
     const secondAuth = !firstAuth;
     const canFallback =
       !deps.diskWork.isStopped() &&
       !isBudgetErr &&
-      !isNonRetryableYtDlpErr &&
-      (!secondAuth || deps.config.playback.authFallback.enabled);
+      !isTerminalAccessError(err, firstAuth, authEnabled) &&
+      (!secondAuth || authEnabled);
     if (canFallback) {
       await deps.ytDlp.downloadFormat(videoId, selector, outputPath, {
         useAuth: secondAuth,

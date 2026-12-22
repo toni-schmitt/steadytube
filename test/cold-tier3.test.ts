@@ -12,10 +12,18 @@ import {
 } from "../src/media/cold-tier3.ts";
 import { DiskWorkTracker } from "../src/media/disk-work.ts";
 import { createEmptyInnertubeHints } from "../src/media/innertube-hints.ts";
-import { BudgetExceededError, type YtDlpFormat, type YtDlpRunner, type YtDlpVideoInfo } from "../src/media/ytdlp.ts";
+import { createYtDlpExitError } from "../src/media/ytdlp-command.ts";
+import {
+  BudgetExceededError,
+  YtDlpError,
+  type YtDlpErrorKind,
+  type YtDlpFormat,
+  type YtDlpRunner,
+  type YtDlpVideoInfo,
+} from "../src/media/ytdlp.ts";
 import { selectColdTier3Formats, type StreamTarget } from "../src/media/video-resolver.ts";
 import { createApp } from "../src/server.ts";
-import { makeMockInnertube, makeTestConfig } from "./helpers/app.ts";
+import { makeMembersOnlyInnertube, makeMockInnertube, makeTestConfig } from "./helpers/app.ts";
 import { makeGlobalSidxMp4Bytes } from "./helpers/media-bytes.ts";
 
 describe("cold Tier 3 downloads", () => {
@@ -587,6 +595,79 @@ describe("cold Tier 3 downloads", () => {
     ).rejects.toBe(budgetErr);
     // The other auth mode downloads the same bytes, so it cannot fit either
     expect(authModes).toEqual([false]);
+  });
+
+  test.each<[string, boolean, number]>([
+    ["This video is unavailable", false, 404],
+    ["This video is unavailable", true, 404],
+    ["Join this channel to watch", false, 403],
+    ["Join this channel to watch", true, 403],
+    ["Sign in to confirm your identity", true, 403],
+  ])('Tier 3 lookup refusal "%s" (auth %p) returns %i without a download', async (message, authEnabled, status) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cold-lookup-"));
+    const calls: string[] = [];
+    const app = createApp(makeTestConfig(dir, { authEnabled }), {
+      logger: noopLogger,
+      innertube: authEnabled ? makeMembersOnlyInnertube() : makeMockInnertube(),
+      ytDlp: {
+        async extractVideoInfo(id, { useAuth }) {
+          calls.push(useAuth ? "signed-in" : "anonymous");
+          // HLS-only formats send the normal video route to the cold buffer.
+          if (calls.length === 1) {
+            return { id, formats: [coldVideoFormat(600), coldAudioFormat(500)] };
+          }
+          throw createYtDlpExitError(`ERROR: [youtube] ${id}: ${message}`, 1, "failed");
+        },
+        async downloadFormat() {
+          calls.push("download");
+          throw createYtDlpExitError("ERROR: unable to download video data: HTTP Error 403: Forbidden", 1, "failed");
+        },
+      },
+    });
+    try {
+      const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/abc123XYZ99"));
+      expect(calls).toEqual(authEnabled ? ["signed-in", "signed-in"] : ["anonymous", "anonymous"]);
+      expect(res.status).toBe(status);
+      expect(await res.json()).toEqual({ error: message });
+    } finally {
+      app.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each<[YtDlpErrorKind, number]>([
+    ["unavailable", 404],
+    ["timeout", 200],
+    ["rate_limited", 200],
+  ])("after a missing signed-in listing, an anonymous %s lookup error yields %i", async (kind, status) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cold-lookup-"));
+    const calls: string[] = [];
+    const app = createApp(makeTestConfig(dir, { authEnabled: true }), {
+      logger: noopLogger,
+      innertube: makeMockInnertube(),
+      ytDlp: {
+        async extractVideoInfo(id, { useAuth }) {
+          calls.push(useAuth ? "signed-in" : "anonymous");
+          if (calls.length <= 2) return { id, formats: [coldVideoFormat(600), coldAudioFormat(500)] };
+          if (useAuth) throw new YtDlpError("Invalid JSON", "unknown", "", 0);
+          throw new YtDlpError("Lookup failed", kind, "", 1);
+        },
+        async downloadFormat(_id, selector, outPath) {
+          calls.push(selector.split("[")[0]!);
+          fs.writeFileSync(outPath, makeGlobalSidxMp4Bytes(200));
+          return outPath;
+        },
+      },
+    });
+    try {
+      const res = await app.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/abc123XYZ99"));
+      expect(res.status).toBe(status);
+      const downloads = status === 200 ? ["bestvideo", "bestaudio"] : [];
+      expect(calls).toEqual(["anonymous", "signed-in", "signed-in", "anonymous", ...downloads]);
+    } finally {
+      app.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("a cold Tier 3 record built without yt-dlp metadata takes its title, author and counts from InnerTube", async () => {
