@@ -132,17 +132,53 @@ describe("FreeTube trial lifetime", () => {
   });
 });
 
-test("the comparison stops a silent worker even if it ignores SIGTERM", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "compare-worker-"));
-  try {
-    const code = `process.on("SIGTERM", () => {}); console.log(process.pid); setTimeout(() => process.exit(1), 3000)`;
-    const result = await runWorker([process.execPath, "-e", code], dir, 500, 100);
+describe("FreeTube comparison worker", () => {
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "compare-worker-")); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const run = (code: string) => runWorker([process.execPath, "-e", code], dir, 500, 100);
+
+  test("stops a silent worker even if it ignores SIGTERM", async () => {
+    const result = await run(`process.on("SIGTERM", () => {}); console.log(process.pid); setTimeout(() => {}, 3000)`);
     expect(result.status).toBe("FreeTube driver timed out");
     const pid = await Bun.file(join(dir, "result.json")).json();
     expect(() => process.kill(pid, 0)).toThrow();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
+
+  test("progress renews the idle deadline until the worker returns its result", async () => {
+    const result = await run(`
+      for (let i = 0; i < 8; i++) {
+        process.send("progress");
+        await Bun.sleep(100);
+      }
+      console.log(JSON.stringify({ status: "ok" }));
+    `);
+    expect(result).toEqual({ status: "ok" });
+  });
+
+  test("a failed worker leaves no detached app behind", async () => {
+    const app = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 3000)"], { detached: true });
+    try {
+      const result = await run(`process.send(${app.pid}); process.exitCode = 1`);
+      expect(result.status).toBe("FreeTube driver exited (1)");
+      await app.exited;
+      expect(app.signalCode).toBe("SIGKILL");
+    } finally {
+      app.kill("SIGKILL");
+    }
+  });
+
+  test.each([["SIGINT", 130], ["SIGTERM", 143]] as const)("%s cancels the comparison with exit code %i", (signal, code) => {
+    const driver = Bun.spawnSync([process.execPath, "-e", `
+      import { runWorker } from "./scripts/compare-freetube.ts";
+      const command = [process.execPath, "-e", "setTimeout(() => {}, 3000)"];
+      const result = runWorker(command, ${JSON.stringify(dir)}, 2000, 100);
+      process.kill(process.pid, "${signal}");
+      console.log(JSON.stringify(await result));
+    `], { cwd: join(import.meta.dir, ".."), timeout: 4000 });
+    expect(driver.exitCode).toBe(code);
+    expect(driver.stdout.toString().trim()).toBe("null");
+  });
 });
 
 describe("FreeTube comparison", () => {
