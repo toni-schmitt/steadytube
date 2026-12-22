@@ -39,9 +39,11 @@ export interface TryFastInnertubeDirectDeps {
   nextRecordGen: () => number;
 }
 
-// YouTube limited 8 of 24 new sessions tested in December 2026. At that rate, five sessions in a
-// row are limited about once in 250 lookups. Each replacement delays playback by roughly 300 ms.
+// YouTube limited 13 of 37 new sessions tested in December 2026. At that rate, five sessions in a
+// row are limited about once in 200 lookups. Each replacement delays playback by roughly 400 ms.
 const MAX_SESSION_REPLACEMENTS = 4;
+// Playback waits for the replacements, and mid-playback recovery has other sources left to try.
+const SESSION_REPLACEMENT_BUDGET_MS = 5_000;
 
 interface UsableInfo {
   info: any;
@@ -104,24 +106,16 @@ async function fetchUsableInfo(
   return null;
 }
 
-export async function tryFastInnertubeDirect(
+// The limit belongs to the session, which is kept for hours, so every video would stop after a
+// minute and none could resume later than that. Returns the last answer when every session is
+// limited: it plays the start, and mid-playback recovery handles the rest.
+async function replaceLimitedSessions(
+  client: any,
+  found: UsableInfo,
   videoId: string,
-  origin: string,
-  hintsPromise: Promise<InnertubeMetaHints>,
   deps: TryFastInnertubeDirectDeps,
-): Promise<ResolvedVideoRecord | null> {
-  let client: any = await deps.innertubeProvider.getClient();
-  if (typeof client?.getBasicInfo !== "function") {
-    return null;
-  }
-
-  const startMs = performance.now();
-  let found = await fetchUsableInfo(client, videoId, deps.logger);
-
-  // The limit belongs to the session, which is kept for hours, so every video would stop after a
-  // minute and none could resume later than that. If every session is limited, the last answer is
-  // still used: it plays the start, and mid-playback recovery handles the rest.
-  for (let replacement = 1; found && replacement <= MAX_SESSION_REPLACEMENTS; replacement++) {
+): Promise<UsableInfo> {
+  for (let replacement = 1; replacement <= MAX_SESSION_REPLACEMENTS; replacement++) {
     const clen = Number(found.audio.content_length) || 0;
     if (clen <= 0 || !(await isStreamEndForbidden(found.audio.url, clen, deps.fetchRaw))) break;
     deps.logger.info("Replacing InnerTube session limited to the start of each stream", {
@@ -129,11 +123,35 @@ export async function tryFastInnertubeDirect(
     });
     deps.innertubeProvider.discardClient(client);
     client = await deps.innertubeProvider.getClient();
-    found = (await fetchUsableInfo(client, videoId, deps.logger)) ?? found;
+    const next = await fetchUsableInfo(client, videoId, deps.logger);
+    if (!next) break;
+    found = next;
+  }
+  return found;
+}
+
+export async function tryFastInnertubeDirect(
+  videoId: string,
+  origin: string,
+  hintsPromise: Promise<InnertubeMetaHints>,
+  deps: TryFastInnertubeDirectDeps,
+): Promise<ResolvedVideoRecord | null> {
+  const client: any = await deps.innertubeProvider.getClient();
+  if (typeof client?.getBasicInfo !== "function") {
+    return null;
   }
 
+  const startMs = performance.now();
+  const found = await fetchUsableInfo(client, videoId, deps.logger);
   if (!found) return null;
-  const { info, usedClient } = found;
+
+  // A replacement that fails or runs out of time must not cost the answer already at hand. One
+  // that is still running continues, so a later lookup can start from an unlimited session.
+  const replaced = await withTimeoutNull(
+    replaceLimitedSessions(client, found, videoId, deps),
+    SESSION_REPLACEMENT_BUDGET_MS,
+  ).catch(() => null);
+  const { info, usedClient } = replaced ?? found;
 
   const hints = await hintsPromise;
   const basic = info.basic_info || {};

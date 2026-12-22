@@ -103,7 +103,7 @@ export async function isStreamEndForbidden(
 ): Promise<boolean> {
   try {
     const lastByte = `bytes=${clen - 1}-${clen - 1}`;
-    const res = await fetchProbeRange(fetchFn, url, undefined, lastByte, AbortSignal.timeout(2_000));
+    const res = await fetchProbeRange(fetchFn, url, undefined, lastByte);
     await res.body?.cancel().catch(() => {});
     return res.status === 403;
   } catch {

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import type { AnonymousInnertubeProvider } from "../src/innertube/client.ts";
 import { noopLogger } from "../src/logger.ts";
 import { tryFastInnertubeDirect } from "../src/media/record-from-innertube.ts";
@@ -217,5 +217,45 @@ describe("tryFastInnertubeDirect", () => {
 
     expect(record!.targetsByFid.get("137")).toMatchObject({ url: `${VIDEO_137.url}&session=${usedSession}` });
     expect(probes).toEqual(Array.from({ length: probeCount }, (_, session) => `s${session} bytes=999-999`));
+  });
+
+  test.each([
+    ["cannot be started", async () => { throw new Error("bootstrap failed"); }],
+    ["has no usable answer", async () => ({ getBasicInfo: async () => loginRequired() })],
+  ])("uses the limited session's answer, without another probe, when its replacement %s", async (_name, getReplacement) => {
+    const { deps, probes } = makeSessionDeps(() => 403);
+    const { getClient } = deps.innertubeProvider;
+    let calls = 0;
+    deps.innertubeProvider.getClient = async () => (calls++ === 0 ? getClient() : getReplacement()) as any;
+
+    const record = await tryFastInnertubeDirect(VIDEO_ID, "http://127.0.0.1:8787", Promise.resolve(makeEmptyHints()), deps);
+
+    expect(record!.targetsByFid.get("137")).toMatchObject({ url: `${VIDEO_137.url}&session=0` });
+    expect(probes).toEqual(["s0 bytes=999-999"]);
+    expect(calls).toBe(2);
+  });
+
+  test("uses the limited session's answer when its replacement takes longer than five seconds", async () => {
+    jest.useFakeTimers();
+    try {
+      const { deps } = makeSessionDeps(() => 403);
+      const { getClient } = deps.innertubeProvider;
+      let calls = 0;
+      let replacementRequested!: () => void;
+      const requested = new Promise<void>((resolve) => { replacementRequested = resolve; });
+      deps.innertubeProvider.getClient = () => {
+        if (calls++ === 0) return getClient();
+        replacementRequested();
+        return new Promise(() => {});
+      };
+
+      const pending = tryFastInnertubeDirect(VIDEO_ID, "http://127.0.0.1:8787", Promise.resolve(makeEmptyHints()), deps);
+      await requested;
+      jest.advanceTimersByTime(5_000);
+
+      expect((await pending)!.targetsByFid.get("137")).toMatchObject({ url: `${VIDEO_137.url}&session=0` });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
