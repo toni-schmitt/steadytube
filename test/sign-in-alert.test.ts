@@ -76,7 +76,8 @@ describe("sign-in alert", () => {
 });
 
 describe.if(process.platform === "linux")("Linux sign-in notifications", () => {
-  const body = "YouTube can't sign in. To fix this, run: steadytube setup";
+  const message = 'SteadyTube can\'t read "Test\\folder".';
+  const body = `${message} To fix this, run: steadytube setup`;
 
   function notify(notifySendExit: number | null, gdbusExit = 0) {
     const dir = makeTempDir();
@@ -91,7 +92,7 @@ describe.if(process.platform === "linux")("Linux sign-in notifications", () => {
 
     const child = Bun.spawnSync([process.execPath, "-e", `
       import { showAlert } from "./src/setup/alert-window.ts";
-      await showAlert("YouTube can't sign in.", {});
+      await showAlert(${JSON.stringify(message)}, {});
     `], { cwd: path.join(import.meta.dir, ".."), env: { PATH: dir, CALLS: calls } });
     return { success: child.success, calls: fs.readFileSync(calls, "utf8").trimEnd().split("\n") };
   }
@@ -102,7 +103,7 @@ describe.if(process.platform === "linux")("Linux sign-in notifications", () => {
       calls: [
         "gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
         "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.Notify",
-        "--", "SteadyTube", "0", "", "SteadyTube", body, "[]", "{}", "-1",
+        "--", '"SteadyTube"', "uint32 0", '""', '"SteadyTube"', JSON.stringify(body), "@as []", "@a{sv} {}", "int32 -1",
       ],
     });
   });

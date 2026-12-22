@@ -34,8 +34,8 @@ function notificationCommand(body: string): string[] {
     "--dest", "org.freedesktop.Notifications",
     "--object-path", "/org/freedesktop/Notifications",
     "--method", "org.freedesktop.Notifications.Notify",
-    // App name, replacement ID, icon, summary, body, actions, hints and the desktop's default timeout.
-    "--", "SteadyTube", "0", "", "SteadyTube", body, "[]", "{}", "-1",
+    // Give gdbus the Notify argument types even when the service doesn't support introspection.
+    "--", '"SteadyTube"', "uint32 0", '""', '"SteadyTube"', JSON.stringify(body), "@as []", "@a{sv} {}", "int32 -1",
   ];
 }
 
