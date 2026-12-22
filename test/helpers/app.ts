@@ -1,6 +1,7 @@
 import type { AppConfig } from "../../src/config.ts";
 import type { AnonymousInnertubeProvider } from "../../src/innertube/client.ts";
 import type { YtDlpRunner } from "../../src/media/ytdlp.ts";
+import { makeCommentClient } from "./comments.ts";
 
 export interface TestConfigOverrides {
   authEnabled?: boolean;
@@ -234,42 +235,11 @@ export function makeBrowseInnertube(): BrowseInnertube {
   const innertube = {
     async getClient() {
       return {
-        async getComments(vid: string) {
-          return {
-            header: { count: "2" },
-            contents: [
-              {
-                comment: {
-                  comment_id: `c_${vid}_1`,
-                  author: { name: "User", id: "UC1111111111111111111111", thumbnails: [] },
-                  content: { text: `Comment on ${vid}` },
-                  published_time: "1 day ago",
-                  like_count: "1",
-                },
-                has_replies: false,
-              },
-            ],
-            has_continuation: true,
-            async getContinuation() {
-              return {
-                header: { count: "2" },
-                contents: [
-                  {
-                    comment: {
-                      comment_id: `c_${vid}_2`,
-                      author: { name: "User", id: "UC1111111111111111111111", thumbnails: [] },
-                      content: { text: `Page 2 on ${vid}` },
-                      published_time: "1 day ago",
-                      like_count: "2",
-                    },
-                    has_replies: false,
-                  },
-                ],
-                has_continuation: false,
-              };
-            },
-          };
-        },
+        ...makeCommentClient(
+          { comments: [{ id: "c_page1" }], next: "page2" },
+          { page2: { comments: [{ id: "c_page2" }] } },
+          "2",
+        ).client,
         async search() {
           const g = ++sGen;
           return {
