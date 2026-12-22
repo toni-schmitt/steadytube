@@ -26,8 +26,11 @@ const COUNT_PAUSE_AFTER_FAILURE_MS = 10 * 60 * 1000;
 const NO_COMMENTS = { comments: [], continuation: null };
 
 export class CommentRoutes {
-  /** Reply lists loaded to count them, by YouTube's continuation, so opening one is no second request. */
-  private readonly countedLists = new TtlLruCache<string, CommentList>(200, 5 * 60 * 1000);
+  /**
+   * Loaded lists by YouTube's continuation. Opening replies that were counted, or that came with a
+   * page that is already open, is then no second request.
+   */
+  private readonly loadedLists = new TtlLruCache<string, CommentList>(100, 5 * 60 * 1000);
   private countWindow = { endsAt: 0, requestsLeft: 0 };
 
   constructor(
@@ -75,20 +78,28 @@ export class CommentRoutes {
 
     const client = await this.innertube.getClient();
     let page = token.page;
-    let list = this.countedLists.get(page) ?? (await loadPage(client, page));
+    let list = await this.loadList(client, page);
     if (token.parentId) {
       let parent = findThread(list.threads, token.parentId);
       if (!parent && list.next) {
         // YouTube ranks replies by likes, so the parent can have moved to the next page since.
         page = list.next;
-        list = await loadPage(client, page);
+        list = await this.loadList(client, page);
         parent = findThread(list.threads, token.parentId);
       }
-      // As an error, FreeTube shows it and keeps the token, so another click tries again.
+      // FreeTube shows an error to the user, but not that a list came back empty.
       if (!parent) throw new Error("YouTube's answer no longer has the reply these belong to");
       list = nestedReplies(parent);
     }
     return this.serializeComments(client, list, videoId, origin, page);
+  }
+
+  private async loadList(client: Innertube, page: string): Promise<CommentList> {
+    const loaded = this.loadedLists.get(page);
+    if (loaded) return loaded;
+    const list = await loadPage(client, page);
+    this.loadedLists.set(page, list);
+    return list;
   }
 
   /** `page` is YouTube's continuation for the page the list is from; a video's first page has none. */
@@ -128,20 +139,14 @@ export class CommentRoutes {
 
   /** Null when it is not possible right now, because comments are worth more than exact counts. */
   private async loadRepliesToCount(client: Innertube, page: string): Promise<CommentList | null> {
-    const counted = this.countedLists.get(page);
-    if (counted) return counted;
+    const loaded = this.loadedLists.get(page);
+    if (loaded) return loaded;
     if (!this.takeCountRequest()) return null;
 
-    const request = loadPage(client, page).then(
-      (list) => {
-        this.countedLists.set(page, list);
-        return list;
-      },
-      (err) => {
-        this.pauseCounting(err);
-        return null;
-      },
-    );
+    const request = this.loadList(client, page).catch((err) => {
+      this.pauseCounting(err);
+      return null;
+    });
     return withTimeoutNull(request, this.replyCountTimeoutMs);
   }
 
@@ -184,7 +189,7 @@ function nestedReplies(thread: YTNodes.CommentThread): CommentList {
   return listOfItems(thread.comment_replies_data?.sub_threads ?? []);
 }
 
-/** The replies in a list at any depth, and whether that is all of them. */
+/** The replies in a list at any depth, as in YouTube's own counts, and whether that is all of them. */
 function countLoaded(list: CommentList): { count: number; complete: boolean } {
   let count = list.threads.length;
   let complete = !list.next;

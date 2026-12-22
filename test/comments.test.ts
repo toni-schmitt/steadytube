@@ -167,7 +167,8 @@ describe("comment replies", () => {
 
     pages.replies1.comments.shift();
     const query = continuationQuery(replies.comments[0].replies.continuation);
-    const res = await routes.handleComments(videoId, new URL(`${origin}/api/v1/comments/${videoId}${query}`), origin);
+    const later = makeCommentRoutes(client);
+    const res = await later.handleComments(videoId, new URL(`${origin}/api/v1/comments/${videoId}${query}`), origin);
 
     expect(res.status).toBe(500);
   });
@@ -340,6 +341,29 @@ describe("reply counts", () => {
     const nested = await getCommentsJson(routes, continuationQuery(replies.comments[0].replies.continuation));
 
     expect([commentIds(replies), commentIds(nested)]).toEqual([["a"], ["a.1"]]);
+    expect(requestedTokens).toEqual(["replies1"]);
+  });
+
+  test("opening the replies to several replies on a page loads that page once", async () => {
+    const { client, requestedTokens } = makeCommentClient(
+      { comments: [{ id: "parent", replyCount: "30", repliesToken: "replies1" }] },
+      {
+        replies1: {
+          comments: [
+            { id: "a", replies: { comments: [reply("a.1")] } },
+            { id: "b", replies: { comments: [reply("b.1")] } },
+          ],
+        },
+      },
+    );
+    const routes = makeCommentRoutes(client);
+    const parent = (await getCommentsJson(routes)).comments[0];
+
+    const replies = await getCommentsJson(routes, continuationQuery(parent.replies.continuation));
+    for (const { commentId, replies: nested } of replies.comments) {
+      expect(commentIds(await getCommentsJson(routes, continuationQuery(nested.continuation)))).toEqual([`${commentId}.1`]);
+    }
+
     expect(requestedTokens).toEqual(["replies1"]);
   });
 
