@@ -60,12 +60,14 @@ function mapShortsLockupVideoNode(
   const a11y = textOf(node.accessibility_text).trim();
   if (a11y && (!title || !viewText)) {
     const stripped = a11y.replace(/\s*[-–—]\s*play\s+Short$/i, "").trim();
-    const viewMatch = SHORTS_VIEWS.exec(stripped);
+    const titlePrefix = title.replace(/,$/, "");
+    const label = stripped.startsWith(titlePrefix) ? stripped.slice(titlePrefix.length) : stripped;
+    const viewMatch = SHORTS_VIEWS.exec(label);
     if (viewMatch) {
       if (!viewText) viewText = viewMatch[1]!.trim();
-      if (!title) title = stripped.slice(0, viewMatch.index).trim();
+      if (!title) title = label.slice(0, viewMatch.index).trim();
     } else if (!title) {
-      title = stripped;
+      title = label;
     }
   }
 

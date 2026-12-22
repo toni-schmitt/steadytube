@@ -577,6 +577,21 @@ describe("Invidious mappers for FreeTube 0.26.0 schema", () => {
     expect(card).toMatchObject({ title: "Demo, part 2", viewCount: 15_123, viewCountText: "15,123 views" });
   });
 
+  test("ShortsLockupView ignores views that belong to the overlay title", () => {
+    const title = "My first Short, 1 million views";
+    const node = {
+      type: "ShortsLockupView",
+      entity_id: "shorts-shelf-item-viewInTitle",
+      overlay_metadata: { primary_text: { text: title } },
+    };
+    const map = (suffix: string) => mapYoutubeiVideoNode({
+      ...node, accessibility_text: `${title}${suffix} - play Short`,
+    }, "http://127.0.0.1:8787");
+    expect(map("")).toMatchObject({ title, viewCount: 0, viewCountText: "" });
+    expect(map(", 2 days ago")).toMatchObject({ title, viewCount: 0, viewCountText: "" });
+    expect(map(", 123 views")).toMatchObject({ title, viewCount: 123, viewCountText: "123 views" });
+  });
+
   test("ShortsLockupView leaves a view count in the middle of a title alone", () => {
     const title = "One video, 1 million views, what next?";
     const card = mapYoutubeiVideoNode({
