@@ -1,6 +1,100 @@
-import { describe, expect, test } from "bun:test";
-import { options } from "../scripts/compare-freetube.ts";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Page } from "playwright-core";
+import { options, runWorker, type Trial } from "../scripts/compare-freetube.ts";
 import { mediaBackend, PlaybackWindow } from "../scripts/compare-metrics.ts";
+import { measurePage } from "../scripts/measure-freetube.ts";
+
+describe("FreeTube trial lifetime", () => {
+  const video = "abc123XYZ99";
+  const trial: Trial = {
+    ...options([video, "--seconds", "120", "--interruption-limit", "7"])!,
+    video, backend: "local", instance: "http://127.0.0.1:9", profile: "",
+  };
+  const realSetImmediate = setImmediate;
+  beforeEach(() => { jest.useFakeTimers(); });
+  afterEach(() => { jest.useRealTimers(); });
+
+  async function advance(ms: number) {
+    await new Promise<void>(resolve => realSetImmediate(resolve));
+    jest.advanceTimersByTime(ms);
+  }
+
+  function player(samples: [number, number | null][]) {
+    const handle = {};
+    const phases: string[] = [];
+    const pending = Promise.withResolvers<void>();
+    const page = Object.assign(new EventEmitter(), {
+      setDefaultTimeout() {},
+      locator: () => ({ waitFor() {} }),
+      evaluateHandle: () => handle,
+      evaluate(_fn: unknown, arg?: { phase?: string }) {
+        if (arg === trial) return true;
+        if (arg?.phase) {
+          phases.push(arg.phase);
+          page.emit("response", {
+            url: () => "https://r1.googlevideo.com/videoplayback", request: () => ({ method: () => "GET" }),
+            status: () => 200, ok: () => true,
+          });
+          return 0;
+        }
+        if (arg !== handle) return;
+        const sample = samples.shift();
+        if (!sample) {
+          pending.resolve();
+          return new Promise(() => {});
+        }
+        const [time, position] = sample;
+        return { time, position, duration: 600, height: 720, reloads: [], events: [] };
+      },
+    });
+    return { page, phases, pending: pending.promise, result: measurePage(page as unknown as Page, trial, null) };
+  }
+
+  test.each([
+    ["crash", "renderer crashed"], ["close", "window closed"], ["timeout", "renderer unresponsive"],
+  ] as const)("a pending FreeTube sample fails on %s", async (event, status) => {
+    const { page, pending, result } = player([]);
+    await advance(100);
+    await pending;
+    if (event === "timeout") jest.advanceTimersByTime(20_000);
+    else page.emit(event);
+    expect(await result).toEqual({ status, hidden: null });
+    expect(page.listenerCount("crash") + page.listenerCount("close")).toBe(0);
+  });
+
+  test("responding samples keep a long trial alive through seek and resume", async () => {
+    const { result, phases } = player([
+      [100, 0], [1100, 1], [120_100, 120],
+      [100, 300], [3100, 303], [100, 303], [3100, 306],
+    ]);
+    for (let i = 0; i < 7; i++) await advance(10_000);
+    expect(await result).toMatchObject({ status: "ok", playedSec: 120, seekMs: 3100, resumeMs: 3100 });
+    expect(phases).toEqual(["start", "seek", "resume"]);
+  });
+
+  test("responding samples do not reset accumulated playback delay", async () => {
+    const { result } = player([[100, 0], [200, 0.1], [4200, null], [4300, 0.1], [4400, 0.2], [7400, null]]);
+    for (let i = 0; i < 6; i++) await advance(100);
+    expect(await result).toMatchObject({ status: "start: 7s interruption limit" });
+  });
+});
+
+test("the comparison stops a silent worker even if it ignores SIGTERM", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "compare-worker-"));
+  try {
+    const code = `process.on("SIGTERM", () => {}); console.log(process.pid); setTimeout(() => process.exit(1), 3000)`;
+    const result = await runWorker([process.execPath, "-e", code], dir, 500, 100);
+    expect(result.status).toBe("FreeTube driver timed out");
+    const pid = await Bun.file(join(dir, "result.json")).json();
+    expect(() => process.kill(pid, 0)).toThrow();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe("FreeTube comparison", () => {
   const id = "abc123XYZ99";

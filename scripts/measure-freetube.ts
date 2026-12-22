@@ -2,7 +2,9 @@
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { _electron, errors, type Page } from "playwright-core";
+import { _electron, errors, type JSHandle, type Page } from "playwright-core";
+import { killProcessGroupSync } from "../src/media/process-group.ts";
+import { withTimeoutNull } from "../src/media/with-timeout.ts";
 import type { Trial } from "./compare-freetube.ts";
 import { mediaBackend, PlaybackWindow, type PlaybackTimeline } from "./compare-metrics.ts";
 
@@ -46,7 +48,7 @@ async function rss(page: Page, trial: Trial) {
   return { refreshMs, successful, status: successful === trial.channels.length ? "ok" : "incomplete RSS" };
 }
 
-async function playback(page: Page, trial: Trial) {
+async function playback(page: Page, trial: Trial, progress: () => void) {
   const metrics = {
     startMs: null as number | null, seekMs: null as number | null, resumeMs: null as number | null,
     height: 0, fps: null as number | null, playedSec: 0, positionSec: 0,
@@ -123,6 +125,7 @@ async function playback(page: Page, trial: Trial) {
       // Leaving Watch saves history. Reopen without a timestamp to exercise FreeTube's own resume.
       await page.evaluate(() => { location.hash = "/about"; });
       await page.locator(".brand .version").waitFor();
+      progress();
     }
     const timer = new PlaybackWindow(trial.interruptionLimitSec);
     if (phase === "start") metrics.timeline = timer.timeline;
@@ -157,6 +160,7 @@ async function playback(page: Page, trial: Trial) {
           error: message ? (message.match(/\b(403|429)\b/)?.[0] ?? "player error") : video?.error ? "media error" : null,
         };
       }, pending);
+      progress();
       for (const { time, event, ...detail } of sample.events) {
         console.error(time, "[PLAYER]", event, JSON.stringify(detail));
       }
@@ -200,6 +204,43 @@ async function playback(page: Page, trial: Trial) {
   return { ...metrics, status: interrupted ? "interrupted" : "ok" };
 }
 
+export async function measurePage(page: Page, trial: Trial, background: JSHandle<() => boolean> | null) {
+  const failure = Promise.withResolvers<{ status: string; hidden: null }>();
+  const fail = (status: string) => failure.resolve({ status, hidden: null });
+  const crash = () => fail("renderer crashed");
+  const close = () => fail("window closed");
+  page.once("crash", crash);
+  page.once("close", close);
+  const timer = setTimeout(() => fail("renderer unresponsive"), trial.video ? 20_000 : 110_000);
+  // A responding player can be stalled. Only PlaybackWindow measures playback delay.
+  const progress = () => {
+    timer.refresh();
+    process.send?.("progress");
+  };
+  async function measure() {
+    page.setDefaultTimeout(15_000);
+    await page.locator(".brand .version").waitFor();
+    const correct = await page.evaluate(({ backend, instance, quality }) => {
+      const getters = (document.querySelector("#app") as any).__vue_app__.config.globalProperties.$store.getters;
+      return getters.getBackendPreference === backend && getters.getBackendFallback === false &&
+        getters.getCurrentInvidiousInstanceUrl === instance && getters.getDefaultQuality === String(quality) &&
+        getters.getUseRssFeeds === true;
+    }, trial);
+    if (!correct) throw Error("FreeTube did not load the comparison settings");
+    progress();
+    const result = await (trial.video ? playback(page, trial, progress) : rss(page, trial));
+    const hidden = background ? await background.evaluate(check => check()) : false;
+    return { hidden, ...result };
+  }
+  try {
+    return await Promise.race([failure.promise, measure()]);
+  } finally {
+    clearTimeout(timer);
+    page.off("crash", crash);
+    page.off("close", close);
+  }
+}
+
 async function run(trial: Trial) {
   seedProfile(trial);
   delete process.env.ELECTRON_RUN_AS_NODE;
@@ -209,6 +250,7 @@ async function run(trial: Trial) {
     timeout: 20_000,
   });
   try {
+    process.send?.(app.process().pid);
     // FreeTube creates its main window hidden, then calls show() and focus() on ready-to-show.
     // Install this in the disposable process immediately, before waiting for the first page.
     const background = trial.showWindow ? null : await app.evaluateHandle(({ app, BrowserWindow }) => {
@@ -237,21 +279,12 @@ async function run(trial: Trial) {
     }));
     if (realpathSync(dir) !== trial.profile) throw Error("FreeTube ignored the isolated profile");
     const page = await app.firstWindow({ timeout: 15_000 });
-    page.setDefaultTimeout(15_000);
-    await page.locator(".brand .version").waitFor();
-    const correct = await page.evaluate(({ backend, instance, quality }) => {
-      const getters = (document.querySelector("#app") as any).__vue_app__.config.globalProperties.$store.getters;
-      return getters.getBackendPreference === backend && getters.getBackendFallback === false &&
-        getters.getCurrentInvidiousInstanceUrl === instance && getters.getDefaultQuality === String(quality) &&
-        getters.getUseRssFeeds === true;
-    }, trial);
-    if (!correct) throw Error("FreeTube did not load the comparison settings");
-    const result = await (trial.video ? playback(page, trial) : rss(page, trial));
-    const hidden = background ? await background.evaluate(check => check()) : false;
-    return { version, hidden, ...result };
+    return { version, ...await measurePage(page, trial, background) };
   } finally {
-    await app.close();
+    if (await withTimeoutNull(app.close().catch(() => null), 3_000) === null) {
+      killProcessGroupSync(app.process());
+    }
   }
 }
 
-console.log(JSON.stringify(await run(JSON.parse(process.argv[2]!))));
+if (import.meta.main) console.log(JSON.stringify(await run(JSON.parse(process.argv[2]!))));
