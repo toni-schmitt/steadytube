@@ -90,6 +90,7 @@ export interface ResolvedAudioTrackMeta {
   isDubbed: boolean;
   isSecondary: boolean;
   hasExplicitOriginal: boolean;
+  hasExplicitSourceDefault: boolean;
   isOriginal: boolean;
   isSourceDefault: boolean;
   rangeVariant?: string;
@@ -181,13 +182,11 @@ export function resolveAudioTrackMeta(input: {
     !isDrc &&
     !isVb &&
     (Boolean(input.isOriginal) || hasExplicitOriginal);
-  const isSourceDefault =
-    !isDescriptive &&
-    !isDrc &&
-    !isVb &&
-    (Boolean(input.audioIsDefault) ||
-      /\(default\)/.test(noteLower) ||
-      (typeof input.languagePreference === "number" && input.languagePreference >= 5));
+  const hasExplicitSourceDefault =
+    Boolean(input.audioIsDefault) ||
+    /\(default\)/.test(noteLower) ||
+    (typeof input.languagePreference === "number" && input.languagePreference >= 5);
+  const isSourceDefault = !isDescriptive && !isDrc && !isVb && hasExplicitSourceDefault;
 
   const trackIdParts: string[] = [];
   if (rawTrackId) {
@@ -250,6 +249,7 @@ export function resolveAudioTrackMeta(input: {
     isDubbed,
     isSecondary,
     hasExplicitOriginal,
+    hasExplicitSourceDefault,
     isOriginal,
     isSourceDefault,
     rangeVariant,
@@ -399,6 +399,34 @@ export function findMatchingYtDlpFormatId(
   return null;
 }
 
+function coldAudioPriority(meta: ResolvedAudioTrackMeta): number {
+  // A processed track can be the only encoding of the original voice in the buffer.
+  if (meta.isDescriptive) return 0;
+  const alternate = meta.isDubbed || meta.isSecondary;
+  if (meta.hasExplicitOriginal && !alternate) return 4;
+  if (meta.hasExplicitSourceDefault) return 3;
+  return alternate ? 1 : 2;
+}
+
+function rankColdAudio(format: YtDlpFormat) {
+  const meta = resolveAudioTrackMeta({
+    language: format.language,
+    languagePreference: format.language_preference,
+    formatId: format.format_id,
+    formatNote: format.format_note,
+    xtags: extractUrlMeta(format.url, 0).xtags,
+    isDrc: isYtDlpFormatDrc(format),
+  });
+  return {
+    format,
+    priority: coldAudioPriority(meta),
+    isDrc: meta.isDrc,
+    isVb: meta.isVb,
+    isAac: /^mp4a/i.test(format.acodec || ""),
+    bitrate: format.abr || format.tbr || 0,
+  };
+}
+
 /**
  * Deterministically select the best MP4 video (`<= maxHeight`, preferring H.264/avc1)
  * and M4A/MP4 audio tracks for cold Tier 3 buffering so the downloaded `format_id`
@@ -434,19 +462,17 @@ export function selectColdTier3Formats(
       (f.ext === "m4a" || f.ext === "mp4") &&
       Boolean(f.acodec && f.acodec !== "none") &&
       (!f.vcodec || f.vcodec === "none"),
-  );
+  ).map(rankColdAudio);
   audioCandidates.sort((a, b) => {
-    const aNonDrc = isYtDlpFormatDrc(a) ? 0 : 1;
-    const bNonDrc = isYtDlpFormatDrc(b) ? 0 : 1;
-    if (bNonDrc !== aNonDrc) return bNonDrc - aNonDrc;
-    const aAac = /^mp4a/i.test(a.acodec || "") ? 1 : 0;
-    const bAac = /^mp4a/i.test(b.acodec || "") ? 1 : 0;
-    if (bAac !== aAac) return bAac - aAac;
-    return (b.abr || b.tbr || 0) - (a.abr || a.tbr || 0);
+    if (a.priority !== b.priority) return b.priority - a.priority;
+    if (a.isDrc !== b.isDrc) return a.isDrc ? 1 : -1;
+    if (a.isVb !== b.isVb) return a.isVb ? 1 : -1;
+    if (a.isAac !== b.isAac) return a.isAac ? -1 : 1;
+    return b.bitrate - a.bitrate;
   });
 
   return {
     video: videoCandidates[0] ?? null,
-    audio: audioCandidates[0] ?? null,
+    audio: audioCandidates[0]?.format ?? null,
   };
 }
