@@ -11,10 +11,41 @@ import {
 
 export const LOCKUP_PLAYLIST_CONTENT_TYPES: ReadonlySet<string> = new Set(["PLAYLIST", "PODCAST", "ALBUM", "COURSE", "SHOW"]);
 
+type PlaylistAuthor = Pick<InvidiousPlaylistCard, "author" | "authorId">;
+
+function lockupPlaylistAuthor(node: Record<string, any>, channel?: PlaylistAuthor): PlaylistAuthor {
+  const rows = node.metadata?.metadata?.metadata_rows;
+  const firstRow = rows?.[0]?.metadata_parts;
+  const parts: any[] = Array.isArray(firstRow) ? firstRow : [];
+  const stack = parts.find((part) => part?.avatar_stack)?.avatar_stack;
+  const avatarId = [stack?.text, stack, node.metadata?.image].map(extractBrowseId).find((id) => id.startsWith("UC"));
+  const avatarName = firstDisplayText(stack?.text);
+  if (avatarName) return { author: avatarName, authorId: avatarId || "" };
+
+  // Channel tabs link the localized type label to the channel itself. Search puts the
+  // creator before that label, and both links can point to the same channel.
+  for (const part of parts) {
+    const authorId = extractBrowseId(part?.text);
+    if (!authorId.startsWith("UC") || authorId === channel?.authorId) continue;
+    const author = firstDisplayText(part.text);
+    if (author) return { author, authorId };
+  }
+
+  // A channel's SHOW card can put an episode title above the playlist action.
+  const isEpisodePreview = channel && node.content_type === "SHOW" &&
+    extractBrowseId(rows?.[1]?.metadata_parts?.[0]?.text).startsWith("VL");
+  const text = parts[0]?.text;
+  const author = firstDisplayText(text);
+  if (author && !extractBrowseId(text) && !text?.endpoint && !isEpisodePreview) {
+    return { author, authorId: avatarId || (author === channel?.author ? channel.authorId : "") };
+  }
+  return channel || { author: "", authorId: avatarId || "" };
+}
+
 export function mapYoutubeiPlaylistCard(
   rawNode: unknown,
   origin: string,
-  fallbackChannel?: { author: string; authorId: string },
+  fallbackChannel?: PlaylistAuthor,
 ): InvidiousPlaylistCard | null {
   if (!rawNode || typeof rawNode !== "object") return null;
   const node = rawNode as Record<string, any>;
@@ -25,21 +56,7 @@ export function mapYoutubeiPlaylistCard(
     const playlistId = String(node.content_id || "");
     if (!playlistId) return null;
     const title = textOf(node.metadata?.title);
-    const metadataRows: any[] = node.metadata?.metadata?.metadata_rows || [];
-    const firstPart = metadataRows[0]?.metadata_parts?.[0];
-    const author =
-      textOf(firstPart?.avatar_stack?.text) ||
-      textOf(firstPart?.text) ||
-      fallbackChannel?.author ||
-      "";
-    const authorId = String(
-      extractBrowseId(firstPart?.avatar_stack?.text) ||
-        extractBrowseId(firstPart?.avatar_stack) ||
-        extractBrowseId(firstPart?.text) ||
-        extractBrowseId(node.metadata?.image) ||
-        fallbackChannel?.authorId ||
-        "",
-    );
+    const { author, authorId } = lockupPlaylistAuthor(node, fallbackChannel);
 
     const rawThumb =
       node.content_image?.primary_thumbnail?.image?.[0]?.url ||
