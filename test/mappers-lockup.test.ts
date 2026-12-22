@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Parser } from "youtubei.js";
 // Importing client registers the ChannelAwareLockupView runtime parser with youtubei.js
 import "../src/innertube/client.ts";
-import { mapSearchResultNode, mapYoutubeiVideoNode } from "../src/innertube/mappers.ts";
+import { mapSearchResultNode, mapYoutubeiPlaylistCard, mapYoutubeiVideoNode } from "../src/innertube/mappers.ts";
 
 describe("LockupView mapping", () => {
   test("maps channel-page 1-row LockupView and watch-next 2-row LockupView accurately", () => {
@@ -502,5 +502,82 @@ describe("LockupView mapping", () => {
       videoCount: 12,
       videos: [],
     });
+  });
+});
+
+describe("LockupView playlist authors", () => {
+  const origin = "http://127.0.0.1:8787";
+  const channel = { author: "Channel", authorId: "UCchannel000000000000001" };
+  const creatorId = "UCplaylistcreator0000001";
+
+  function part(content: string, browseId?: string) {
+    const onTap = { innertubeCommand: { browseEndpoint: { browseId } } };
+    return { text: { content, commandRuns: browseId ? [{ startIndex: 0, length: content.length, onTap }] : [] } };
+  }
+
+  function lockup(type: string, ...rows: unknown[][]) {
+    return Parser.parseItem({
+      lockupViewModel: {
+        contentId: "PLcollection",
+        contentType: `LOCKUP_CONTENT_TYPE_${type}`,
+        metadata: {
+          lockupMetadataViewModel: {
+            title: { content: "Collection" },
+            metadata: {
+              contentMetadataViewModel: { metadataRows: rows.map((metadataParts) => ({ metadataParts })) },
+            },
+          },
+        },
+      },
+    });
+  }
+
+  test.each([
+    [
+      "a linked type label",
+      lockup("PLAYLIST", [part("プレイリスト", channel.authorId)], [part("再生リストの全体を見る", "VLPLcollection")]),
+    ],
+    ["a podcast action", lockup("PODCAST", [part("View full podcast", "VLPLcollection")])],
+    ["a podcast update", lockup("PODCAST", [part("Heute aktualisiert")], [part("Podcast aufrufen", "VLPLcollection")])],
+    ["an episode preview", lockup("SHOW", [part("First episode")], [part("View full playlist", "VLPLcollection")])],
+  ])("uses the channel when the card starts with %s", (_, card) => {
+    expect(mapYoutubeiPlaylistCard(card, origin, channel)).toMatchObject({
+      ...channel, authorUrl: `/channel/${channel.authorId}`,
+    });
+  });
+
+  test("a playlist action without a channel supplies neither a creator nor a channel link", () => {
+    const card = lockup("PODCAST", [part("Podcast aufrufen", "VLPLcollection")]);
+    expect(mapSearchResultNode(card, origin)).toMatchObject({ author: "", authorId: "", authorUrl: "" });
+  });
+
+  test("keeps a linked creator ahead of a type label pointing at the same channel", () => {
+    const card = lockup(
+      "PLAYLIST",
+      [part("Creator", creatorId), part("Playlist", creatorId)],
+      [part("View full playlist", "VLPLcollection")],
+    );
+    expect(mapYoutubeiPlaylistCard(card, origin, channel)).toMatchObject({
+      author: "Creator", authorId: creatorId, authorUrl: `/channel/${creatorId}`,
+    });
+  });
+
+  test("prefers an avatar stack's creator and channel over a type label", () => {
+    const onTap = { innertubeCommand: { browseEndpoint: { browseId: creatorId } } };
+    const avatarStackViewModel = {
+      text: { content: "Creator" },
+      rendererContext: { commandContext: { onTap } },
+    };
+    const card = lockup("PLAYLIST", [part("Playlist", channel.authorId), { avatarStack: { avatarStackViewModel } }]);
+    expect(mapYoutubeiPlaylistCard(card, origin, channel)).toMatchObject({
+      author: "Creator", authorId: creatorId, authorUrl: `/channel/${creatorId}`,
+    });
+  });
+
+  test("keeps a text-only show byline without borrowing a different channel's link", () => {
+    const card = lockup("SHOW", [part("Studio 42")], [part("Show description")]);
+    const expected = { author: "Studio 42", authorId: "", authorUrl: "" };
+    expect(mapSearchResultNode(card, origin)).toMatchObject(expected);
+    expect(mapYoutubeiPlaylistCard(card, origin, channel)).toMatchObject(expected);
   });
 });
