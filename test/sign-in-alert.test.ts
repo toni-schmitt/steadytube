@@ -75,6 +75,57 @@ describe("sign-in alert", () => {
   });
 });
 
+describe.if(process.platform === "linux")("Linux sign-in notifications", () => {
+  const message = 'SteadyTube can\'t read "Test\\folder".';
+  const body = `${message} To fix this, run: steadytube setup`;
+
+  function notify(notifySendExit: number | null, gdbusExit: number | null = 0) {
+    const dir = makeTempDir();
+    const calls = path.join(dir, "calls");
+    fs.writeFileSync(calls, "");
+    function stub(name: string, exitCode: number) {
+      const script = `#!/bin/sh\nprintf '%s\\n' ${name} "$@" >> "$CALLS"\nexit ${exitCode}\n`;
+      fs.writeFileSync(path.join(dir, name), script, { mode: 0o755 });
+    }
+    if (notifySendExit !== null) stub("notify-send", notifySendExit);
+    if (gdbusExit !== null) stub("gdbus", gdbusExit);
+
+    const child = Bun.spawnSync([process.execPath, "-e", `
+      import { showAlert } from "./src/setup/alert-window.ts";
+      await showAlert(${JSON.stringify(message)}, {});
+    `], { cwd: path.join(import.meta.dir, ".."), env: { PATH: dir, CALLS: calls } });
+    const output = fs.readFileSync(calls, "utf8").trimEnd();
+    return { success: child.success, calls: output ? output.split("\n") : [] };
+  }
+
+  test("uses the session bus when notify-send is missing", () => {
+    expect(notify(null)).toEqual({
+      success: true,
+      calls: [
+        "gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+        "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.Notify",
+        "--", '"SteadyTube"', "uint32 0", '""', '"SteadyTube"', JSON.stringify(body), "@as []", "@a{sv} {}", "int32 -1",
+      ],
+    });
+  });
+
+  test("never sends a second notification after running notify-send", () => {
+    const calls = ["notify-send", "SteadyTube", body];
+    expect(notify(0)).toEqual({ success: true, calls });
+    expect(notify(1)).toEqual({ success: false, calls });
+  });
+
+  test("reports a failed session bus call so a restart can retry", () => {
+    const result = notify(null, 1);
+    expect(result.calls[0]).toBe("gdbus");
+    expect(result.success).toBe(false);
+  });
+
+  test("reports failure when neither notification command is installed", () => {
+    expect(notify(null, null)).toEqual({ success: false, calls: [] });
+  });
+});
+
 describe("yt-dlp runs that use the login", () => {
   function makeRunner(body: string, observed: Array<[string, boolean]>) {
     const dir = makeTempDir();
