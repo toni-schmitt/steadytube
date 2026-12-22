@@ -133,9 +133,9 @@ Pick Firefox or a browser based on it, such as LibreWolf or Zen. If you have non
 
 SteadyTube checks the login whenever it starts, by requesting one public video with it. If YouTube has signed you out or the login can't be read, a window tells you, and its **Fix now** button opens the setup again. On Linux you get a desktop notification instead.
 
-- *(Recommended)* While that window is open, visit [myactivity.google.com/product/youtube](https://myactivity.google.com/product/youtube) and turn **YouTube History → OFF**. *(SteadyTube also always passes `--no-mark-watched`.)*
+- *(Recommended)* While the browser is open for the sign-in, visit [myactivity.google.com/product/youtube](https://myactivity.google.com/product/youtube) and turn **YouTube History → OFF**. *(SteadyTube also always passes `--no-mark-watched`.)*
 - Chrome, Brave and Edge don't work here because they encrypt their cookies. On macOS, the key for that also unlocks your everyday profile. Safari can't open a profile from another folder.
-- To use a profile you already have, set `playback.authFallback.firefoxProfile` in `~/.config/steadytube/config.json` to the full path of its folder. On macOS, that folder can't be in `~/Library/Application Support`, because macOS keeps background services out of other apps' folders there. A plain profile name such as `"yt-fallback"` fails for the same reason.
+- To use a profile you already have, open `~/.config/steadytube/config.json`, set `playback.authFallback.enabled` to `true` and `playback.authFallback.firefoxProfile` to the full path of its folder. On macOS, that folder can't be in `~/Library/Application Support`, because macOS keeps background services out of other apps' folders there. A plain profile name such as `"yt-fallback"` fails for the same reason.
 
 </details>
 
