@@ -56,3 +56,21 @@ test("an already expired refresh evicts the superseded metadata", async () => {
   expect(replacement.expiresAt).toBe(start);
   expect(resolver.getCached(videoId)).toBeUndefined();
 });
+
+test("the cache drops a remote target at its URL expiry even with a longer metadata TTL", async () => {
+  const source = makeFakeVideoSource();
+  source.state.videoExpireSec = start / 1000 + 30;
+  const resolver = startResolver(1800, source);
+  const record = await resolver.resolveVideo(videoId, origin);
+  const target = record.targetsByFid.get("137");
+  if (target?.kind !== "remote") throw new Error("Expected a remote video target");
+
+  // markTargetStale checks cache ownership without applying the early refresh margin.
+  setSystemTime(start + 29_999);
+  resolver.markTargetStale(videoId, "137", target);
+  expect(target.stale).toBe(true);
+  target.stale = false;
+  setSystemTime(start + 30_000);
+  resolver.markTargetStale(videoId, "137", target);
+  expect(target.stale).toBe(false);
+});
