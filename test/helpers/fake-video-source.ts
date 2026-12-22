@@ -4,6 +4,7 @@ import type { ProgressiveDownloadHandle, YtDlpRunner, YtDlpVideoInfo } from "../
 import { makeMp4StreamBytes, makeWebmStreamBytes } from "./media-bytes.ts";
 
 export interface FakeVideoSourceState {
+  videoExpireSec: number;
   /** The Range header of every upstream request, null where none was sent. */
   seenUpstreamRanges: Array<string | null>;
   /** When true, every upstream request gets 403, so playback falls through to a Tier 3 download. */
@@ -19,6 +20,7 @@ export interface FakeVideoSourceState {
 // progressive download never delivers a byte; it only ends when it is cancelled.
 export function makeFakeVideoSource() {
   const state: FakeVideoSourceState = {
+    videoExpireSec: 1_999_999_999,
     seenUpstreamRanges: [],
     failUpstream: false,
     startupCancelCalled: false,
@@ -46,7 +48,7 @@ export function makeFakeVideoSource() {
             fps: 30,
             tbr: 2000,
             filesize: mp4Bytes.byteLength,
-            url: `https://rr1---sn-test.googlevideo.com/videoplayback?itag=137&dur=120&expire=1999999999&clen=${mp4Bytes.byteLength}`,
+            url: `https://rr1---sn-test.googlevideo.com/videoplayback?itag=137&dur=120&expire=${state.videoExpireSec}&clen=${mp4Bytes.byteLength}`,
           },
           {
             format_id: "251",
