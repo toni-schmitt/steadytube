@@ -639,6 +639,7 @@ describe("cold Tier 3 downloads", () => {
     ["unavailable", 404],
     ["timeout", 200],
     ["rate_limited", 200],
+    ["members_only", 200],
   ])("after a missing signed-in listing, an anonymous %s lookup error yields %i", async (kind, status) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cold-lookup-"));
     const calls: string[] = [];
@@ -652,7 +653,10 @@ describe("cold Tier 3 downloads", () => {
           if (useAuth) throw new YtDlpError("Invalid JSON", "unknown", "", 0);
           throw new YtDlpError("Lookup failed", kind, "", 1);
         },
-        async downloadFormat(_id, selector, outPath) {
+        async downloadFormat(_id, selector, outPath, { useAuth }) {
+          if (kind === "members_only" && !useAuth) {
+            throw new YtDlpError("Join this channel to watch", "members_only", "", 1);
+          }
           calls.push(selector.split("[")[0]!);
           fs.writeFileSync(outPath, makeGlobalSidxMp4Bytes(200));
           return outPath;
