@@ -611,6 +611,7 @@ describe("cold Tier 3 downloads", () => {
                   is_unlisted: true,
                 },
                 primary_info: { published: { text: "Jan 2, 2024" } },
+                secondary_info: { owner: { author: { id: "UC1234567890123456789012", is_verified: true } } },
                 watch_next_feed: [],
               };
             },
@@ -640,6 +641,7 @@ describe("cold Tier 3 downloads", () => {
         description: "InnerTube description",
         author: "InnerTube Channel",
         authorId: "UC1234567890123456789012",
+        authorVerified: true,
         viewCount: 1234,
         likeCount: 56,
         isListed: false,

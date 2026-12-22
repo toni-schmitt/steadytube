@@ -33,6 +33,7 @@ export interface InnertubeMetaHints {
   description?: string;
   author?: string;
   authorId?: string;
+  verifiedAuthorId?: string;
   viewCount?: number;
   likeCount?: number;
   published?: number;
@@ -380,8 +381,12 @@ function applyMetadataAndRecommendedVideos(
 ): void {
   const secondary = (info as any).secondary_info;
   const owner = secondary?.owner;
-  if (owner?.author?.thumbnails) {
-    hints.authorThumbnails = normalizeAuthorThumbnails(owner.author.thumbnails, origin);
+  const author = owner?.author;
+  if (author?.is_verified === true || author?.is_verified_artist === true) {
+    hints.verifiedAuthorId = author.id;
+  }
+  if (author?.thumbnails) {
+    hints.authorThumbnails = normalizeAuthorThumbnails(author.thumbnails, origin);
   }
   if (owner?.subscriber_count) {
     hints.subCountText = textOf(owner.subscriber_count).replace(/\s*subscribers?$/i, "").trim();

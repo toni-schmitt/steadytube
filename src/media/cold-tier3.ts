@@ -608,6 +608,7 @@ export async function buildResolvedFromEphemeralBuffer(
           durationSec: resolvedDurationSec,
           author: ytInfo?.channel || ytInfo?.uploader || hints.author || "",
           authorId: ytInfo?.channel_id || hints.authorId || "",
+          ytDlpVerifiedChannelId: ytInfo?.channel_is_verified === true ? ytInfo.channel_id : undefined,
           viewCount: Number(ytInfo?.view_count) || hints.viewCount || 0,
           likeCount: Number(ytInfo?.like_count) || hints.likeCount || 0,
           published: ytInfo

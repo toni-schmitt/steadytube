@@ -310,6 +310,7 @@ export async function buildResolvedFromYtDlp(
     durationSec,
     author: ytInfo.channel || ytInfo.uploader || "",
     authorId: ytInfo.channel_id || "",
+    ytDlpVerifiedChannelId: ytInfo.channel_is_verified === true ? ytInfo.channel_id : undefined,
     viewCount: Number(ytInfo.view_count) || 0,
     likeCount: Number(ytInfo.like_count) || 0,
     published: parseUploadDateToUnixSec(ytInfo.upload_date, ytInfo.timestamp),

@@ -59,6 +59,7 @@ export function assembleInvidiousVideoPayload(input: {
   durationSec: number;
   author: string;
   authorId: string;
+  ytDlpVerifiedChannelId?: string;
   viewCount: number;
   likeCount: number;
   published: number;
@@ -99,7 +100,9 @@ export function assembleInvidiousVideoPayload(input: {
     author: input.author,
     authorId: input.authorId,
     authorUrl: input.authorId ? `/channel/${input.authorId}` : "",
-    authorVerified: false,
+    authorVerified:
+      Boolean(input.authorId) &&
+      (input.authorId === input.hints.verifiedAuthorId || input.authorId === input.ytDlpVerifiedChannelId),
     authorThumbnails,
     subCountText: input.subCountText,
     lengthSeconds: input.durationSec,
