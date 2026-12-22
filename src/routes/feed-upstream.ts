@@ -25,7 +25,7 @@ type FeedAttemptOutcome =
       attemptElapsedMs: number;
     }
   | {
-      kind: "error";
+      kind: "error" | "invalid-response";
       error: unknown;
       attemptElapsedMs: number;
     };
@@ -36,6 +36,18 @@ interface FeedFetch {
   id: string;
   upstreamUrl: string;
   sharedSignal: AbortSignal;
+}
+
+function isHtmlPage(body: string): boolean {
+  // Feeds can be mislabeled as text/html and entries can contain HTML. Check only the document opening.
+  let start = body.trimStart();
+  while (start.startsWith("<!--") || start.startsWith("<?")) {
+    const marker = start.startsWith("<!--") ? "-->" : "?>";
+    const end = start.indexOf(marker);
+    if (end === -1) return false;
+    start = start.slice(end + marker.length).trimStart();
+  }
+  return /^<(?:!doctype\s+html|html|head|meta|title|style|script|body|h[1-6]|div|p)(?:[\s/>]|$)/i.test(start);
 }
 
 function finishOutcome(outcome: FeedAttemptOutcome, sharedSignal: AbortSignal) {
@@ -303,11 +315,19 @@ export class FeedUpstream {
       }
 
       const bodyBytes = await readBoundedResponseBytes(res, MAX_FEED_BODY_BYTES);
+      const body = new TextDecoder("utf-8").decode(bodyBytes);
+      if (status === 200 && isHtmlPage(body)) {
+        return {
+          kind: "invalid-response",
+          error: new Error("Upstream returned HTML instead of a feed"),
+          attemptElapsedMs: Date.now() - attemptStartedAt,
+        };
+      }
       return {
         kind: "response",
         status,
         contentType,
-        body: new TextDecoder("utf-8").decode(bodyBytes),
+        body,
         attemptElapsedMs: Date.now() - attemptStartedAt,
       };
     } catch (err) {
@@ -336,10 +356,10 @@ export class FeedUpstream {
     await sleepWithAbort(this.feedRetryBackoffMs, sharedSignal);
     // A transport error/timeout in ipv4Fetch already rotated the sticky IPv4 A -> B, so
     // keep alternateIpv4 false to dial B rather than wrapping back to A on two-IP hosts.
-    // An HTTP 5xx did not rotate the sticky IP, so request alternateIpv4: true there.
+    // Neither an HTTP 5xx nor an HTML error page rotated the sticky IP.
     const r1 = await this.runAttempt(feedFetch, ctrl1, {
       freshConnection: true,
-      alternateIpv4: r0.kind === "response",
+      alternateIpv4: r0.kind !== "error",
     });
     return finishOutcome(pickBestOutcome(r0, r1), sharedSignal);
   }
