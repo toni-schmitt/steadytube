@@ -538,6 +538,7 @@ describe("LockupView playlist authors", () => {
       lockup("PLAYLIST", [part("プレイリスト", channel.authorId)], [part("再生リストの全体を見る", "VLPLcollection")]),
     ],
     ["a podcast action", lockup("PODCAST", [part("View full podcast", "VLPLcollection")])],
+    ["a podcast update", lockup("PODCAST", [part("Heute aktualisiert")], [part("Podcast aufrufen", "VLPLcollection")])],
     ["an episode preview", lockup("SHOW", [part("First episode")], [part("View full playlist", "VLPLcollection")])],
   ])("uses the channel when the card starts with %s", (_, card) => {
     expect(mapYoutubeiPlaylistCard(card, origin, channel)).toMatchObject({
@@ -551,7 +552,11 @@ describe("LockupView playlist authors", () => {
   });
 
   test("keeps a linked creator ahead of a type label pointing at the same channel", () => {
-    const card = lockup("PLAYLIST", [part("Creator", creatorId), part("Playlist", creatorId)]);
+    const card = lockup(
+      "PLAYLIST",
+      [part("Creator", creatorId), part("Playlist", creatorId)],
+      [part("View full playlist", "VLPLcollection")],
+    );
     expect(mapYoutubeiPlaylistCard(card, origin, channel)).toMatchObject({
       author: "Creator", authorId: creatorId, authorUrl: `/channel/${creatorId}`,
     });

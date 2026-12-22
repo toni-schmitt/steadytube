@@ -31,12 +31,14 @@ function lockupPlaylistAuthor(node: Record<string, any>, channel?: PlaylistAutho
     if (author) return { author, authorId };
   }
 
-  // A channel's SHOW card can put an episode title above the playlist action.
-  const isEpisodePreview = channel && node.content_type === "SHOW" &&
-    extractBrowseId(rows?.[1]?.metadata_parts?.[0]?.text).startsWith("VL");
+  // On channel tabs, plain text above a playlist action can be an update or episode title.
+  const hasPlaylistAction = channel && Array.isArray(rows) && rows.slice(1).some((row) =>
+    Array.isArray(row?.metadata_parts) &&
+    row.metadata_parts.some((part: any) => extractBrowseId(part?.text).startsWith("VL")),
+  );
   const text = parts[0]?.text;
   const author = firstDisplayText(text);
-  if (author && !extractBrowseId(text) && !text?.endpoint && !isEpisodePreview) {
+  if (author && !extractBrowseId(text) && !text?.endpoint && !hasPlaylistAction) {
     return { author, authorId: avatarId || (author === channel?.author ? channel.authorId : "") };
   }
   return channel || { author: "", authorId: avatarId || "" };
