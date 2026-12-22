@@ -141,7 +141,6 @@ export async function buildResolvedFromEphemeralBuffer(
     }
 
     const durationSec = Math.max(1, Math.round(ytInfo?.duration || 60));
-    const expireSec = Math.floor(Date.now() / 1000) + deps.config.playback.ephemeralBuffer.ttlSeconds;
 
     const maxCacheBytes = deps.config.playback.ephemeralBuffer.maxCacheBytes;
     const { video: matchedVideoFmt, audio: matchedAudioFmt } = selectColdTier3Formats(
@@ -470,6 +469,13 @@ export async function buildResolvedFromEphemeralBuffer(
           ),
         );
 
+        // Cleanup ages files by last access. A reused track or the first download
+        // can already be due for cleanup by the time the pair is ready.
+        const resolvedAt = Date.now();
+        videoEntry.lastAccessedAt = resolvedAt;
+        audioEntry.lastAccessedAt = resolvedAt;
+        const expiresAt = resolvedAt + deps.config.playback.ephemeralBuffer.ttlSeconds * 1000;
+        const expireSec = Math.floor(expiresAt / 1000);
         const recordGen = deps.nextRecordGen();
         const targetsByFid = new Map<string, StreamTarget>();
         const adaptiveFormats: AdaptiveFormatOutput[] = [];
@@ -631,8 +637,8 @@ export async function buildResolvedFromEphemeralBuffer(
           origin,
           tier: 3,
           resolvedBy: "ephemeral",
-          resolvedAt: Date.now(),
-          expiresAt: expireSec * 1000,
+          resolvedAt,
+          expiresAt,
           recordGen,
           payload,
           adaptiveFormats,
