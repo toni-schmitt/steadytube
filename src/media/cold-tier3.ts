@@ -111,7 +111,9 @@ function isTerminalAccessError(err: unknown, useAuth: boolean, authEnabled: bool
   if (!(err instanceof YtDlpError)) return false;
   // An anonymous membership check says nothing about a configured account.
   if (err.kind === "members_only") return useAuth || !authEnabled;
-  return err.kind === "unavailable" || (useAuth && err.kind === "auth_required");
+  // As in the resolver, a sign-in prompt is final only if the request already used the account.
+  if (err.kind === "auth_required") return useAuth;
+  return err.kind === "unavailable";
 }
 
 export async function buildResolvedFromEphemeralBuffer(

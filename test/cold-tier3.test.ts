@@ -670,7 +670,10 @@ describe("cold Tier 3 downloads", () => {
     }
   });
 
-  test("a cold Tier 3 record built without yt-dlp metadata takes its title, author and counts from InnerTube", async () => {
+  test.each<[string, Error]>([
+    ["a missing listing", new Error("Sign in to confirm you're not a bot")],
+    ["an anonymous sign-in prompt", createYtDlpExitError("ERROR: Sign in to confirm your identity", 1, "failed")],
+  ])("cold Tier 3 uses InnerTube metadata after %s", async (_reason, lookupError) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-cold-hints-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
@@ -705,7 +708,7 @@ describe("cold Tier 3 downloads", () => {
         innertube,
         ytDlp: {
           async extractVideoInfo() {
-            throw new Error("Sign in to confirm you're not a bot");
+            throw lookupError;
           },
           async downloadFormat(_id, sel, outPath) {
             fs.writeFileSync(outPath, sel.startsWith("bestvideo") ? vid : aud);
