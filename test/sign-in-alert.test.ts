@@ -75,6 +75,51 @@ describe("sign-in alert", () => {
   });
 });
 
+describe.if(process.platform === "linux")("Linux sign-in notifications", () => {
+  const body = "YouTube can't sign in. To fix this, run: steadytube setup";
+
+  function notify(notifySendExit: number | null, gdbusExit = 0) {
+    const dir = makeTempDir();
+    const calls = path.join(dir, "calls");
+    fs.writeFileSync(calls, "");
+    function stub(name: string, exitCode: number) {
+      const script = `#!/bin/sh\nprintf '%s\\n' ${name} "$@" >> "$CALLS"\nexit ${exitCode}\n`;
+      fs.writeFileSync(path.join(dir, name), script, { mode: 0o755 });
+    }
+    if (notifySendExit !== null) stub("notify-send", notifySendExit);
+    stub("gdbus", gdbusExit);
+
+    const child = Bun.spawnSync([process.execPath, "-e", `
+      import { showAlert } from "./src/setup/alert-window.ts";
+      await showAlert("YouTube can't sign in.", {});
+    `], { cwd: path.join(import.meta.dir, ".."), env: { PATH: dir, CALLS: calls } });
+    return { success: child.success, calls: fs.readFileSync(calls, "utf8").trimEnd().split("\n") };
+  }
+
+  test("uses the session bus when notify-send is missing", () => {
+    expect(notify(null)).toEqual({
+      success: true,
+      calls: [
+        "gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+        "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.Notify",
+        "--", "SteadyTube", "0", "", "SteadyTube", body, "[]", "{}", "-1",
+      ],
+    });
+  });
+
+  test("never sends a second notification after running notify-send", () => {
+    const calls = ["notify-send", "SteadyTube", body];
+    expect(notify(0)).toEqual({ success: true, calls });
+    expect(notify(1)).toEqual({ success: false, calls });
+  });
+
+  test("reports a failed session bus call so a restart can retry", () => {
+    const result = notify(null, 1);
+    expect(result.calls[0]).toBe("gdbus");
+    expect(result.success).toBe(false);
+  });
+});
+
 describe("yt-dlp runs that use the login", () => {
   function makeRunner(body: string, observed: Array<[string, boolean]>) {
     const dir = makeTempDir();

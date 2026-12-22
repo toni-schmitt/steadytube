@@ -25,10 +25,24 @@ async function run(command: string[]): Promise<string> {
   return output;
 }
 
+function notificationCommand(body: string): string[] {
+  if (process.platform !== "linux" || Bun.which("notify-send")) return ["notify-send", "SteadyTube", body];
+
+  // Some desktops ship gdbus without notify-send. Ask the same notification service directly.
+  return [
+    "gdbus", "call", "--session",
+    "--dest", "org.freedesktop.Notifications",
+    "--object-path", "/org/freedesktop/Notifications",
+    "--method", "org.freedesktop.Notifications.Notify",
+    // App name, replacement ID, icon, summary, body, actions, hints and the desktop's default timeout.
+    "--", "SteadyTube", "0", "", "SteadyTube", body, "[]", "{}", "-1",
+  ];
+}
+
 /** Tell the user about a problem that the setup fixes. Resolves once they have seen it. */
 export async function showAlert(message: string, config: AppConfig): Promise<void> {
   if (process.platform !== "darwin") {
-    await run(["notify-send", "SteadyTube", `${message} To fix this, run: steadytube setup`]);
+    await run(notificationCommand(`${message} To fix this, run: steadytube setup`));
     return;
   }
 
