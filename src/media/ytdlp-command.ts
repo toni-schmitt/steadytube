@@ -78,6 +78,7 @@ export interface YtDlpVideoInfo {
   uploader?: string;
   channel?: string;
   channel_id?: string;
+  channel_is_verified?: boolean;
   channel_follower_count?: number;
   view_count?: number;
   like_count?: number;

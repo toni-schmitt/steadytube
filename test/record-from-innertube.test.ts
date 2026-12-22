@@ -58,6 +58,19 @@ const MUXED_18 = {
 };
 
 describe("tryFastInnertubeDirect", () => {
+  test.each([
+    ["UC1234567890123456789012", true],
+    ["UC2222222222222222222222", false],
+  ])("applies the watch owner's verification only to the matching player channel %s", async (channelId, verified) => {
+    const authorId = "UC1234567890123456789012";
+    const hints = makeEmptyHints({ authorId, verifiedAuthorId: authorId });
+    const deps = makeDeps({ adaptive_formats: [VIDEO_137, AUDIO_140] }, { basic_info: { channel_id: channelId } });
+
+    const record = await tryFastInnertubeDirect(VIDEO_ID, "http://127.0.0.1:8787", Promise.resolve(hints), deps);
+
+    expect(record!.payload).toMatchObject({ authorId: channelId, authorVerified: verified });
+  });
+
   test("registers the muxed streams and lowers the record expiry to their URL expiry", async () => {
     const deps = makeDeps({ adaptive_formats: [VIDEO_137, AUDIO_140], formats: [MUXED_18] });
 
