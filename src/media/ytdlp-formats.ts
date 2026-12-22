@@ -399,6 +399,25 @@ export function findMatchingYtDlpFormatId(
   return null;
 }
 
+function rankColdAudio(format: YtDlpFormat) {
+  const meta = resolveAudioTrackMeta({
+    language: format.language,
+    languagePreference: format.language_preference,
+    formatId: format.format_id,
+    formatNote: format.format_note,
+    xtags: extractUrlMeta(format.url, 0).xtags,
+    isDrc: isYtDlpFormatDrc(format),
+  });
+  return {
+    format,
+    // The buffer keeps just one track, so choose the voice before comparing encodings.
+    priority: meta.isOriginal ? 2 : meta.isSourceDefault ? 1 : 0,
+    isDrc: meta.isDrc,
+    isAac: /^mp4a/i.test(format.acodec || ""),
+    bitrate: format.abr || format.tbr || 0,
+  };
+}
+
 /**
  * Deterministically select the best MP4 video (`<= maxHeight`, preferring H.264/avc1)
  * and M4A/MP4 audio tracks for cold Tier 3 buffering so the downloaded `format_id`
@@ -434,19 +453,16 @@ export function selectColdTier3Formats(
       (f.ext === "m4a" || f.ext === "mp4") &&
       Boolean(f.acodec && f.acodec !== "none") &&
       (!f.vcodec || f.vcodec === "none"),
-  );
+  ).map(rankColdAudio);
   audioCandidates.sort((a, b) => {
-    const aNonDrc = isYtDlpFormatDrc(a) ? 0 : 1;
-    const bNonDrc = isYtDlpFormatDrc(b) ? 0 : 1;
-    if (bNonDrc !== aNonDrc) return bNonDrc - aNonDrc;
-    const aAac = /^mp4a/i.test(a.acodec || "") ? 1 : 0;
-    const bAac = /^mp4a/i.test(b.acodec || "") ? 1 : 0;
-    if (bAac !== aAac) return bAac - aAac;
-    return (b.abr || b.tbr || 0) - (a.abr || a.tbr || 0);
+    if (a.priority !== b.priority) return b.priority - a.priority;
+    if (a.isDrc !== b.isDrc) return a.isDrc ? 1 : -1;
+    if (a.isAac !== b.isAac) return a.isAac ? -1 : 1;
+    return b.bitrate - a.bitrate;
   });
 
   return {
     video: videoCandidates[0] ?? null,
-    audio: audioCandidates[0] ?? null,
+    audio: audioCandidates[0]?.format ?? null,
   };
 }

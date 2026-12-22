@@ -35,6 +35,96 @@ describe("cold Tier 3 downloads", () => {
     expect(selected.audio?.format_id).toBe("140");
   });
 
+  test("the buffer keeps the original audio when a dub has a 0.001 kbps higher bitrate", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cold-audio-"));
+    const bytes = makeGlobalSidxMp4Bytes(200);
+    const audio = coldAudioFormat(bytes.length);
+    const downloads: string[] = [];
+    const app = createApp(makeTestConfig(dir, { authEnabled: false }), {
+      logger: noopLogger,
+      innertube: makeMockInnertube(),
+      ytDlp: {
+        async extractVideoInfo(id) {
+          return {
+            id,
+            formats: [
+              coldVideoFormat(bytes.length),
+              {
+                ...audio, format_id: "140-0", abr: 129.479, language: "ia", language_preference: -1,
+                url: audio.url + "&xtags=acont%3Ddubbed%3Alang%3Dia",
+              },
+              {
+                ...audio, format_id: "140-1", abr: 129.478, language: "en", language_preference: 10,
+                url: audio.url + "&xtags=acont%3Doriginal%3Alang%3Den",
+              },
+            ],
+          };
+        },
+        async downloadFormat(_id, selector, outPath) {
+          downloads.push(selector);
+          fs.writeFileSync(outPath, bytes);
+          return outPath;
+        },
+      },
+    });
+    try {
+      const rec = await app.resolver.resolveVideo("multiLang01", "http://127.0.0.1:8787", { minTier: 3 });
+      const mpd = await (await app.fetch(new Request(String(rec.payload.dashUrl)))).text();
+      expect(downloads).toEqual(["137", "140-1"]);
+      const tracks = rec.adaptiveFormats.filter((f) => f.type.startsWith("audio/"));
+      expect(tracks.map((f) => f.language)).toEqual(["en"]);
+      const params = new URL(tracks[0]!.url).searchParams;
+      expect(params.get("fid")).toBe("tier3-a-140-1");
+      expect(params.get("xtags")).toBe("acont=original:lang=en");
+      expect(mpd).toContain('lang="en"');
+      expect(mpd).toContain('value="main"');
+      expect(mpd).not.toContain('value="dub"');
+    } finally {
+      app.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("cold audio prefers the original to a default dub, then the default to unmarked audio", () => {
+    const plain = { ...coldAudioFormat(200), abr: 160 };
+    const dub = { ...plain, format_id: "140-en", abr: 128, format_note: "English dubbed (default)" };
+    const original = { ...plain, format_id: "140-fr", language: "fr", language_preference: 10, abr: 96 };
+    expect(selectColdTier3Formats([plain, dub, original], 1080).audio).toBe(original);
+    expect(selectColdTier3Formats([original, dub, plain], 1080).audio).toBe(original);
+    expect(selectColdTier3Formats([plain, dub], 1080).audio).toBe(dub);
+  });
+
+  test("cold audio breaks bitrate ties by URL tags and keeps the best standard original", () => {
+    const audio = coldAudioFormat(200);
+    const dub = { ...audio, format_id: "140-0", url: audio.url + "&xtags=acont%3Ddubbed-auto%3Alang%3Den" };
+    const original = { ...audio, format_id: "140-1", url: audio.url + "&xtags=acont%3Doriginal%3Alang%3Dja" };
+    expect(selectColdTier3Formats([dub, original], 1080).audio).toBe(original);
+    const variants = [
+      { ...original, format_id: "139", abr: 48 },
+      { ...original, format_id: "140-drc", abr: 140 },
+      { ...original, format_id: "140-vb", abr: 150 },
+      { ...original, format_id: "140-desc", language: "ja-desc", abr: 160 },
+    ];
+    expect(selectColdTier3Formats([...variants, original], 1080).audio).toBe(original);
+  });
+
+  test("without a preferred track cold audio keeps the codec, bitrate and input order tie-breaks", () => {
+    const audio = coldAudioFormat(200);
+    const other = { ...audio, format_id: "141", acodec: "ac-3", abr: 192 };
+    const low = { ...audio, format_id: "139", abr: 48 };
+    const tied = { ...audio, format_id: "140-1", abr: null, tbr: 128 };
+    expect(selectColdTier3Formats([other, low, tied, audio], 1080).audio).toBe(tied);
+    expect(selectColdTier3Formats([], 1080).audio).toBeNull();
+  });
+
+  test("a URL-only DRC variant is a fallback when no standard track is available", () => {
+    const audio = coldAudioFormat(200);
+    const drc = { ...audio, format_id: "140-0", url: audio.url + "&xtags=drc%3D1", abr: 160 };
+    const other = { ...audio, format_id: "141", acodec: "ac-3", abr: 192 };
+    expect(selectColdTier3Formats([drc, other], 1080).audio).toBe(other);
+    expect(selectColdTier3Formats([drc], 1080).audio).toBe(drc);
+  });
+
   test("cold Tier 3 downloads use the same auth mode as the yt-dlp lookup, and the video URL carries an h: revision", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-cold-auth-"));
     let appM8: ReturnType<typeof createApp> | undefined;
