@@ -107,13 +107,14 @@ interface ColdTrack {
   downloaded: boolean;
 }
 
-function isTerminalAccessError(err: unknown, useAuth: boolean, authEnabled: boolean): boolean {
+function isTerminalLookupError(err: unknown, useAuth: boolean, authEnabled: boolean): boolean {
   if (!(err instanceof YtDlpError)) return false;
   // An anonymous membership check says nothing about a configured account.
   if (err.kind === "members_only") return useAuth || !authEnabled;
   // As in the resolver, a sign-in prompt is final only if the request already used the account.
   if (err.kind === "auth_required") return useAuth;
-  return err.kind === "unavailable";
+  // yt-dlp also prefixes its temporary session limit with "Video unavailable".
+  return err.kind === "unavailable" && !err.message.includes("This content isn't available, try again later");
 }
 
 export async function buildResolvedFromEphemeralBuffer(
@@ -142,7 +143,7 @@ export async function buildResolvedFromEphemeralBuffer(
       } catch (err) {
         // A generic selector can recover a missing listing, but a failed download
         // would mask a definitive 403 or 404 from the lookup.
-        if (isTerminalAccessError(err, useAuth, authEnabled)) throw err;
+        if (isTerminalLookupError(err, useAuth, authEnabled)) throw err;
       }
     }
 
@@ -700,13 +701,16 @@ export async function downloadWithAuthFallback(
     return { usedAuth: firstAuth };
   } catch (err) {
     const isBudgetErr = err instanceof BudgetExceededError;
-    const authEnabled = deps.config.playback.authFallback.enabled;
+    const isNonRetryableYtDlpErr =
+      err instanceof YtDlpError &&
+      (err.kind === "unavailable" ||
+        (firstAuth && (err.kind === "members_only" || err.kind === "auth_required")));
     const secondAuth = !firstAuth;
     const canFallback =
       !deps.diskWork.isStopped() &&
       !isBudgetErr &&
-      !isTerminalAccessError(err, firstAuth, authEnabled) &&
-      (!secondAuth || authEnabled);
+      !isNonRetryableYtDlpErr &&
+      (!secondAuth || deps.config.playback.authFallback.enabled);
     if (canFallback) {
       await deps.ytDlp.downloadFormat(videoId, selector, outputPath, {
         useAuth: secondAuth,

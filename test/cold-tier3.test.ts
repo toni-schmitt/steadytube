@@ -673,6 +673,15 @@ describe("cold Tier 3 downloads", () => {
   test.each<[string, Error]>([
     ["a missing listing", new Error("Sign in to confirm you're not a bot")],
     ["an anonymous sign-in prompt", createYtDlpExitError("ERROR: Sign in to confirm your identity", 1, "failed")],
+    [
+      "a temporary session limit",
+      createYtDlpExitError(
+        "ERROR: [youtube] abc123XYZ99: Video unavailable. This content isn't available, try again later. " +
+          "The current session has been rate-limited by YouTube for up to an hour.",
+        1,
+        "failed",
+      ),
+    ],
   ])("cold Tier 3 uses InnerTube metadata after %s", async (_reason, lookupError) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "steadytube-cold-hints-"));
     let app: ReturnType<typeof createApp> | undefined;
