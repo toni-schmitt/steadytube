@@ -383,9 +383,9 @@ export class VideoResolver {
 
   private storePrimaryRecord(videoId: string, record: ResolvedVideoRecord, startSeq: number): void {
     record.startedSeq = Math.max(record.startedSeq ?? 0, startSeq);
-    const ttlMs = Math.max(
-      60_000,
-      Math.min(this.config.playback.videoCacheTtlSec * 1000, record.expiresAt - Date.now()),
+    const ttlMs = Math.min(
+      this.config.playback.videoCacheTtlSec * 1000,
+      record.expiresAt - Date.now(),
     );
     this.cache.set(videoId, record, ttlMs);
   }
