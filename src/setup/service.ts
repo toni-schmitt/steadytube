@@ -1,4 +1,4 @@
-import type { AppConfig } from "../config.ts";
+import { type AppConfig, resolveBinary } from "../config.ts";
 
 const LAUNCH_AGENT_LABEL = "dev.steadytube"; // scripts/install-launchagent.sh
 const SERVICE_START_TIMEOUT_MS = 10_000;
@@ -6,7 +6,7 @@ const SERVICE_START_TIMEOUT_MS = 10_000;
 /** Restart SteadyTube if Homebrew or scripts/install-launchagent.sh runs it. */
 export async function restartService(config: AppConfig): Promise<boolean> {
   const quiet = { stdout: "pipe", stderr: "ignore" } as const;
-  const brew = Bun.which("brew");
+  const brew = resolveBinary("brew");
   const info = brew ? Bun.spawnSync([brew, "services", "info", "steadytube", "--json"], quiet) : null;
   let restarted = false;
   if (brew && info?.success && JSON.parse(info.stdout.toString())[0]?.running === true) {
