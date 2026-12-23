@@ -321,9 +321,10 @@ export class VideoResolver {
     const maxTier = options.maxTier ?? 3;
     const requireDashPair = options.requireDashPair ?? false;
 
-    const cached = !options.forceRefresh && minTier === 1
+    const live = !options.forceRefresh && minTier === 1
       ? this.getCached(videoId)
       : undefined;
+    const cached = live && this.isMetadataFresh(live) ? live : undefined;
     const cachedUsable =
       Boolean(cached) &&
       !cached!.needsMetadataRefresh &&
@@ -386,12 +387,15 @@ export class VideoResolver {
     return rebindRecordOrigin(published, origin);
   }
 
+  private isMetadataFresh(record: ResolvedVideoRecord): boolean {
+    return Date.now() < record.resolvedAt + this.config.playback.videoCacheTtlSec * 1000;
+  }
+
   private storePrimaryRecord(videoId: string, record: ResolvedVideoRecord, startSeq: number): void {
     record.startedSeq = Math.max(record.startedSeq ?? 0, startSeq);
-    const ttlMs = Math.min(
-      this.config.playback.videoCacheTtlSec * 1000,
-      record.expiresAt - Date.now(),
-    );
+    // Kept until its stream URLs expire, not just for the metadata TTL: YouTube can re-encode a
+    // format during playback, and a player whose record was dropped then got a 410 and hung.
+    const ttlMs = record.expiresAt - Date.now();
     // The LRU ignores nonpositive TTLs, which would leave the superseded record in place.
     if (ttlMs <= 0) {
       this.cache.delete(videoId);
@@ -412,6 +416,7 @@ export class VideoResolver {
     const existingFresh =
       Boolean(existing) &&
       !existing!.needsMetadataRefresh &&
+      this.isMetadataFresh(existing!) &&
       hasTimeToStartPlayback(existing!);
 
     if (!existingFresh) {

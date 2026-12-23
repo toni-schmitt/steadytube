@@ -36,6 +36,34 @@ test.each([1, 59, 1800])("remote video metadata expires at the configured %i-sec
   expect((await resolver.resolveVideo(videoId, origin)).recordGen).not.toBe(first.recordGen);
 });
 
+test("a playing stream outlives the metadata TTL when YouTube has re-encoded its format", async () => {
+  const source = makeFakeVideoSource();
+  const { extractVideoInfo } = source.deps.ytDlp;
+  let reencoded = false;
+  source.deps.ytDlp.extractVideoInfo = async (...args) => {
+    const info = await extractVideoInfo(...args);
+    if (reencoded) {
+      for (const format of info.formats!) {
+        format.url = format.url!.replace(/clen=(\d+)/, (_, clen) => `clen=${Number(clen) + 1}`);
+      }
+    }
+    return info;
+  };
+  const resolver = startResolver(1800, source);
+  const first = await resolver.resolveVideo(videoId, origin);
+  const playingUrl = first.adaptiveFormats.find(format => format.itag === "137")!.url;
+
+  reencoded = true;
+  setSystemTime(start + 1800_000);
+  const response = await app!.fetch(new Request(playingUrl));
+  await response.body?.cancel();
+  expect(response.status).toBe(200);
+
+  const reopened = await resolver.resolveVideo(videoId, origin);
+  expect(reopened.recordGen).not.toBe(first.recordGen);
+  expect(resolver.getCached(videoId)?.recordGen).toBe(reopened.recordGen);
+});
+
 test("a longer metadata TTL still refreshes remote streams one minute before expiry", async () => {
   const resolver = startResolver(24 * 3600);
   const first = await resolver.resolveVideo(videoId, origin);
