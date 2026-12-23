@@ -31,6 +31,7 @@ async function startSignedInPlayback() {
   const extractVideoInfo = source.deps.ytDlp.extractVideoInfo;
   const youtube = {
     botCheck: true,
+    unavailable: "",
     signedInLists137: true,
     insteadOf137: (f: YtDlpFormat): YtDlpFormat[] =>
       [{ ...f, format_id: "136", url: f.url!.replace("itag=137", "itag=136") }],
@@ -38,6 +39,7 @@ async function startSignedInPlayback() {
   };
   source.deps.ytDlp.extractVideoInfo = async (id, opts) => {
     youtube.lookups.push(opts.useAuth ? "signed-in" : "anonymous");
+    if (youtube.unavailable) throw new YtDlpError(youtube.unavailable, "unavailable", "", 1);
     if (!opts.useAuth && youtube.botCheck) throw new YtDlpError("Sign in to confirm you're not a bot", "bot_check", "", 1);
     const info = await extractVideoInfo(id, opts);
     if (opts.useAuth && youtube.signedInLists137) return info;
@@ -116,6 +118,17 @@ test("a format that no source lists anymore gets 403, and retries do not ask You
   expect(res.headers.get("cache-control")).toBe("no-store");
   expect(await status(url)).toBe(403);
   expect(youtube.lookups).toEqual(["anonymous", "signed-in"]);
+});
+
+test.each([
+  [403, "a removed video", "Video unavailable. This video has been removed by the uploader"],
+  [404, "YouTube's temporary session limit", "Video unavailable. This content isn't available, try again later"],
+])("playback after a restart gets %i for %s", async (expected, _, unavailable) => {
+  const { url, status, restart, youtube } = await startSignedInPlayback();
+  youtube.unavailable = unavailable;
+  restart();
+
+  expect(await status(url)).toBe(expected);
 });
 
 test("a buffered file keeps playing after a record from another source replaces its own", async () => {

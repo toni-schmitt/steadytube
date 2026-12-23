@@ -63,14 +63,14 @@ test.each([false, true])('"This video is unavailable" returns 404 without fallba
 });
 
 describe.each([
-  ["video", "/api/v1/videos/resErr00001"],
-  ["dash", "/api/manifest/dash/id/resErr00001"],
-  ["videoplayback", "/videoplayback?v=resErr00001&fid=137&itag=137"],
-])("%s route resolution errors", (route, requestPath) => {
+  ["video", "/api/v1/videos/resErr00001", 404],
+  ["dash", "/api/manifest/dash/id/resErr00001", 404],
+  ["videoplayback", "/videoplayback?v=resErr00001&fid=137&itag=137", 403],
+])("%s route resolution errors", (route, requestPath, unavailableStatus) => {
   test.each<[YtDlpErrorKind | "plain Error", number, LogLine["level"], string]>([
     ["members_only", 403, "warn", "Video requires channel membership or purchase"],
     ["auth_required", 403, "warn", "Video requires authentication"],
-    ["unavailable", 404, "warn", "Video unavailable"],
+    ["unavailable", unavailableStatus, "warn", "Video unavailable"],
     ["age_restricted", 500, "error", "Video resolution failed across all tiers"],
     ["plain Error", 500, "error", "Video resolution failed across all tiers"],
   ])("%s answers %i and logs one %s line", async (kind, status, level, msg) => {

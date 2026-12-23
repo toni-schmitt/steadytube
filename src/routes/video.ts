@@ -3,7 +3,7 @@ import { noopLogger } from "../logger.ts";
 import { buildStaticDashMpdXml } from "../innertube/mappers.ts";
 import type { CaptionTrackRef } from "../media/stream-target.ts";
 import { hasCompleteDashPair, type VideoResolver } from "../media/video-resolver.ts";
-import { VALID_VIDEO_ID_RE, YtDlpError, type YtDlpErrorKind } from "../media/ytdlp.ts";
+import { isVideoGone, VALID_VIDEO_ID_RE, YtDlpError, type YtDlpErrorKind } from "../media/ytdlp.ts";
 import { ipv4Fetch, readBoundedResponseBytes, type FetchLike } from "../net/ipv4-fetch.ts";
 
 const ALLOWED_CAPTION_HOST = /^(?:www\.)?youtube\.com$/i;
@@ -44,9 +44,11 @@ export function handleResolutionError(
       error: message,
     });
   }
+  // During playback, FreeTube stops only on 403 and 429; on a 404 it would retry without end.
+  const status = route === "videoplayback" && isVideoGone(err) ? 403 : expected?.status ?? 500;
   return Response.json(
     { error: message },
-    { status: expected?.status ?? 500, headers: { "Cache-Control": "no-store" } },
+    { status, headers: { "Cache-Control": "no-store" } },
   );
 }
 

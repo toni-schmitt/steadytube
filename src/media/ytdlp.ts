@@ -44,6 +44,7 @@ export {
   classifyYtDlpError,
   IdleCancelledError,
   isMembersOnlyOrPaywalledMessage,
+  isVideoGone,
   LayoutMismatchError,
   resolveFirefoxProfileFromIni,
   SizeMismatchError,
