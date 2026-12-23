@@ -200,9 +200,9 @@ test("a short body reports a single warning with upstream bytes and the wait aft
 
 test("a stale representation and a range refused locally identify the cause without exposing tokens", async () => {
   const { get, lines } = fixture(async () => { throw new Error("unexpected upstream call"); });
-  expect((await get("bytes=-3", undefined, new URL(url + "&rev=SECRET"))).status).toBe(410);
+  expect((await get("bytes=-3", undefined, new URL(url + "&rev=SECRET"))).status).toBe(403);
   expect((await get("bytes=100-")).status).toBe(416);
-  expect(lines[0]?.meta).toMatchObject({ status: 410, reason: "identity_mismatch", field: "rev", requestedRange: "bytes=-3" });
+  expect(lines[0]?.meta).toMatchObject({ status: 403, reason: "identity_mismatch", field: "rev", requestedRange: "bytes=-3" });
   expect(lines[1]?.meta).toMatchObject({ status: 416, reason: "unsatisfiable_range", range: "bytes */100" });
   expect(JSON.stringify(lines)).not.toContain("SECRET");
 });

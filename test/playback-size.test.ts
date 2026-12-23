@@ -238,7 +238,7 @@ describe("Mid-playback recovery state machine", () => {
     }
   });
 
-  test("rejects a clen=0 target and an upstream Content-Range total that differ from the URL's clen with 410", async () => {
+  test("rejects a clen=0 target and an upstream Content-Range total that differ from the URL's clen with 403", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-exact-clen-"));
     let appC3: ReturnType<typeof createApp> | undefined;
     try {
@@ -293,20 +293,20 @@ describe("Mid-playback recovery state machine", () => {
       const v1Json = (await (await appC3.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/abc123XYZ99"))).json()) as any;
       const exactUrl = v1Json.adaptiveFormats[0].url as string;
 
-      // Upstream total mismatch (916 !== 912) -> 410 Gone!
+      // Upstream total mismatch (916 !== 912) -> 403!
       upstreamWrongTotal = true;
       const wrongTotalRes = await appC3.fetch(new Request(exactUrl, { headers: { Range: "bytes=0-49" } }));
-      expect(wrongTotalRes.status).toBe(410);
+      expect(wrongTotalRes.status).toBe(403);
       upstreamWrongTotal = false;
 
       // Cache refreshes to clen=0 (only filesize_approx=123456) -> JSON clen must be "0" (not approx),
-      // and old URL with exact clen=912 MUST be rejected with 410!
+      // and old URL with exact clen=912 MUST be rejected with 403!
       omitClen = true;
       appC3.resolver.invalidateVideo("abc123XYZ99");
       const v2Json = (await (await appC3.fetch(new Request("http://127.0.0.1:8787/api/v1/videos/abc123XYZ99"))).json()) as any;
       expect(v2Json.adaptiveFormats[0].clen).toBe("0");
       const oldExactAgainstZero = await appC3.fetch(new Request(exactUrl, { headers: { Range: "bytes=0-49" } }));
-      expect(oldExactAgainstZero.status).toBe(410);
+      expect(oldExactAgainstZero.status).toBe(403);
     } finally {
       appC3?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });

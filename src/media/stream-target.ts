@@ -101,6 +101,9 @@ export interface CaptionTrackRef {
   url: string;
 }
 
+/** Where a remote format was listed: InnerTube, anonymous yt-dlp (Tier 1) or signed-in yt-dlp (Tier 2) */
+export type FormatSource = "innertube" | "ytdlp:1" | "ytdlp:2";
+
 export interface ResolvedVideoRecord {
   videoId: string;
   origin: string;
@@ -118,6 +121,8 @@ export interface ResolvedVideoRecord {
   producerForceRefresh?: boolean;
   /** Set when mid-playback recovery exhausts after observing an incompatible upstream layout */
   needsMetadataRefresh?: boolean;
+  /** Lookups that added the formats of another source to `targetsByFid`, at most one per source */
+  otherSourceLookups?: Map<FormatSource, Promise<void>>;
   payload: Record<string, unknown>;
   adaptiveFormats: AdaptiveFormatOutput[];
   durationSec: number;
