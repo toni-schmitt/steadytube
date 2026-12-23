@@ -56,8 +56,6 @@ export interface StreamTargetRemote {
   recordGen?: number;
   resolvedAt: number;
   stale?: boolean;
-  /** Set when recovery found that its source no longer lists this representation, nor does another */
-  gone?: boolean;
   tier3CooldownUntil?: number;
 }
 
