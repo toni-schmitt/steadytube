@@ -477,6 +477,7 @@ export class VideoPlaybackRoute {
       if (recovered instanceof Response) return recovered;
       if (!recovered) {
         log.details.reason = "recovery_exhausted";
+        if (current.gone) return representationGone();
         return new Response("Upstream stream unavailable", { status: 503 });
       }
       current = recovered;

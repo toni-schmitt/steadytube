@@ -10,7 +10,7 @@ import { makeMockInnertube, makeTestConfig } from "./helpers/app.ts";
 import { makeMp4StreamBytes } from "./helpers/media-bytes.ts";
 
 describe("Tier 3 recovery after a fresh yt-dlp lookup", () => {
-  test("a non-DASH target whose fresh lookup reports a new revision of the same length gets 503 without a download, and reloading the video then returns the new revision", async () => {
+  test("a non-DASH target whose fresh lookup reports a new revision of the same length gets 403 without a download, and reloading the video then returns the new revision", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-selector-a-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
@@ -74,7 +74,7 @@ describe("Tier 3 recovery after a fresh yt-dlp lookup", () => {
       // Upstream now serves a different revision (lmt=1700000200) of equal byte length
       extractPhase = 2;
       const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
-      expect(segRes.status).toBe(503);
+      expect(segRes.status).toBe(403);
       expect(downloadCalls).toBe(0);
       expect(app.ephemeralStore.findEntriesForVideo("nonDashRev1")).toEqual([]);
 
@@ -89,7 +89,7 @@ describe("Tier 3 recovery after a fresh yt-dlp lookup", () => {
     }
   });
 
-  test("an aged Tier 1 DASH target whose fresh lookup reports a different clen gets 503 without starting a download", async () => {
+  test("an aged Tier 1 DASH target whose fresh lookup reports a different clen gets 403 without starting a download", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-selector-b-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
@@ -166,7 +166,7 @@ describe("Tier 3 recovery after a fresh yt-dlp lookup", () => {
 
       extractPhase = 2;
       const segRes = await app.fetch(new Request(videoUrl, { headers: { Range: "bytes=0-99" } }));
-      expect(segRes.status).toBe(503);
+      expect(segRes.status).toBe(403);
       expect(downloadCalls).toBe(0);
       expect(progressiveCalls).toBe(0);
     } finally {
@@ -175,7 +175,7 @@ describe("Tier 3 recovery after a fresh yt-dlp lookup", () => {
     }
   });
 
-  test("an aged Tier 2 target whose fresh signed-in lookup reports a new revision gets 503 without a download", async () => {
+  test("an aged Tier 2 target whose fresh signed-in lookup reports a new revision gets 403 without a download", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-selector-c-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
@@ -238,7 +238,7 @@ describe("Tier 3 recovery after a fresh yt-dlp lookup", () => {
       }
 
       const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
-      expect(segRes.status).toBe(503);
+      expect(segRes.status).toBe(403);
       expect(authExtractCount).toBe(2);
       expect(downloadCalls).toBe(0);
       expect(app.ephemeralStore.findEntriesForVideo("tier2Drift1")).toEqual([]);
@@ -248,7 +248,7 @@ describe("Tier 3 recovery after a fresh yt-dlp lookup", () => {
     }
   });
 
-  test("an aged target whose fresh lookup lists the format only through HLS with a new revision gets 503 without a download", async () => {
+  test("an aged target whose fresh lookup lists the format only through HLS with a new revision gets 403 without a download", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-selector-d-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
@@ -326,7 +326,7 @@ describe("Tier 3 recovery after a fresh yt-dlp lookup", () => {
 
       extractPhase = 2;
       const segRes = await app.fetch(new Request(muxedUrl, { headers: { Range: "bytes=0-99" } }));
-      expect(segRes.status).toBe(503);
+      expect(segRes.status).toBe(403);
       expect(downloadCalls).toBe(0);
       expect(app.ephemeralStore.findEntriesForVideo("hlsDrift001")).toEqual([]);
     } finally {

@@ -562,6 +562,12 @@ export class VideoResolver {
         }
         remoteOutcome.sawIncompatibleRefresh = true;
       }
+      // `sawIncompatibleRefresh` is not enough: it is set when any source lacks the format, also when
+      // the target's own source still lists it or failed to answer, and then a retry can succeed.
+      const { anonSelector, authSelector } = remoteOutcome;
+      const [own, other] =
+        failedTarget.tier === 2 ? [authSelector, anonSelector] : [anonSelector, authSelector];
+      failedTarget.gone = own.status === "unmatched" && other.status !== "matched";
 
       // Phase 2: Step 3 Tier 3 ephemeral buffer — evaluate THIS caller's byte offset FIRST!
       if (!this.config.playback.ephemeralBuffer.enabled || this.diskWork.isStopped()) {
