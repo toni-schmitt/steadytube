@@ -64,6 +64,23 @@ test("a playing stream outlives the metadata TTL when YouTube has re-encoded its
   expect(resolver.getCached(videoId)?.recordGen).toBe(reopened.recordGen);
 });
 
+test("playback resolves again when a pause outlasts the Tier 3 file of a cached record", async () => {
+  const resolver = startResolver(1800);
+  const first = await resolver.resolveVideo(videoId, origin);
+  const remote = first.targetsByFid.get("137");
+  if (remote?.kind !== "remote") throw new Error("Expected a remote video target");
+  first.targetsByFid.set("137", {
+    kind: "local", videoId, formatId: "137", itag: 137, filePath: "/nonexistent/137.mp4",
+    mimeType: remote.mimeType, size: remote.clen, dashRanges: remote.dashRanges, rev: remote.rev, tier: 3,
+  });
+
+  setSystemTime(start + 2 * 3600_000);
+  const playingUrl = first.adaptiveFormats.find(format => format.itag === "137")!.url;
+  const response = await app!.fetch(new Request(playingUrl));
+  await response.body?.cancel();
+  expect(response.status).toBe(200);
+});
+
 test("a longer metadata TTL still refreshes remote streams one minute before expiry", async () => {
   const resolver = startResolver(24 * 3600);
   const first = await resolver.resolveVideo(videoId, origin);

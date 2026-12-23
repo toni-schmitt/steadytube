@@ -243,7 +243,21 @@ export class VideoResolver {
       this.cache.delete(videoId);
       return undefined;
     }
+    // Tier 3 files can be cleaned up long before the record's stream URLs expire. Resolving again
+    // lets a player resume after a long pause, where serving the missing file would answer 503.
+    if (rec && !this.isMetadataFresh(rec) && this.isMissingLocalFile(rec)) {
+      this.cache.delete(videoId);
+      return undefined;
+    }
     return rec;
+  }
+
+  private isMissingLocalFile(record: ResolvedVideoRecord): boolean {
+    return [...record.targetsByFid.values()].some(target =>
+      target.kind === "local" &&
+      !this.ephemeralStore.getByKey(
+        target.storeKey ?? this.ephemeralStore.makeKey(target.videoId, target.formatId),
+      ));
   }
 
   invalidateVideo(videoId: string): void {
