@@ -46,6 +46,7 @@ import {
   type CaptionTrackRef,
   type ExpectedTargetIdentity,
   findStreamTargetInRecord,
+  type FormatSource,
   hasCompleteDashPair,
   MAX_MID_PLAYBACK_TIER3_OFFSET_BYTES,
   type PlaybackMetrics,
@@ -319,6 +320,66 @@ export class VideoResolver {
     return findStreamTargetInRecord(rec, formatId, itag, expected);
   }
 
+  /**
+   * Finds a format that the cached record lacks because the playback URL came from another source.
+   * That happens when a new record replaced the one behind the URL: after a restart, after the
+   * stream URLs expired, or when the video was opened again. The formats found stay in the record,
+   * so players started from either source keep working. Each source is asked once per record:
+   * players retry a failed format, and each retry would otherwise cost another extraction.
+   */
+  async findTargetInOtherSources(
+    videoId: string,
+    formatId: string,
+    itag: number | null,
+    expected: ExpectedTargetIdentity,
+  ): Promise<StreamTarget | null> {
+    const record = this.getCached(videoId);
+    if (!record) return null;
+    const ownSource = record.resolvedBy === "ytdlp" ? `ytdlp:${record.tier}` : record.resolvedBy;
+    const sources: FormatSource[] = ["innertube", "ytdlp:1"];
+    if (this.config.playback.authFallback.enabled) sources.push("ytdlp:2");
+
+    const lookups = (record.otherSourceLookups ??= new Map());
+    for (const source of sources) {
+      if (source === ownSource) continue;
+      if (!lookups.has(source)) lookups.set(source, this.addFormatsFrom(source, record));
+      const found = await lookups.get(source);
+      const target = found && findStreamTargetInRecord(found, formatId, itag, expected);
+      if (target) return target;
+    }
+    return null;
+  }
+
+  /** Adds the formats of `source` to `record`, except under ids that `record` already uses. */
+  private async addFormatsFrom(
+    source: FormatSource,
+    record: ResolvedVideoRecord,
+  ): Promise<ResolvedVideoRecord | null> {
+    const { videoId } = record;
+    const ctx: EscalationLadderContext = {
+      videoId,
+      origin: CACHE_ORIGIN,
+      requireDashPair: false,
+      hintsPromise: this.fetchInnertubeHints(videoId, CACHE_ORIGIN),
+    };
+    const lookup = {
+      "innertube": () => this.executeTier1aFastInnertube(ctx),
+      "ytdlp:1": () => this.executeTier1bAnonymousYtDlp(ctx, false),
+      "ytdlp:2": () => this.executeTier2AuthFallback(ctx),
+    }[source];
+    const found = (await lookup()).record;
+    let added = 0;
+    for (const [formatId, target] of found?.targetsByFid ?? []) {
+      if (record.targetsByFid.has(formatId)) continue;
+      record.targetsByFid.set(formatId, target);
+      added++;
+    }
+    this.logger.info("Looked for a missing playback format in another source", {
+      videoId, recordGen: record.recordGen, source, found: Boolean(found), added,
+    });
+    return found;
+  }
+
   async resolveVideo(
     videoId: string,
     origin: string,
@@ -408,7 +469,7 @@ export class VideoResolver {
   private storePrimaryRecord(videoId: string, record: ResolvedVideoRecord, startSeq: number): void {
     record.startedSeq = Math.max(record.startedSeq ?? 0, startSeq);
     // Kept until its stream URLs expire, not just for the metadata TTL: YouTube can re-encode a
-    // format during playback, and a player whose record was dropped then got a 410 and hung.
+    // format during playback, and a player whose record was dropped can then no longer play it.
     const ttlMs = record.expiresAt - Date.now();
     // The LRU ignores nonpositive TTLs, which would leave the superseded record in place.
     if (ttlMs <= 0) {

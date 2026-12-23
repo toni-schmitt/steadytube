@@ -247,6 +247,13 @@ export function classifyYtDlpError(stderr: string): YtDlpErrorKind {
   return "unknown";
 }
 
+/** Whether YouTube no longer offers the video at all, so another attempt cannot succeed. */
+export function isVideoGone(err: unknown): boolean {
+  // yt-dlp also prefixes its temporary session limit with "Video unavailable".
+  return err instanceof YtDlpError && err.kind === "unavailable" &&
+    !err.message.includes("This content isn't available, try again later");
+}
+
 /**
  * Resolve a logical Firefox profile name (e.g. "yt-fallback") via Firefox's
  * profiles.ini into its actual salted profile directory path, since yt-dlp

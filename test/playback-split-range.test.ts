@@ -113,7 +113,7 @@ test("leaves small, open, suffix and unknown-size requests alone", async () => {
 test("a changed total on the first part still requests a metadata refresh", async () => {
   const { get, record } = fixture(async () =>
     partial(START, START + PART - 1, "wrong layout", TOTAL + 1));
-  expect((await get()).status).toBe(410);
+  expect((await get()).status).toBe(403);
   expect(record.needsMetadataRefresh).toBe(true);
 });
 

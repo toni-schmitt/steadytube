@@ -37,6 +37,7 @@ import {
 } from "./ytdlp-formats.ts";
 import {
   BudgetExceededError,
+  isVideoGone,
   YtDlpError,
   type YtDlpFormat,
   type YtDlpRunner,
@@ -113,8 +114,7 @@ function isTerminalLookupError(err: unknown, useAuth: boolean, authEnabled: bool
   if (err.kind === "members_only") return useAuth || !authEnabled;
   // As in the resolver, a sign-in prompt is final only if the request already used the account.
   if (err.kind === "auth_required") return useAuth;
-  // yt-dlp also prefixes its temporary session limit with "Video unavailable".
-  return err.kind === "unavailable" && !err.message.includes("This content isn't available, try again later");
+  return isVideoGone(err);
 }
 
 export async function buildResolvedFromEphemeralBuffer(

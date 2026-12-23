@@ -12,7 +12,7 @@ import { makeFakeVideoSource } from "./helpers/fake-video-source.ts";
 import { makeGlobalSidxMp4Bytes, makeMp4StreamBytes } from "./helpers/media-bytes.ts";
 
 describe("Mid-playback recovery state machine", () => {
-  test("rejects old cold Tier 3 or layout-mismatched URLs with 410 instead of falling back by itag", async () => {
+  test("rejects old cold Tier 3 or layout-mismatched URLs with 403 instead of falling back by itag", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-tube-layout-bind-"));
     let app: ReturnType<typeof createApp> | undefined;
     try {
@@ -61,23 +61,23 @@ describe("Mid-playback recovery state machine", () => {
       const vidJson = (await vidRes.json()) as any;
       expect(vidJson.adaptiveFormats[0].url).toContain("layout=0-231_232-303");
 
-      // 1) Old cold Tier 3 URL with same itag=137 MUST NOT fall back to remote 137 -> returns 410 Gone!
+      // 1) Old cold Tier 3 URL with same itag=137 MUST NOT fall back to remote 137 -> returns 403!
       const staleTier3Res = await app.fetch(
         new Request(
           "http://127.0.0.1:8787/videoplayback?v=abc123XYZ99&fid=tier3-v-137&itag=137&clen=500&layout=0-143_144-187",
           { headers: { Range: "bytes=144-187" } },
         ),
       );
-      expect(staleTier3Res.status).toBe(410);
+      expect(staleTier3Res.status).toBe(403);
 
-      // 2) Old remote URL with same fid=137 & same clen but DIFFERENT layout MUST return 410 Gone!
+      // 2) Old remote URL with same fid=137 & same clen but DIFFERENT layout MUST return 403!
       const staleLayoutRes = await app.fetch(
         new Request(
           `http://127.0.0.1:8787/videoplayback?v=abc123XYZ99&fid=137&itag=137&clen=${mp4Bytes.byteLength}&layout=0-199_200-271`,
           { headers: { Range: "bytes=200-271" } },
         ),
       );
-      expect(staleLayoutRes.status).toBe(410);
+      expect(staleLayoutRes.status).toBe(403);
     } finally {
       app?.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });

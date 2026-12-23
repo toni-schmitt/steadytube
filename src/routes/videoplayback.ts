@@ -51,6 +51,18 @@ function isRecoverableStatus(status: number): boolean {
   return status === 403 || status === 404 || status === 410 || status === 429 || status >= 500;
 }
 
+/**
+ * Refuses a playback URL whose format no longer exists. FreeTube stops with an error only on 403 and
+ * 429. On other failures it switches between its DASH, legacy and audio modes without end, which
+ * looks like a video that keeps reloading.
+ */
+function representationGone(): Response {
+  return new Response("Stream representation changed; reload required", {
+    status: 403,
+    headers: { "Cache-Control": "no-store" },
+  });
+}
+
 /** The `/videoplayback` query. `itag` and `urlClen` are 0 when absent or not a decimal integer. */
 interface PlaybackQuery {
   videoId: string | null;
@@ -139,11 +151,8 @@ export class VideoPlaybackRoute {
 
       let record = this.resolver.getCached(videoId);
       if (!record) {
-        const diskResponse = this.serveCompatibleDiskEntry(req, videoId, query);
-        if (diskResponse) {
-          log.phase = "disk";
-          return this.maybePaceVideoResponse(req, diskResponse, query, null, log);
-        }
+        const diskResponse = this.serveCompatibleDiskEntry(req, videoId, query, log);
+        if (diskResponse) return diskResponse;
 
         try {
           log.phase = "resolve";
@@ -158,16 +167,32 @@ export class VideoPlaybackRoute {
         }
       }
 
-      const target = findStreamTargetInRecord(record, formatId, itag, expectedIdentity);
+      let target = findStreamTargetInRecord(record, formatId, itag, expectedIdentity);
+      if (!target && expectedIdentity) {
+        const diskResponse = this.serveCompatibleDiskEntry(req, videoId, query, log);
+        if (diskResponse) return diskResponse;
+
+        if (!formatId.startsWith("tier3-")) {
+          log.phase = "other_sources";
+          try {
+            target = await raceWithAbort(
+              this.resolver.findTargetInOtherSources(videoId, formatId, itag, expectedIdentity),
+              req.signal,
+            );
+          } catch (err) {
+            if (req.signal.aborted) return new Response(null, { status: 499 });
+            throw err;
+          }
+          log.details.resolveMs = Math.round(this.now() - log.startedAt);
+        }
+      }
       if (!target) {
         const exact = record.targetsByFid.get(formatId);
         log.details.reason = exact ? "identity_mismatch" : "missing_format";
         if (exact) log.details.field = requestIdentityMismatch(exact, expectedIdentity);
         log.details.recordGen = record.recordGen;
-        // A record exists but lacks this representation: distinguish a stale/mismatched
-        // representation from a missing format so Shaka reloads cleanly
         if (expectedIdentity || formatId.startsWith("tier3-")) {
-          return new Response("Stream representation changed; reload required", { status: 410 });
+          return representationGone();
         }
         return Response.json({ error: "Stream format not found" }, { status: 404 });
       }
@@ -206,11 +231,16 @@ export class VideoPlaybackRoute {
   }
 
   /**
-   * Serves an already-downloaded compatible file from disk without resolving the video.
+   * Serves an already-downloaded compatible file from disk without another lookup.
    * Persisted metadata (`formatId`, `clen`, `layout`, `rev`, `xtags`) is trusted so segments are
    * not re-probed; a probed layout and a recovered MIME type are written onto the store's entry.
    */
-  private serveCompatibleDiskEntry(req: Request, videoId: string, query: PlaybackQuery): Response | null {
+  private serveCompatibleDiskEntry(
+    req: Request,
+    videoId: string,
+    query: PlaybackQuery,
+    log: PlaybackLog,
+  ): Response | null {
     const { formatId, itag, urlClen, urlLayout, urlRev, urlXtags } = query;
     if (!formatId) return null;
 
@@ -245,7 +275,8 @@ export class VideoPlaybackRoute {
       ) {
         diskEntry.mimeType = "audio/webm";
       }
-      return this.ephemeralStore.serveFile(diskEntry, req);
+      log.phase = "disk";
+      return this.maybePaceVideoResponse(req, this.ephemeralStore.serveFile(diskEntry, req), query, null, log);
     }
     return null;
   }
@@ -390,7 +421,7 @@ export class VideoPlaybackRoute {
             if (validation.reason === "layout_mismatch") {
               Object.assign(log.details, invalid);
               this.resolver.markNeedsMetadataRefresh(current.videoId, current.formatId, current);
-              return new Response("Stream representation changed; reload required", { status: 410 });
+              return representationGone();
             }
             if (attempt === MAX_RECOVERY_ATTEMPTS - 1) {
               Object.assign(log.details, invalid);
@@ -500,7 +531,7 @@ export class VideoPlaybackRoute {
     if (mismatch) {
       log.details.reason = "recovered_identity_mismatch";
       log.details.field = mismatch;
-      return new Response("Stream representation changed; reload required", { status: 410 });
+      return representationGone();
     }
     delete log.details.parts;
     delete log.details.partRange;

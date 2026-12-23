@@ -338,11 +338,11 @@ describe("Mid-playback recovery state machine", () => {
       expect(playUrl).toContain("rev=1700000111");
       expect(playUrl).toContain("xtags=acont%3Doriginal");
 
-      // Mismatched rev or xtags MUST return 410 Gone
+      // Mismatched rev or xtags MUST return 403
       const badRevUrl = playUrl.replace("rev=1700000111", "rev=1700000999");
-      expect((await appC2.fetch(new Request(badRevUrl, { headers: { Range: "bytes=0-49" } }))).status).toBe(410);
+      expect((await appC2.fetch(new Request(badRevUrl, { headers: { Range: "bytes=0-49" } }))).status).toBe(403);
       const badXtagsUrl = playUrl.replace("xtags=acont%3Doriginal", "xtags=acont%3Ddubbed");
-      expect((await appC2.fetch(new Request(badXtagsUrl, { headers: { Range: "bytes=0-49" } }))).status).toBe(410);
+      expect((await appC2.fetch(new Request(badXtagsUrl, { headers: { Range: "bytes=0-49" } }))).status).toBe(403);
 
       // Shaka fetches sidx range 232-303 -> daemon captures authoritative indexHash for mp4A
       const idxRes = await appC2.fetch(new Request(playUrl, { headers: { Range: "bytes=232-303" } }));
