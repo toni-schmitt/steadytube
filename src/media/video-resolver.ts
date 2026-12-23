@@ -343,14 +343,18 @@ export class VideoResolver {
     for (const source of sources) {
       if (source === ownSource) continue;
       if (!lookups.has(source)) lookups.set(source, this.addFormatsFrom(source, record));
-      await lookups.get(source);
-      const target = findStreamTargetInRecord(record, formatId, itag, expected);
+      const found = await lookups.get(source);
+      const target = found && findStreamTargetInRecord(found, formatId, itag, expected);
       if (target) return target;
     }
     return null;
   }
 
-  private async addFormatsFrom(source: FormatSource, record: ResolvedVideoRecord): Promise<void> {
+  /** Adds the formats of `source` to `record`, except under ids that `record` already uses. */
+  private async addFormatsFrom(
+    source: FormatSource,
+    record: ResolvedVideoRecord,
+  ): Promise<ResolvedVideoRecord | null> {
     const { videoId } = record;
     const ctx: EscalationLadderContext = {
       videoId,
@@ -373,6 +377,7 @@ export class VideoResolver {
     this.logger.info("Looked for a missing playback format in another source", {
       videoId, recordGen: record.recordGen, source, found: Boolean(found), added,
     });
+    return found;
   }
 
   async resolveVideo(

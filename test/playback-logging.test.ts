@@ -24,10 +24,13 @@ function fixture(fetchRaw: FetchLike) {
     getCached: () => record,
     markTargetStale: () => { target.stale = true; },
     recoverFormatMidPlayback: async () => null,
+    findTargetInOtherSources: async () => null,
   };
+  const ephemeralStore: Partial<EphemeralStore> = { makeKey: () => "", findEntriesForVideo: () => [] };
   let now = 0;
   const route = new VideoPlaybackRoute(
-    makeTestConfig("."), resolver as VideoResolver, {} as EphemeralStore, fetchRaw, logger, { now: () => now },
+    makeTestConfig("."), resolver as VideoResolver, ephemeralStore as EphemeralStore, fetchRaw, logger,
+    { now: () => now },
   );
   const get = (range: string, signal?: AbortSignal, requestUrl = url) =>
     route.handle(new Request(requestUrl, { headers: { Range: range }, signal }), requestUrl, url.origin);

@@ -121,8 +121,8 @@ export interface ResolvedVideoRecord {
   producerForceRefresh?: boolean;
   /** Set when mid-playback recovery exhausts after observing an incompatible upstream layout */
   needsMetadataRefresh?: boolean;
-  /** Lookups that added the formats of another source to `targetsByFid`, at most one per source */
-  otherSourceLookups?: Map<FormatSource, Promise<void>>;
+  /** What other sources list for the video, asked at most once each; null when a lookup failed */
+  otherSourceLookups?: Map<FormatSource, Promise<ResolvedVideoRecord | null>>;
   payload: Record<string, unknown>;
   adaptiveFormats: AdaptiveFormatOutput[];
   durationSec: number;
@@ -276,7 +276,9 @@ export function replaceStreamTargetInRecord(
  * Look up a stream target in a resolved record while enforcing representation
  * identity compatibility (`fid`, `layout`, exact `clen`, `rev`, `xtags`). Synthetic cold Tier 3
  * IDs (`tier3-*`) NEVER fall back by `itag`, and other `fid` misses only fall
- * back by `itag` when a unique verified representation matches 1:1.
+ * back by `itag` when a unique verified representation matches 1:1. A `fid` that names another
+ * representation counts as a miss: yt-dlp numbers dubbed tracks by their position in a listing
+ * (`251-0`, `251-1`, ...), so one more or less track shifts the ids of the others.
  */
 export function findStreamTargetInRecord(
   rec: ResolvedVideoRecord,
@@ -285,9 +287,7 @@ export function findStreamTargetInRecord(
   expected?: ExpectedTargetIdentity,
 ): StreamTarget | null {
   const exact = rec.targetsByFid.get(formatId);
-  if (exact) {
-    return doesTargetMatchRequestIdentity(exact, expected) ? exact : null;
-  }
+  if (exact && doesTargetMatchRequestIdentity(exact, expected)) return exact;
   if (formatId.startsWith("tier3-")) {
     return null;
   }

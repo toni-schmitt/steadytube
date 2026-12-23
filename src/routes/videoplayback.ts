@@ -168,7 +168,7 @@ export class VideoPlaybackRoute {
       }
 
       let target = findStreamTargetInRecord(record, formatId, itag, expectedIdentity);
-      if (!target && expectedIdentity && !record.targetsByFid.has(formatId)) {
+      if (!target && expectedIdentity) {
         const diskResponse = this.serveCompatibleDiskEntry(req, videoId, query, log);
         if (diskResponse) return diskResponse;
 

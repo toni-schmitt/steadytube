@@ -1,6 +1,6 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import fs from "node:fs";
-import { YtDlpError } from "../src/media/ytdlp.ts";
+import { YtDlpError, type YtDlpFormat } from "../src/media/ytdlp.ts";
 import { createApp, type RunningApp } from "../src/server.ts";
 import { makeTestConfig } from "./helpers/app.ts";
 import { makeTempDir, removeTempDirs } from "./helpers/config-env.ts";
@@ -22,14 +22,20 @@ afterEach(() => {
 
 /**
  * Starts playback of format 137 from the signed-in source while a bot check blocks the anonymous
- * one, then lifts the bot check. The anonymous source lists format 136 instead of 137.
+ * one, then lifts the bot check. The anonymous source lists `insteadOf137`, by default format 136.
  */
 async function startSignedInPlayback() {
   setSystemTime(start);
   const source = makeFakeVideoSource();
   source.state.videoExpireSec = start / 1000 + URL_LIFETIME_SEC;
   const extractVideoInfo = source.deps.ytDlp.extractVideoInfo;
-  const youtube = { botCheck: true, signedInLists137: true, lookups: [] as string[] };
+  const youtube = {
+    botCheck: true,
+    signedInLists137: true,
+    insteadOf137: (f: YtDlpFormat): YtDlpFormat[] =>
+      [{ ...f, format_id: "136", url: f.url!.replace("itag=137", "itag=136") }],
+    lookups: [] as string[],
+  };
   source.deps.ytDlp.extractVideoInfo = async (id, opts) => {
     youtube.lookups.push(opts.useAuth ? "signed-in" : "anonymous");
     if (!opts.useAuth && youtube.botCheck) throw new YtDlpError("Sign in to confirm you're not a bot", "bot_check", "", 1);
@@ -37,9 +43,7 @@ async function startSignedInPlayback() {
     if (opts.useAuth && youtube.signedInLists137) return info;
     return {
       ...info,
-      formats: info.formats!.map(f => f.format_id === "137"
-        ? { ...f, format_id: "136", url: f.url!.replace("itag=137", "itag=136") }
-        : f),
+      formats: info.formats!.flatMap(f => f.format_id === "137" ? youtube.insteadOf137(f) : f),
     };
   };
   const config = makeTestConfig(makeTempDir());
@@ -85,6 +89,21 @@ test.each<[string, (playback: Playback) => unknown]>([
   expect(current.tier).toBe(1);
   expect(await status(current.adaptiveFormats.find(f => f.itag === "136")!.url)).toBe(200);
   expect(youtube.lookups).toHaveLength(2);
+});
+
+const otherTrack = (f: YtDlpFormat): YtDlpFormat => ({ ...f, url: f.url!.replace(/clen=\d+/, "clen=999") });
+
+test.each<[string, (f: YtDlpFormat) => YtDlpFormat[], string[]]>([
+  ["lists the format under another id", f => [otherTrack(f), { ...f, format_id: "137-1" }], ["anonymous"]],
+  ["lacks the format", f => [otherTrack(f)], ["anonymous", "signed-in"]],
+])("playback continues when the new record uses its id for another track and %s", async (_, insteadOf137, lookups) => {
+  const { url, status, restart, youtube } = await startSignedInPlayback();
+  youtube.insteadOf137 = insteadOf137;
+  restart();
+
+  expect(await status(url)).toBe(200);
+  expect(await status(url)).toBe(200);
+  expect(youtube.lookups).toEqual(lookups);
 });
 
 test("a format that no source lists anymore gets 403, and retries do not ask YouTube again", async () => {
